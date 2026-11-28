@@ -78,7 +78,10 @@ class MovieRepository(
     /** Short-lived memory cache for the lists every screen opens with, so they are ready before the screen is. */
     private val listCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Any>>()
 
-    fun invalidateCache() = listCache.clear()
+    fun invalidateCache() {
+        listCache.clear()
+        sourceCache.clear()
+    }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any> cached(key: String, load: suspend () -> T): T {
@@ -528,8 +531,8 @@ class MovieRepository(
 
                     listOfNotNull(nativeId, imdbStremioId, tmdbStremioId).distinct().forEach { sid ->
                         withTimeoutOrNull(SCRAPER_TIMEOUT_MS) {
-                            addonManager.getStreams(stremioType, sid).forEach { stremioStream ->
-                                stremioStream.toStreamSource()?.let { send(it) }
+                            addonManager.getStreamSources(stremioType, sid).forEach { source ->
+                                send(source)
                             }
                         }
                     }

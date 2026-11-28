@@ -6,6 +6,7 @@ import com.ominix.vidiio.data.model.stremio.Manifest
 import com.ominix.vidiio.data.model.stremio.StremioMeta
 import com.ominix.vidiio.data.model.stremio.StremioMetaDetail
 import com.ominix.vidiio.data.model.stremio.StremioStream
+import com.ominix.vidiio.data.model.StreamSource
 import com.ominix.vidiio.data.model.subtitles.SubtitleTrack
 import com.ominix.vidiio.data.repository.SettingsRepository
 import kotlinx.coroutines.async
@@ -64,6 +65,27 @@ class AddonManager(
                 m?.let { InstalledAddon(url, it) }
             }
         }.awaitAll().filterNotNull()
+    }
+
+    suspend fun getStreamSources(type: String, id: String): List<StreamSource> = coroutineScope {
+        val disabledSources = settingsRepository.sourcesFlow.first()
+        val streamAddons = getInstalledAddons().filter { addon ->
+            addon.manifest.hasResource("stream") && !disabledSources.contains("disabled_${addon.url}")
+        }
+        streamAddons.map { addon ->
+            async {
+                try {
+                    val raw = stremioService.getStreams("${addon.baseUrl}stream/$type/$id.json").streams
+                    raw.mapNotNull { stream ->
+                        stream.toStreamSource(addonName = addon.manifest.name)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e("AddonManager", "Error fetching streams from ${addon.manifest.name}", e)
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten()
     }
 
     suspend fun getStreams(type: String, id: String): List<StremioStream> = coroutineScope {
