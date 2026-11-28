@@ -80,14 +80,10 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
     val streamTitle = title?.takeIf { it.isNotBlank() }
     val streamName = name?.takeIf { it.isNotBlank() }
     
-    val displayName = buildString {
-        if (!streamName.isNullOrBlank() && streamName != "Stremio" && !streamName.contains("Direct Stream", true)) {
-            append(streamName).append(" · ")
-        }
-        append(streamTitle ?: streamName ?: filename ?: "Stremio")
-    }.replace('\n', ' ').trim().ifBlank { "Stremio" }
+    val titleFirstLine = (streamName ?: streamTitle?.substringBefore('\n') ?: filename ?: "Stremio").replace('\n', ' ').trim()
+    val subDetailLine = streamTitle?.takeIf { it.isNotBlank() && !it.equals(titleFirstLine, ignoreCase = true) }?.trim() ?: filename
 
-    val fullText = "$label $displayName ${streamTitle.orEmpty()} ${filename.orEmpty()}".uppercase()
+    val fullText = "$label $titleFirstLine ${streamTitle.orEmpty()} ${filename.orEmpty()}".uppercase()
     val is4k = fullText.contains("4K") || fullText.contains("2160P") || fullText.contains("UHD")
     val isHdr = fullText.contains("HDR") || fullText.contains("HDR10")
     val isDv = fullText.contains("DV") || fullText.contains("DOLBY VISION") || fullText.contains("DOVI")
@@ -96,13 +92,13 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
     val isCam = fullText.contains("CAM") || fullText.contains("HDCAM") || fullText.contains("TELESYNC") || fullText.contains("TS-RIP")
     val isDebrid = fullText.contains("[RD+]") || fullText.contains("[AD+]") || fullText.contains("[PM+]") || fullText.contains("⚡")
 
-    val providerName = addonName ?: streamName ?: "Stremio"
+    val providerName = addonName ?: (if (streamName != null && streamName != titleFirstLine) streamName else "Stremio")
 
     return StreamSource(
         url = streamUrl,
         sourceName = providerName,
         sourceId = providerName.lowercase().replace(" ", "_"),
-        serverName = displayName,
+        serverName = titleFirstLine,
         isM3u8 = streamUrl.substringBefore('?').endsWith(".m3u8", true),
         quality = QUALITY_RE.find(label)?.value?.uppercase() ?: QUALITY_RE.find(streamTitle.orEmpty())?.value?.uppercase(),
         size = sizeBytes?.let { humanSize(it) } ?: label.let {
@@ -111,7 +107,7 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
         seeders = SEEDERS_RE.find(label)?.groupValues?.get(1)?.toIntOrNull(),
         headers = headers,
         fileIndex = fileIdx,
-        fileName = filename,
+        fileName = subDetailLine,
         is4K = is4k,
         isHdr = isHdr,
         isDolbyVision = isDv,
