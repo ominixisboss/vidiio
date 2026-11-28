@@ -555,8 +555,9 @@ fun SettingsScreen(
                 }
 
                 if (openSection == "sources") {
-                    item(key = "hdr-src-builtin") { SectionHeader("BUILT-IN TORRENT SCRAPERS") }
+                    item(key = "hdr-src-builtin") { SectionHeader("BUILT-IN SCRAPERS & SOURCES") }
                     val builtinSources = listOf(
+                        "plaviohd" to "PlavioHD (Multi-Source Scraper)",
                         "knaben" to "Knaben (Torrent Scraper)",
                         "tg" to "TorrentGalaxy (Torrent Scraper)",
                         "1337x" to "1337x (Torrent Scraper)",

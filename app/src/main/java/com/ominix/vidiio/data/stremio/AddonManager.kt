@@ -500,6 +500,7 @@ class AddonManager(
         /** Permanently bundled addons the user can't remove. */
         val BUILTIN_ADDON_URLS = listOf(
             "https://hd.plavio.site/u/5zP1MPHJmrtERopyN56FZg/manifest.json",
+            "https://pengu.uk/%7B%22auth_token%22%3A%22XYZ6u1oopJHXdXPCnOzmFtRPK5Vl1SvTfhbLJTzDa-w%22%7D/manifest.json",
             "https://torrentio.strem.fun/manifest.json",
             "https://knightcrawler.elfhosted.com/manifest.json",
             "https://cyberflix.elfhosted.com/manifest.json",
