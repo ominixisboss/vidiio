@@ -8,6 +8,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -40,6 +43,7 @@ import coil.compose.AsyncImage
 import com.ominix.vidiio.data.model.Movie
 import com.ominix.vidiio.data.model.Episode
 import com.ominix.vidiio.data.model.MovieType
+import com.ominix.vidiio.ui.components.tvClickable
 import com.ominix.vidiio.data.model.StreamSource
 import com.ominix.vidiio.data.repository.SourceHealth
 import com.ominix.vidiio.ui.components.SourceHealthBadge
@@ -234,6 +238,52 @@ fun MovieDetailContent(
 ) {
     var selectedSeasonIndex by remember(movie.id) {
         mutableIntStateOf(movie.seasons.indexOfFirst { it.seasonNumber == selectedEpisode?.seasonNumber }.coerceAtLeast(0))
+    }
+    var selectedProviderFilter by remember(movie.id, selectedEpisode?.id) { mutableStateOf("All") }
+
+    val availableProviders = remember(streamSources) {
+        val list = mutableListOf("All")
+        streamSources.forEach { source ->
+            val pName = when {
+                source.serverName.contains("Plavio", true) || source.sourceName.contains("Plavio", true) || source.url.contains("plavio", true) -> "PlavioHD"
+                source.serverName.contains("Pengu", true) || source.sourceName.contains("Pengu", true) || source.url.contains("pengu.uk", true) -> "PenguPlay"
+                source.serverName.contains("Torrentio", true) || source.sourceName.contains("Torrentio", true) || source.url.contains("torrentio", true) -> "Torrentio"
+                source.serverName.contains("KnightCrawler", true) || source.sourceName.contains("KnightCrawler", true) || source.url.contains("knightcrawler", true) -> "KnightCrawler"
+                source.serverName.contains("CyberFlix", true) || source.sourceName.contains("CyberFlix", true) || source.url.contains("cyberflix", true) -> "CyberFlix"
+                source.serverName.contains("Comet", true) || source.sourceName.contains("Comet", true) || source.url.contains("comet", true) -> "Comet"
+                source.serverName.contains("MediaFusion", true) || source.sourceName.contains("MediaFusion", true) || source.url.contains("mediafusion", true) -> "MediaFusion"
+                source.serverName.contains("Knaben", true) || source.sourceName.contains("Knaben", true) || source.url.contains("knaben", true) -> "Knaben"
+                source.serverName.contains("TorrentGalaxy", true) || source.sourceName.contains("TorrentGalaxy", true) || source.url.contains("torrentgalaxy", true) -> "TorrentGalaxy"
+                source.serverName.contains("1337x", true) || source.sourceName.contains("1337x", true) || source.url.contains("1337x", true) -> "1337x"
+                source.serverName.contains("YTS", true) || source.sourceName.contains("YTS", true) || source.url.contains("yts", true) -> "YTS"
+                source.sourceName.isNotBlank() && source.sourceName != "Stremio" -> source.sourceName
+                else -> null
+            }
+            if (pName != null && !list.contains(pName)) list.add(pName)
+        }
+        list
+    }
+
+    val filteredSources = remember(streamSources, selectedProviderFilter) {
+        if (selectedProviderFilter == "All") streamSources
+        else streamSources.filter { source ->
+            val pName = when {
+                source.serverName.contains("Plavio", true) || source.sourceName.contains("Plavio", true) || source.url.contains("plavio", true) -> "PlavioHD"
+                source.serverName.contains("Pengu", true) || source.sourceName.contains("Pengu", true) || source.url.contains("pengu.uk", true) -> "PenguPlay"
+                source.serverName.contains("Torrentio", true) || source.sourceName.contains("Torrentio", true) || source.url.contains("torrentio", true) -> "Torrentio"
+                source.serverName.contains("KnightCrawler", true) || source.sourceName.contains("KnightCrawler", true) || source.url.contains("knightcrawler", true) -> "KnightCrawler"
+                source.serverName.contains("CyberFlix", true) || source.sourceName.contains("CyberFlix", true) || source.url.contains("cyberflix", true) -> "CyberFlix"
+                source.serverName.contains("Comet", true) || source.sourceName.contains("Comet", true) || source.url.contains("comet", true) -> "Comet"
+                source.serverName.contains("MediaFusion", true) || source.sourceName.contains("MediaFusion", true) || source.url.contains("mediafusion", true) -> "MediaFusion"
+                source.serverName.contains("Knaben", true) || source.sourceName.contains("Knaben", true) || source.url.contains("knaben", true) -> "Knaben"
+                source.serverName.contains("TorrentGalaxy", true) || source.sourceName.contains("TorrentGalaxy", true) || source.url.contains("torrentgalaxy", true) -> "TorrentGalaxy"
+                source.serverName.contains("1337x", true) || source.sourceName.contains("1337x", true) || source.url.contains("1337x", true) -> "1337x"
+                source.serverName.contains("YTS", true) || source.sourceName.contains("YTS", true) || source.url.contains("yts", true) -> "YTS"
+                source.sourceName.isNotBlank() && source.sourceName != "Stremio" -> source.sourceName
+                else -> ""
+            }
+            pName.equals(selectedProviderFilter, ignoreCase = true)
+        }
     }
     var trailerMuted by remember(movie.id) { mutableStateOf(true) }
     // The inline trailer is a WebView, the heaviest thing on this page. On low-memory devices (1 GB TV
@@ -530,7 +580,55 @@ fun MovieDetailContent(
             }
         }
 
-        if (streamSources.isEmpty()) {
+        if (streamSources.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .tvClickable(
+                                onClick = { selectedProviderFilter = "All" },
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset Filter", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+
+                    availableProviders.forEach { provider ->
+                        val isSelected = provider == selectedProviderFilter
+                        val shape = RoundedCornerShape(20.dp)
+                        Surface(
+                            modifier = Modifier.tvClickable(
+                                onClick = { selectedProviderFilter = provider },
+                                shape = shape
+                            ),
+                            shape = shape,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = provider,
+                                color = if (isSelected) Color.Black else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filteredSources.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     if (isSearchingSources) {
@@ -541,8 +639,8 @@ fun MovieDetailContent(
                 }
             }
         } else {
-            items(streamSources.size) { index ->
-                val source = streamSources[index]
+            items(filteredSources.size) { index ->
+                val source = filteredSources[index]
                 SourceItem(
                     source = source,
                     health = sourceHealth[source.url],
