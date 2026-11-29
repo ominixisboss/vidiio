@@ -178,6 +178,7 @@ fun SettingsScreen(
 
     var showProfileDialog by rememberSaveable { mutableStateOf(false) }
     var showCreateProfileDialog by rememberSaveable { mutableStateOf(false) }
+    var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var newProfileName by rememberSaveable { mutableStateOf("") }
     var newProfileIsKids by rememberSaveable { mutableStateOf(false) }
 
@@ -304,6 +305,15 @@ fun SettingsScreen(
                             else -> "Off"
                         },
                         onClick = { openSection = "privacy" }
+                    )
+                }
+                item(key = "hdr-about") { SectionHeader("ABOUT & APP INFO") }
+                item(key = "sec-about") {
+                    SettingCardRow(
+                        title = "About Vidiio",
+                        icon = Icons.Rounded.Info,
+                        statusText = "v${com.ominix.vidiio.BuildConfig.VERSION_NAME} (Build ${com.ominix.vidiio.BuildConfig.VERSION_CODE})",
+                        onClick = { showAboutDialog = true }
                     )
                 }
             } else {
@@ -939,6 +949,95 @@ fun SettingsScreen(
                 TextButton(onClick = { showCreateProfileDialog = false }) { Text("Cancel") }
             }
         )
+    }
+
+    if (showAboutDialog) {
+        val shape = RoundedCornerShape(24.dp)
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showAboutDialog = false }
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                shape = shape,
+                color = Color(0xFF1E222A),
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.15f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tv,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Vidiio",
+                        color = Color.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.08f)
+                    ) {
+                        Text(
+                            text = "Version ${com.ominix.vidiio.BuildConfig.VERSION_NAME} (Build ${com.ominix.vidiio.BuildConfig.VERSION_CODE})",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Universal streaming media player for Fire TV, Google TV, Android TV, and mobile devices.",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Text(
+                        text = "Made with ❤️ by OOZI with Jetpack Compose & Media3",
+                        color = Color.Gray,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Text(
+                        text = "github.com/ominixisboss/vidiio",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    TextButton(
+                        onClick = { showAboutDialog = false },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Text("Close", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 
     if (showMetadataProviderDialog) {
