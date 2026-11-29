@@ -686,6 +686,7 @@ fun SourceSelectorBottomSheet(
 
             val builtinSources = listOf(
                 "plaviohd" to "PlavioHD (Multi-Source Scraper)",
+                "penguplay" to "PenguPlay (Live & Stream Scraper)",
                 "knaben" to "Knaben (Torrent Scraper)",
                 "tg" to "TorrentGalaxy (Torrent Scraper)",
                 "1337x" to "1337x (Torrent Scraper)",

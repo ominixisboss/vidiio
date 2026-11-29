@@ -491,7 +491,7 @@ class AddonManager(
          * PenguPlay with its "Live TV" option on. Its config is URL-encoded JSON in the path; the
          * plain pengu.uk manifest lists no catalogues because Live TV is off by default.
          */
-        const val PENGU_LIVE_BASE = "https://pengu.uk/%7B%22source_live-sports%22%3A%22on%22%7D/"
+        const val PENGU_LIVE_BASE = "https://pengu.uk/%7B%22auth_token%22%3A%22XYZ6u1oopJHXdXPCnOzmFtRPK5Vl1SvTfhbLJTzDa-w%22%2C%22source_live-sports%22%3A%22on%22%7D/"
 
         /** Catalogue types that are on-demand video; every other type an addon uses counts as live. */
         private val VOD_TYPES = setOf("movie", "series", "anime", "other")
