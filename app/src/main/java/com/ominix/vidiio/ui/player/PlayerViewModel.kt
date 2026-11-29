@@ -909,6 +909,8 @@ class PlayerViewModel(
 
     fun cancelAutoNext() = _state.update { it.copy(showAutoNext = false) }
 
+    private var scrubHudJob: Job? = null
+
     fun fastForwardScrub() {
         val current = _state.value.scrubSpeed
         val newSpeed = when {
@@ -920,6 +922,7 @@ class PlayerViewModel(
         }
         runCatching { player.playbackParameters = androidx.media3.common.PlaybackParameters(newSpeed) }
         _state.update { it.copy(scrubSpeed = newSpeed, showScrubHud = true) }
+        scheduleScrubReset()
     }
 
     fun rewindScrub() {
@@ -933,9 +936,19 @@ class PlayerViewModel(
         }
         _state.update { it.copy(scrubSpeed = newSpeed, showScrubHud = true) }
         seekBy((newSpeed * 1000).toLong())
+        scheduleScrubReset()
+    }
+
+    private fun scheduleScrubReset() {
+        scrubHudJob?.cancel()
+        scrubHudJob = viewModelScope.launch {
+            delay(2500)
+            resetScrub()
+        }
     }
 
     fun resetScrub() {
+        scrubHudJob?.cancel()
         runCatching { player.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f) }
         _state.update { it.copy(scrubSpeed = 1.0f, showScrubHud = false) }
     }

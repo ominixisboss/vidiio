@@ -26,16 +26,26 @@ fun Modifier.playerRemoteControls(
     controlsVisible: Boolean,
     onShowControls: () -> Unit,
 ): Modifier = onPreviewKeyEvent { event ->
+    if (event.type == KeyEventType.KeyUp) {
+        if (event.key == Key.DirectionLeft || event.key == Key.DirectionRight ||
+            event.key == Key.MediaFastForward || event.key == Key.MediaRewind
+        ) {
+            viewModel.resetScrub()
+            return@onPreviewKeyEvent true
+        }
+        return@onPreviewKeyEvent false
+    }
+
     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
     when (event.key) {
         Key.MediaPlayPause -> {
+            viewModel.resetScrub()
             viewModel.togglePlayPause()
             onShowControls(); true
         }
 
         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-            // With the transport or a menu on screen, OK belongs to whatever button has focus.
-            // Swallowing it here is what made every button after "pause" act as play/pause.
+            viewModel.resetScrub()
             if (!controlsVisible) {
                 viewModel.togglePlayPause()
                 onShowControls(); true
