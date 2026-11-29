@@ -90,6 +90,8 @@ data class PlayerUiState(
     val showSkipOutro: Boolean = false,
     val showAutoNext: Boolean = false,
     val autoNextSeconds: Int = 5,
+    val scrubSpeed: Float = 1.0f,
+    val showScrubHud: Boolean = false,
 
     /** Live TV (an IPTV channel or a live event): no end time, no progress, no intro skip. */
     val isLive: Boolean = false,
@@ -892,10 +894,11 @@ class PlayerViewModel(
         }
     }
 
-    // ── Skip / auto-next ─────────────────────────────────────────────────────
+    // ── Skip / auto-next / scrubbing ─────────────────────────────────────────
 
     fun skipIntro() {
-        player.seekTo(90000L)
+        val nextPos = (player.currentPosition + 85000L).coerceAtMost(player.duration.coerceAtLeast(1L))
+        player.seekTo(nextPos)
         dismissSkipIntro()
     }
 
@@ -905,6 +908,37 @@ class PlayerViewModel(
     }
 
     fun cancelAutoNext() = _state.update { it.copy(showAutoNext = false) }
+
+    fun fastForwardScrub() {
+        val current = _state.value.scrubSpeed
+        val newSpeed = when {
+            current < 2.0f -> 2.0f
+            current < 4.0f -> 4.0f
+            current < 8.0f -> 8.0f
+            current < 16.0f -> 16.0f
+            else -> 2.0f
+        }
+        runCatching { player.playbackParameters = androidx.media3.common.PlaybackParameters(newSpeed) }
+        _state.update { it.copy(scrubSpeed = newSpeed, showScrubHud = true) }
+    }
+
+    fun rewindScrub() {
+        val current = _state.value.scrubSpeed
+        val newSpeed = when {
+            current > -2.0f -> -2.0f
+            current > -4.0f -> -4.0f
+            current > -8.0f -> -8.0f
+            current > -16.0f -> -16.0f
+            else -> -2.0f
+        }
+        _state.update { it.copy(scrubSpeed = newSpeed, showScrubHud = true) }
+        seekBy((newSpeed * 1000).toLong())
+    }
+
+    fun resetScrub() {
+        runCatching { player.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f) }
+        _state.update { it.copy(scrubSpeed = 1.0f, showScrubHud = false) }
+    }
 
     // ── Torrent session ──────────────────────────────────────────────────────
 

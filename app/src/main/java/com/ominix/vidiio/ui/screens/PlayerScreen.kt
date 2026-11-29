@@ -36,8 +36,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.ominix.vidiio.ui.player.components.UpNextOverlay
 import androidx.media3.ui.CaptionStyleCompat
 import com.ominix.vidiio.data.repository.MediaPlayerChoice
 import androidx.media3.ui.PlayerView
@@ -489,12 +495,42 @@ fun PlayerScreen(
             }
         }
 
+        if (state.showScrubHud) {
+            val speedLabel = if (state.scrubSpeed > 0) "⏩ ${state.scrubSpeed.toInt()}x Fast Forward" else "⏪ ${kotlin.math.abs(state.scrubSpeed).toInt()}x Rewind"
+            Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp)) {
+                Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.85f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    androidx.compose.material3.Text(
+                        text = speedLabel,
+                        color = Color.White,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+
         if (state.showSkipIntro) {
             Box(modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 120.dp, end = 24.dp)) {
                 SkipButton(
                     label = "Skip Intro",
                     onSkip = playerViewModel::skipIntro,
                     onDismiss = playerViewModel::dismissSkipIntro
+                )
+            }
+        }
+
+        state.upNext?.let { nextEpisode ->
+            Box(modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 120.dp, end = 24.dp)) {
+                UpNextOverlay(
+                    next = nextEpisode,
+                    secondsLeft = state.upNextSeconds,
+                    onPlayNow = { playerViewModel.playNextEpisode() },
+                    onCancel = { playerViewModel.cancelUpNext() }
                 )
             }
         }

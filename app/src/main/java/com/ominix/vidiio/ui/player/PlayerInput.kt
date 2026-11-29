@@ -45,20 +45,19 @@ fun Modifier.playerRemoteControls(
         }
 
         Key.MediaRewind -> {
-            viewModel.seekBy(-SEEK_STEP_MS)
+            if (!controlsVisible) viewModel.rewindScrub() else viewModel.seekBy(-SEEK_STEP_MS)
             onShowControls(); true
         }
 
         Key.MediaFastForward -> {
-            viewModel.seekBy(SEEK_STEP_MS)
+            if (!controlsVisible) viewModel.fastForwardScrub() else viewModel.seekBy(SEEK_STEP_MS)
             onShowControls(); true
         }
 
         Key.DirectionLeft -> {
-            // Left/Right never skip on their own: with the controls hidden they only bring the
-            // controls up. Seeking is on the seek bar, or the rewind/forward media keys.
             if (!controlsVisible) {
-                onShowControls(); true
+                viewModel.rewindScrub()
+                true
             } else {
                 false
             }
@@ -66,7 +65,8 @@ fun Modifier.playerRemoteControls(
 
         Key.DirectionRight -> {
             if (!controlsVisible) {
-                onShowControls(); true
+                viewModel.fastForwardScrub()
+                true
             } else {
                 false
             }
