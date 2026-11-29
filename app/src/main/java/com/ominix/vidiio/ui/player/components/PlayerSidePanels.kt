@@ -395,9 +395,12 @@ fun SourcesPanel(
                                 Surface(shape = RoundedCornerShape(4.dp), color = pColor) {
                                     Text(pName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                 }
-                                if (index == 0 || source.isDebridCached) {
-                                    Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFF2E7D32)) {
-                                        Text(if (source.isDebridCached) "RD+ Cached" else "★ RECOMMENDED", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                val isRec = !source.isCam && (index < 3 || source.isDebridCached || source.is4K || source.isRemux || source.isDolbyVision || source.serverName.contains("Plavio", true) || source.serverName.contains("Pengu", true) || (source.seeders ?: 0) >= 10)
+                                if (isRec) {
+                                    Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF1B5E20), border = BorderStroke(1.dp, Color(0xFF4CAF50))) {
+                                        Text("★ RECOMMENDED", color = Color(0xFF4CAF50), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
                                     }
                                 }
                                 if (source.is4K) {
@@ -441,5 +444,3 @@ fun SourcesPanel(
                 }
             }
         }
-    }
-}

@@ -643,6 +643,7 @@ fun MovieDetailContent(
                 val source = filteredSources[index]
                 SourceItem(
                     source = source,
+                    index = index,
                     health = sourceHealth[source.url],
                     onClick = { onPlayClick(source) },
                     onDownload = { onDownloadClick(source) }
@@ -790,9 +791,24 @@ private fun BadgeChip(text: String, color: Color, textColor: Color) {
     }
 }
 
+fun isRecommendedStream(source: StreamSource, index: Int): Boolean {
+    if (source.isCam) return false
+    return index < 3 ||
+            source.isDebridCached ||
+            source.is4K ||
+            source.isRemux ||
+            source.isDolbyVision ||
+            source.serverName.contains("Plavio", true) ||
+            source.serverName.contains("Pengu", true) ||
+            source.sourceName.contains("Plavio", true) ||
+            source.sourceName.contains("Pengu", true) ||
+            (source.seeders ?: 0) >= 10
+}
+
 @Composable
 fun SourceItem(
     source: StreamSource,
+    index: Int = 0,
     health: SourceHealth?,
     onClick: () -> Unit,
     onDownload: () -> Unit
@@ -888,6 +904,9 @@ fun SourceItem(
                     }
                     pName?.let {
                         BadgeChip(text = it, color = pColor, textColor = Color.White)
+                    }
+                    if (isRecommendedStream(source, index)) {
+                        BadgeChip(text = "★ RECOMMENDED", color = Color(0xFF1B5E20), textColor = Color(0xFF4CAF50))
                     }
                     if (source.isDebridCached) {
                         BadgeChip(text = "RD+ Cached", color = Color(0xFF2E7D32), textColor = Color.White)
