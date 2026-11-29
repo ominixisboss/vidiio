@@ -11,25 +11,27 @@
 * **Anime Experience:** Integrated AniList metadata, episode guides, and automatic English audio/subtitles for dual-audio anime.
 * **Live TV & EPG Grid:** Interactive time-grid TV Guide with channel logos, live badges, and Xtream Codes IPTV API integration.
 
-### 🏷️ Smart Stream Link Badges & Quality Indicators
-* **Provider Badges:** Displays clear source badges on every link:
-  * **`PlavioHD`** (Multi-source 4K/HD aggregator)
-  * **`Torrentio`** (BitTorrent & Debrid torrent streams)
-  * **`KnightCrawler`** (Fast multi-source torrent provider)
-  * **`CyberFlix`** (Catalog & stream provider)
-  * **`Comet`** / **`MediaFusion`** (High-speed torrent & live streams)
-  * **`Knaben`** / **`TorrentGalaxy`** / **`1337x`** / **`YTS`** (Direct torrent scrapers)
-* **Quality Badges:** Visual tags for **`4K UHD`**, **`DV`** (Dolby Vision), **`HDR`**, **`Atmos 7.1`**, **`REMUX`**, **`RD+ Cached`**, and live seeder counts.
+### 🏷️ Smart Stream Link Badges & Provider Filter Chips
+* **Horizontal Provider Filter Bar:** Filter stream links on the details page with 1 tap (`All`, `PlavioHD`, `PenguPlay`, `Torrentio`, `KnightCrawler`, `CyberFlix`, `Comet`, `MediaFusion`, `Knaben`...).
+* **Provider Badges:** Visual colored badges for **`PlavioHD`**, **`PenguPlay`**, **`Torrentio`**, **`KnightCrawler`**, **`CyberFlix`**, **`Comet`**, **`MediaFusion`**, **`Knaben`**, **`TorrentGalaxy`**, **`1337x`**, **`YTS`**.
+* **Quality & Audio Badges:** Visual tags for **`4K UHD`**, **`DV`** (Dolby Vision), **`HDR`**, **`Atmos 7.1`**, **`REMUX`**, **`RD+ Cached`**, and live seeders count.
+* **Host Domain Transparency:** Displays exact domain (`hd.plavio.site`, `pengu.uk`, `torrentio.strem.fun`) on every stream link.
 * **CAM / TS Rip Filter:** Toggle in Playback Settings automatically hides low-quality CAM and theater recordings.
 
-### 🔌 Stremio Addon Ecosystem & Remote Pairing
-* **Bundled Stream Addons:** Pre-configured with Torrentio, KnightCrawler, CyberFlix, Comet, MediaFusion, and PlavioHD out-of-the-box.
+### 🍿 Bundled Stremio Addons & Stream Integration
+* **Bundled Addons:** Pre-configured with authenticated **PenguPlay** (`pengu.uk`), **PlavioHD** (`hd.plavio.site`), Torrentio, KnightCrawler, CyberFlix, Comet, MediaFusion, and One Pace out-of-the-box.
+* **Prioritize Settings Toggles:** Enable **"Prioritize PlavioHD links"** or **"Prioritize Pengu links"** under **Settings -> Addons** to list their streams at the top.
 * **Community Addon Store:** Browse and install community Stremio addons with 1 tap.
 * **Add from Computer/Phone:** Paste addon manifest links or M3U playlists remotely from any phone or PC browser using a local URL and 4-digit PIN.
-* **Automatic Failover:** Dead magnet links automatically failover to working sources.
+* **Select Sources Modal:** Gear button modal on Details Screen lists all scrapers and stream addons with active checkboxes.
+
+### ⏩ Skip Intro, Up Next Overlay & Speed Scrubbing
+* **Skip Intro Button:** `[ Skip Intro (+85s) ]` overlay button jumps past intros with 1 click.
+* **Up Next Episode Countdown:** Smooth 10-second `Up Next: S02 E02` overlay card at episode end with `[ Play now ]` and `[ Cancel ]` buttons.
+* **Remote Speed Scrubbing:** Holding D-Pad Right/Left on TV remote cycles through 2x, 4x, 8x, 16x speed scrubbing.
 
 ### 📺 Interactive EPG Timeline Grid & Xtream Codes IPTV
-* **EPG Timeline Grid:** Full-screen time-slot grid (`7:00 PM`, `7:30 PM`, `8:00 PM`...) with channel logos and live program badges. Toggle between **EPG Grid** and **Schedule List** on the TV Guide screen.
+* **EPG Timeline Grid:** View live TV shows in a full-screen time grid (`7:00 PM`, `7:30 PM`, `8:00 PM`...) with channel logos and live indicator badges.
 * **Xtream Codes API:** Log in with your IPTV provider via Server URL, Username & Password in Settings -> Live TV.
 
 ### 🛡️ Built-in International VPN (1-Tap Connection)
@@ -45,13 +47,8 @@
 * **Kids Mode Filtering:** Filters catalogs and live feeds to family-friendly, G/PG, Animation, and Disney/Cartoon content.
 * **Profile Switcher UI:** Convenient profile selection and creation dialogs with custom avatar colors.
 
-### 🔊 Subtitles & Default Audio Selection
-* **Default English Audio:** Automatically selects the English audio track for dual-audio anime and foreign releases on startup.
-* **Multi-Addon Subtitle Search:** Concurrently queries OpenSubtitles v3, SubSource, SubDL, and installed subtitle addons.
-
-### 📺 TV-Native UI & Remote Navigation
-* **Clean Focus Highlights:** Built for Fire TV remotes and Android TV D-Pads with clear focus state indicators and zero focus traps.
-* **Fire OS 6+ Support:** `minSdk = 24` ensures 100% compatibility with Fire OS 6, 7, 8, Google TV, and Android TV devices.
+### ℹ️ About Vidiio & Build Info
+* **Main Settings Category:** Dedicated **About Vidiio** card displaying build status **`v2.0.3b (Build 24)`** and interactive app info dialog.
 
 ---
 
