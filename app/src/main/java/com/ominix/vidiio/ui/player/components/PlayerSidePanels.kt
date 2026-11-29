@@ -7,6 +7,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import com.ominix.vidiio.ui.components.tvClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -15,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyRow
@@ -163,6 +169,8 @@ fun EpisodeItem(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SourcesPanel(
+    movieTitle: String = "Video Stream",
+    episodeTitle: String? = null,
     sources: List<StreamSource>,
     selectedSource: StreamSource?,
     sourceHealth: Map<String, SourceHealth>,
@@ -170,20 +178,125 @@ fun SourcesPanel(
     showUnavailable: Boolean,
     onShowUnavailableChange: (Boolean) -> Unit,
     onSourceSelect: (StreamSource) -> Unit,
+    onDownloadSource: ((StreamSource) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    var selectedResFilter by remember { mutableStateOf("All") }
+
+    val filteredSources = remember(sources, selectedResFilter) {
+        if (selectedResFilter == "All") sources
+        else sources.filter { s ->
+            when (selectedResFilter) {
+                "4K" -> s.is4K || s.quality == "4K" || s.quality == "2160P" || s.serverName.contains("4K", true) || s.serverName.contains("2160p", true)
+                "1080P" -> s.quality == "1080P" || s.serverName.contains("1080p", true)
+                "720P" -> s.quality == "720P" || s.serverName.contains("720p", true)
+                "480P" -> s.quality == "480P" || s.serverName.contains("480p", true) || s.serverName.contains("360p", true)
+                else -> true
+            }
+        }
+    }
+
     PlayerSidePanel(onDismiss = onDismiss) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text("Switch Source", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            if (unavailableCount > 0) {
-                TextButton(onClick = { onShowUnavailableChange(!showUnavailable) }) {
-                    Text(if (showUnavailable) "Hide not working" else "Show not working ($unavailableCount)")
+            // Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = movieTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!episodeTitle.isNullOrBlank()) {
+                        Text(
+                            text = episodeTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.White.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "${sources.size} streams",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (unavailableCount > 0) {
+                            TextButton(
+                                onClick = { onShowUnavailableChange(!showUnavailable) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (showUnavailable) "Hide dead" else "+$unavailableCount dead",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
 
-            LazyColumn {
-                items(sources) { source ->
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Resolution Filter Chips Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val resFilters = listOf("All", "4K", "1080P", "720P", "480P")
+                resFilters.forEach { res ->
+                    val isSelected = res == selectedResFilter
+                    val shape = RoundedCornerShape(20.dp)
+                    Surface(
+                        modifier = Modifier.tvClickable(
+                            onClick = { selectedResFilter = res },
+                            shape = shape
+                        ),
+                        shape = shape,
+                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = res,
+                            color = if (isSelected) Color.Black else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            // Stream Cards List
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(filteredSources) { index, source ->
+                    val isSelected = source == selectedSource
                     val pName = when {
                         source.serverName.contains("Plavio", true) || source.sourceName.contains("Plavio", true) || source.url.contains("plavio", true) -> "PlavioHD"
                         source.serverName.contains("Pengu", true) || source.sourceName.contains("Pengu", true) || source.url.contains("pengu.uk", true) -> "PenguPlay"
@@ -221,58 +334,110 @@ fun SourcesPanel(
                         }.getOrNull()
                     }
 
-                    ListItem(
-                        headlineContent = { Text(source.serverName, fontWeight = FontWeight.Bold) },
-                        supportingContent = { 
-                            val info = mutableListOf<String>()
-                            domain?.takeIf { it.isNotBlank() }?.let { info.add(it) }
-                            source.quality?.let { info.add(it) }
-                            source.size?.let { info.add(it) }
-                            source.seeders?.let { info.add("👥 $it") }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = pColor
-                                    ) {
-                                        Text(
-                                            text = pName,
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (source.isDebridCached) {
-                                        Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFF2E7D32)) {
-                                            Text("RD+", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                                        }
-                                    }
-                                    if (source.is4K) {
-                                        Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFFFB300)) {
-                                            Text("4K", color = Color.Black, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                                        }
-                                    }
-                                    if (source.isDolbyVision) {
-                                        Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFD81B60)) {
-                                            Text("DV", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                                        }
-                                    } else if (source.isHdr) {
-                                        Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFF8E24AA)) {
-                                            Text("HDR", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                                        }
+                    val shape = RoundedCornerShape(14.dp)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvClickable(
+                                onClick = { onSourceSelect(source); onDismiss() },
+                                shape = shape
+                            ),
+                        shape = shape,
+                        color = if (isSelected) Color.White.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.07f),
+                        border = BorderStroke(
+                            0.5.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = source.serverName,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = "Playing",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp).padding(start = 6.dp)
+                                    )
+                                }
+                            }
+
+                            source.fileName?.takeIf { it.isNotBlank() && !it.equals(source.serverName, true) }?.let { subDetail ->
+                                Text(
+                                    text = subDetail,
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Surface(shape = RoundedCornerShape(4.dp), color = pColor) {
+                                    Text(pName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                }
+                                if (index == 0 || source.isDebridCached) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFF2E7D32)) {
+                                        Text(if (source.isDebridCached) "RD+ Cached" else "★ RECOMMENDED", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                     }
                                 }
-                                Text(info.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                                SourceHealthBadge(health = sourceHealth[source.url])
+                                if (source.is4K) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFFFB300)) {
+                                        Text("4K UHD", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
+                                if (source.isDolbyVision) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFD81B60)) {
+                                        Text("DV", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                } else if (source.isHdr) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFF8E24AA)) {
+                                        Text("HDR", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
+                                domain?.takeIf { it.isNotBlank() }?.let { dom ->
+                                    Text("· $dom", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+                                }
                             }
-                        },
-                        leadingContent = { RadioButton(selected = source == selectedSource, onClick = null) },
-                        modifier = Modifier.tvClickable(onClick = { onSourceSelect(source); onDismiss() }, shape = RoundedCornerShape(8.dp))
-                    )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SourceHealthBadge(health = sourceHealth[source.url])
+                                if (onDownloadSource != null) {
+                                    TextButton(
+                                        onClick = { onDownloadSource(source) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = "Download", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Download", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
