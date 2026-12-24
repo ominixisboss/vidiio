@@ -463,7 +463,16 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
         }
     }
 
-    // Only plain HTTP(S) trackers are used (the Switch engine has no UDP tracker client).
+    // Built-in public HTTP trackers that still answer. They are always added before the
+    // link's own trackers because many magnets only list dead or UDP-only trackers (the
+    // Switch engine has no UDP tracker client and no DHT).
+    static const char* const kBuiltinTrackers[] = {
+        "http://tracker.opentrackr.org:1337/announce",
+        "http://tracker.dler.org:6969/announce",
+    };
+    for (const char* bt : kBuiltinTrackers) {
+        trackers.push_back(bt);
+    }
     for (const std::string& t : info.trackers) {
         const std::string tl = strutil::toLower(strutil::trim(t));
         if (tl.compare(0, 7, "http://") == 0 || tl.compare(0, 8, "https://") == 0) {
@@ -472,11 +481,6 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
                 trackers.push_back(trimmed);
             }
         }
-    }
-    if (trackers.empty()) {
-        trackers.push_back("http://tracker.openbittorrent.com:80/announce");
-        trackers.push_back("http://tracker.opentrackr.org:1337/announce");
-        applog::info("torrent", "no http(s) trackers in link; using fallback trackers");
     }
 
     // Peer id: "-VD0001-" + 12 random alphanumeric characters (20 bytes total).
