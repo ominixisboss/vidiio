@@ -1,0 +1,399 @@
+// Poster cache: a worker thread downloads JPEG/PNG posters with libcurl, decodes them
+// with stb_image, shrinks them and keeps a decoded copy on the SD card. The UI thread
+// turns decoded images into small SDL textures kept in an LRU.
+
+#include "posters.h"
+
+#include "core/curl_http.h"
+#include "core/log.h"
+
+#include <SDL2/SDL.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+// Only JPEG and PNG are needed for posters; keep the decoder small and quiet.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#pragma GCC diagnostic ignored "-Wmisleading-indentation"
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "core/stb_image.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+namespace {
+
+constexpr size_t kMaxQueued = 64;    // pending downloads; the oldest is dropped over this
+constexpr size_t kMaxReady = 24;     // decoded images waiting for the UI thread
+constexpr size_t kMaxTextures = 48;  // SDL textures kept in the LRU
+constexpr size_t kMaxDownloadBytes = 3u * 1024u * 1024u;
+constexpr size_t kMaxCacheFileBytes = 1024u * 1024u;  // 12 + 400*600*4 = 960012
+
+bool readCacheFile(const std::string& path, int& w, int& h, std::vector<uint8_t>& rgba) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<uint8_t> blob;
+    uint8_t buf[8192];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        blob.insert(blob.end(), buf, buf + n);
+        if (blob.size() > kMaxCacheFileBytes) break;  // corrupt or foreign file
+    }
+    std::fclose(f);
+    if (blob.size() > kMaxCacheFileBytes) return false;
+    return posterutil::decodeCache(blob, w, h, rgba);
+}
+
+void writeCacheFile(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba) {
+    const std::vector<uint8_t> blob = posterutil::encodeCache(w, h, rgba.data());
+    if (blob.empty()) return;
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return;  // SD card missing or read-only: the in-memory copy still works
+    std::fwrite(blob.data(), 1, blob.size(), f);
+    std::fclose(f);
+}
+
+}  // namespace
+
+struct PosterCache::Impl {
+    struct Image {
+        int w = 0;
+        int h = 0;
+        std::vector<uint8_t> rgba;
+        uint64_t stamp = 0;
+    };
+    struct Tex {
+        SDL_Texture* tex = nullptr;
+        uint64_t used = 0;
+    };
+
+    SDL_Renderer* renderer = nullptr;
+    CurlHttpClient http;
+
+    // Shared between the worker and the UI thread.
+    std::thread worker;
+    std::mutex m;
+    std::condition_variable cv;
+    bool stopping = false;
+    std::deque<std::string> queue;  // URLs waiting for the worker
+    std::set<std::string> queued;   // URLs in queue or being processed
+    std::set<std::string> done;     // URLs decoded at least once (reload from cache)
+    std::set<std::string> failed;   // URLs that failed for good this run
+    std::map<std::string, Image> ready;
+    uint64_t stamp = 0;
+
+    // UI thread only (guarded by m where the worker does not touch it).
+    std::map<std::string, Tex> textures;
+    uint64_t tick = 0;
+    std::set<std::string> textureFailed;
+    bool loggedStart = false;
+
+    void enqueue(const std::string& url, bool allowReload);
+    void workerLoop();
+    void process(const std::string& url);
+    void publish(const std::string& url, Image&& img);
+    void fail(const std::string& url, const std::string& why);
+    void evictTextures();
+    void destroyTextures();
+};
+
+void PosterCache::Impl::enqueue(const std::string& url, bool allowReload) {
+    if (url.empty() || !posterutil::isHttpUrl(url)) return;
+    if (!worker.joinable()) return;
+
+    std::lock_guard<std::mutex> lk(m);
+    if (stopping) return;
+    if (queued.count(url) || failed.count(url) || ready.count(url)) return;
+    if (!allowReload && done.count(url)) return;
+
+    while (queue.size() >= kMaxQueued) {
+        queued.erase(queue.front());
+        queue.pop_front();
+    }
+    queue.push_back(url);
+    queued.insert(url);
+    cv.notify_one();
+}
+
+void PosterCache::Impl::workerLoop() {
+    for (;;) {
+        std::string url;
+        {
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait(lk, [this]() { return stopping || !queue.empty(); });
+            if (stopping) break;
+            url = queue.front();
+            queue.pop_front();
+        }
+        process(url);
+        {
+            std::lock_guard<std::mutex> lk(m);
+            queued.erase(url);
+        }
+    }
+}
+
+void PosterCache::Impl::process(const std::string& url) {
+    const std::string path = posterutil::cachePath(url);
+    int w = 0;
+    int h = 0;
+    std::vector<uint8_t> rgba;
+    if (readCacheFile(path, w, h, rgba)) {
+        Image cached;
+        cached.w = w;
+        cached.h = h;
+        cached.rgba = std::move(rgba);
+        publish(url, std::move(cached));
+        return;
+    }
+
+    const HttpResponse r = http.get(url, {}, 10000, kMaxDownloadBytes);
+    if (r.code < 200 || r.code >= 300 || r.body.empty()) {
+        fail(url, "download failed: " + describeHttp(r) + " " + url);
+        return;
+    }
+
+    int sw = 0;
+    int sh = 0;
+    unsigned char* px = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(r.body.data()),
+                                              static_cast<int>(r.body.size()), &sw, &sh, nullptr, 4);
+    if (!px) {
+        const char* reason = stbi_failure_reason();
+        fail(url, std::string("decode failed: ") + ((reason && reason[0]) ? reason : "unknown") + " " + url);
+        return;
+    }
+    if (sw <= 0 || sh <= 0) {
+        stbi_image_free(px);
+        fail(url, "empty image " + url);
+        return;
+    }
+    const size_t bytes = static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u;
+    std::vector<uint8_t> pixels(px, px + bytes);
+    stbi_image_free(px);
+
+    // Shrink large posters so memory use and the SD cache stay bounded.
+    const int maxW = static_cast<int>(posterutil::kMaxCacheWidth);
+    const int maxH = static_cast<int>(posterutil::kMaxCacheHeight);
+    if (sw > maxW || sh > maxH) {
+        int nw = sw;
+        int nh = sh;
+        if (static_cast<long long>(sw) * maxH > static_cast<long long>(sh) * maxW) {
+            nw = maxW;
+            nh = std::max(1, sh * maxW / sw);
+        } else {
+            nh = maxH;
+            nw = std::max(1, sw * maxH / sh);
+        }
+        if (nw > maxW) nw = maxW;
+        if (nh > maxH) nh = maxH;
+        pixels = posterutil::resizeRgba(pixels, sw, sh, nw, nh);
+        if (pixels.empty()) {
+            fail(url, "resize failed " + url);
+            return;
+        }
+        sw = nw;
+        sh = nh;
+    }
+
+    writeCacheFile(path, sw, sh, pixels);
+    applog::info("poster", "ready " + std::to_string(sw) + "x" + std::to_string(sh) + " " +
+                               applog::urlHost(url));
+    Image img;
+    img.w = sw;
+    img.h = sh;
+    img.rgba = std::move(pixels);
+    publish(url, std::move(img));
+}
+
+void PosterCache::Impl::publish(const std::string& url, Image&& img) {
+    std::lock_guard<std::mutex> lk(m);
+    img.stamp = ++stamp;
+    done.insert(url);
+    ready[url] = std::move(img);
+    // Drop the oldest decoded images when too many are waiting for the UI thread.
+    while (ready.size() > kMaxReady) {
+        auto oldest = ready.begin();
+        for (auto it = ready.begin(); it != ready.end(); ++it) {
+            if (it->second.stamp < oldest->second.stamp) oldest = it;
+        }
+        ready.erase(oldest);
+    }
+}
+
+void PosterCache::Impl::fail(const std::string& url, const std::string& why) {
+    {
+        std::lock_guard<std::mutex> lk(m);
+        failed.insert(url);
+    }
+    applog::warn("poster", why);
+}
+
+void PosterCache::Impl::evictTextures() {
+    std::vector<SDL_Texture*> garbage;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        while (textures.size() > kMaxTextures) {
+            auto oldest = textures.begin();
+            for (auto it = textures.begin(); it != textures.end(); ++it) {
+                if (it->second.used < oldest->second.used) oldest = it;
+            }
+            if (oldest->second.tex) garbage.push_back(oldest->second.tex);
+            textures.erase(oldest);
+        }
+    }
+    for (SDL_Texture* t : garbage) SDL_DestroyTexture(t);
+}
+
+void PosterCache::Impl::destroyTextures() {
+    std::vector<SDL_Texture*> garbage;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        for (auto& kv : textures) {
+            if (kv.second.tex) garbage.push_back(kv.second.tex);
+        }
+        textures.clear();
+    }
+    for (SDL_Texture* t : garbage) SDL_DestroyTexture(t);
+}
+
+PosterCache::PosterCache() : impl_(new Impl()) {}
+
+PosterCache::~PosterCache() {
+    shutdown();
+    delete impl_;
+    impl_ = nullptr;
+}
+
+void PosterCache::init(SDL_Renderer* renderer) {
+    if (!impl_ || !renderer) return;
+    impl_->renderer = renderer;
+    if (!impl_->worker.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(impl_->m);
+            impl_->stopping = false;
+        }
+        impl_->worker = std::thread(&Impl::workerLoop, impl_);
+        if (!impl_->loggedStart) {
+            impl_->loggedStart = true;
+            applog::info("poster", "cache started");
+        }
+    }
+}
+
+void PosterCache::shutdown() {
+    if (!impl_) return;
+    Impl* im = impl_;
+    {
+        std::lock_guard<std::mutex> lk(im->m);
+        im->stopping = true;
+    }
+    im->cv.notify_all();
+    if (im->worker.joinable()) im->worker.join();
+
+    im->destroyTextures();
+    std::lock_guard<std::mutex> lk(im->m);
+    im->queue.clear();
+    im->queued.clear();
+    im->ready.clear();
+    im->done.clear();
+    im->failed.clear();
+    im->textureFailed.clear();
+    im->renderer = nullptr;
+}
+
+void PosterCache::request(const std::string& url) {
+    if (!impl_) return;
+    impl_->enqueue(url, false);
+}
+
+SDL_Texture* PosterCache::texture(const std::string& url, int w, int h) {
+    if (!impl_ || !impl_->renderer || url.empty() || w <= 0 || h <= 0) return nullptr;
+    if (!posterutil::isHttpUrl(url)) return nullptr;
+
+    Impl* im = impl_;
+    const std::string key = posterutil::textureKey(url, w, h);
+
+    int sw = 0;
+    int sh = 0;
+    std::vector<uint8_t> pixels;
+    bool needReload = false;
+    {
+        std::lock_guard<std::mutex> lk(im->m);
+        auto tit = im->textures.find(key);
+        if (tit != im->textures.end()) {
+            tit->second.used = ++im->tick;
+            return tit->second.tex;
+        }
+        auto rit = im->ready.find(url);
+        if (rit != im->ready.end()) {
+            sw = rit->second.w;
+            sh = rit->second.h;
+            pixels = std::move(rit->second.rgba);
+            im->ready.erase(rit);
+        } else {
+            // Decoded before but uploaded texture was evicted: reload from the SD cache.
+            needReload = im->done.count(url) > 0;
+        }
+    }
+    if (pixels.empty()) {
+        im->enqueue(url, needReload);
+        return nullptr;
+    }
+
+    const std::vector<uint8_t> scaled = posterutil::resizeRgba(pixels, sw, sh, w, h);
+    if (scaled.empty()) return nullptr;
+
+    SDL_Texture* tex =
+        SDL_CreateTexture(im->renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!tex) {
+        bool first = false;
+        {
+            std::lock_guard<std::mutex> lk(im->m);
+            first = im->textureFailed.insert(url).second;
+        }
+        if (first) applog::warn("poster", std::string("texture create failed: ") + SDL_GetError());
+        return nullptr;
+    }
+    SDL_UpdateTexture(tex, nullptr, scaled.data(), w * 4);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+
+    {
+        std::lock_guard<std::mutex> lk(im->m);
+        auto tit = im->textures.find(key);
+        if (tit != im->textures.end()) {
+            // Same URL and size was already uploaded on another path.
+            SDL_DestroyTexture(tex);
+            tit->second.used = ++im->tick;
+            return tit->second.tex;
+        }
+        Impl::Tex entry;
+        entry.tex = tex;
+        entry.used = ++im->tick;
+        im->textures[key] = entry;
+    }
+    im->evictTextures();
+    return tex;
+}
+
+void PosterCache::poll() {
+    if (!impl_) return;
+    impl_->evictTextures();
+}

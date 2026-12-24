@@ -1,4 +1,4 @@
-// libmpv wrapper for the Switch: software render API + automatic audio output.
+// libmpv wrapper for the Switch: software render API + Switch audio output (ao_hos).
 // The header (player.h) declares no data members, so per-instance state lives in a
 // side table looked up by the Player pointer.
 
@@ -9,6 +9,7 @@
 #include <mpv/client.h>
 #include <mpv/render.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,11 @@ struct PlayerImpl {
     mpv_render_context* ctx = nullptr;
     int width = 0;
     int height = 0;
+    int outWidth = 0;
+    int outHeight = 0;
+    int scaleStage = 0;      // 0 = full size, 1 = 80 %, 2 = 67 % when the Switch is too slow
+    int slowFrames = 0;
+    double renderMs = -1.0;  // smoothed time of mpv's software render + scale
     std::vector<uint8_t> buffer;
     bool haveFrame = false;
     bool eof = false;
@@ -33,7 +39,10 @@ struct PlayerImpl {
     bool loggedFirstFrame = false;
     bool loggedEofStats = false;
     bool loggedRenderError = false;
+    bool loggedAudioCheck = false;
+    bool loggedAudioReconfig = false;
     int lastVolume = -1;
+    int externalSubId = -1;  // mpv track id of the external subtitle we added
 };
 
 std::mutex g_mutex;
@@ -81,15 +90,75 @@ long long getInt64(mpv_handle* mpv, const char* name) {
     return static_cast<long long>(v);
 }
 
+bool getFlag(mpv_handle* mpv, const char* name) {
+    if (!mpv) return false;
+    int v = 0;
+    if (mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &v) < 0) return false;
+    return v != 0;
+}
+
+double getDouble(mpv_handle* mpv, const char* name) {
+    if (!mpv) return 0.0;
+    double v = 0.0;
+    if (mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &v) < 0) return 0.0;
+    return v;
+}
+
 void logStreamInfo(PlayerImpl* impl) {
     if (!impl || !impl->mpv) return;
     impl->logFileInfo = false;
+    const std::string ao = getString(impl->mpv, "current-ao");
+    const std::string inParams = getString(impl->mpv, "audio-params");
+    const std::string outParams = getString(impl->mpv, "audio-out-params");
     applog::info("player", "video: " + getString(impl->mpv, "video-codec") + " " +
                                getString(impl->mpv, "dwidth") + "x" +
-                               getString(impl->mpv, "dheight") + " | audio: " +
-                               getString(impl->mpv, "audio-codec") + " | ao: " +
-                               getString(impl->mpv, "current-ao") + " | hwdec: " +
-                               getString(impl->mpv, "hwdec-current"));
+                               getString(impl->mpv, "dheight") + " | hwdec: " +
+                               getString(impl->mpv, "hwdec-current") + " | audio: " +
+                               getString(impl->mpv, "audio-codec") +
+                               (inParams.empty() ? std::string() : " (" + inParams + ")") +
+                               " | ao: " + (ao.empty() ? std::string("none") : ao) +
+                               (outParams.empty() ? std::string() : " | audio out: " + outParams));
+    if (ao == "null") {
+        applog::warn("player", "audio output is null: no sound device is available "
+                              "(applet mode cannot open the audio service)");
+    }
+}
+
+// mpv track id of the external subtitle whose external-filename is url, or -1.
+int findExternalSubId(mpv_handle* mpv, const std::string& url) {
+    if (!mpv) return -1;
+    mpv_node node;
+    std::memset(&node, 0, sizeof(node));
+    if (mpv_get_property(mpv, "track-list", MPV_FORMAT_NODE, &node) < 0) return -1;
+    int found = -1;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node& item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
+            bool isExternal = false;
+            int id = -1;
+            std::string type;
+            std::string filename;
+            for (int k = 0; k < item.u.list->num; ++k) {
+                const char* key = item.u.list->keys ? item.u.list->keys[k] : nullptr;
+                const mpv_node& v = item.u.list->values[k];
+                if (!key) continue;
+                if (std::strcmp(key, "external") == 0 && v.format == MPV_FORMAT_FLAG) {
+                    isExternal = v.u.flag != 0;
+                } else if (std::strcmp(key, "id") == 0 && v.format == MPV_FORMAT_INT64) {
+                    id = static_cast<int>(v.u.int64);
+                } else if (std::strcmp(key, "type") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    type = v.u.string;
+                } else if (std::strcmp(key, "external-filename") == 0 && v.format == MPV_FORMAT_STRING &&
+                           v.u.string) {
+                    filename = v.u.string;
+                }
+            }
+            if (isExternal && type == "sub" && filename == url) found = id;
+        }
+    }
+    mpv_free_node_contents(&node);
+    return found;
 }
 
 void drainEvents(PlayerImpl* impl) {
@@ -116,6 +185,15 @@ void drainEvents(PlayerImpl* impl) {
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             impl->logFileInfo = true;
             applog::info("player", "file loaded");
+        } else if (ev->event_id == MPV_EVENT_AUDIO_RECONFIG) {
+            if (!impl->loggedAudioReconfig) {
+                impl->loggedAudioReconfig = true;
+                const std::string ao = getString(impl->mpv, "current-ao");
+                const std::string outParams = getString(impl->mpv, "audio-out-params");
+                applog::info("player", "audio output: ao=" +
+                                           (ao.empty() ? std::string("none") : ao) +
+                                           (outParams.empty() ? std::string() : " | " + outParams));
+            }
         } else if (ev->event_id == MPV_EVENT_END_FILE && ev->data) {
             mpv_event_end_file* ef = static_cast<mpv_event_end_file*>(ev->data);
             if (ef->reason == MPV_END_FILE_REASON_ERROR) {
@@ -133,20 +211,6 @@ void drainEvents(PlayerImpl* impl) {
             }
         }
     }
-}
-
-bool getFlag(mpv_handle* mpv, const char* name) {
-    if (!mpv) return false;
-    int v = 0;
-    if (mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &v) < 0) return false;
-    return v != 0;
-}
-
-double getDouble(mpv_handle* mpv, const char* name) {
-    if (!mpv) return 0.0;
-    double v = 0.0;
-    if (mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &v) < 0) return 0.0;
-    return v;
 }
 
 }  // namespace
@@ -177,10 +241,18 @@ bool Player::init(int width, int height) {
             return false;
         }
 
-        // Output goes through the render API; audio is left to mpv's Switch audio out.
+        // Output goes through the render API. Audio: leave --ao unset so mpv autoprobes its
+        // audio drivers (ao_hos first on the Switch build, null when no device opens).
+        // Do NOT set "ao=auto": in mpv 0.36 --ao is a driver list, "auto" is not a driver,
+        // and playback then fails with "Audio output auto not found!".
         setOpt(impl->mpv, "vo", "libmpv");
-        setOpt(impl->mpv, "ao", "auto");
-        setOpt(impl->mpv, "audio-channels", "auto");
+        setOpt(impl->mpv, "audio-channels", "stereo");
+        setOpt(impl->mpv, "alang", "eng,en");
+        setOpt(impl->mpv, "slang", "eng,en");
+        setOpt(impl->mpv, "audio-display", "no");
+        // In applet mode no audio device opens: use the null output so video still plays
+        // (silently) instead of failing playback. The player screen shows a no-sound banner.
+        setOpt(impl->mpv, "audio-fallback-to-null", "yes");
         setOpt(impl->mpv, "idle", "yes");
         setOpt(impl->mpv, "force-window", "no");
         setOpt(impl->mpv, "osc", "no");
@@ -197,8 +269,22 @@ bool Player::init(int width, int height) {
         setOpt(impl->mpv, "demuxer-readahead-secs", "20");
         setOpt(impl->mpv, "network-timeout", "30");
         setOpt(impl->mpv, "user-agent", "VLC/3.0.18 LibVLC/3.0.18");
-        // Uses the hardware decoder when the build has one, otherwise software.
-        setOpt(impl->mpv, "hwdec", "auto-safe");
+        // Hardware decode: "auto" tries the Switch NVTEGRA decoder (h264/hevc nvtegra from
+        // the wiliwili ffmpeg build). "auto-safe" does NOT include nvtegra, so it fell back
+        // to software decode and the Switch played everything in slow motion.
+        setOpt(impl->mpv, "hwdec", "auto");
+        // Software renderer options as used by wiliwili on the Switch: cheap bilinear
+        // scaling, no drm prime, four decoder threads, short probe before playback.
+        setOpt(impl->mpv, "vd-lavc-dr", "no");
+        setOpt(impl->mpv, "vd-lavc-threads", "4");
+        setOpt(impl->mpv, "vd-lavc-skiploopfilter", "all");
+        setOpt(impl->mpv, "vd-lavc-fast", "yes");
+        setOpt(impl->mpv, "sws-scaler", "bilinear");
+        setOpt(impl->mpv, "sws-fast", "yes");
+        setOpt(impl->mpv, "video-timing-offset", "0");
+        setOpt(impl->mpv, "demuxer-lavf-analyzeduration", "0.4");
+        setOpt(impl->mpv, "demuxer-lavf-probescore", "24");
+        setOpt(impl->mpv, "sub-auto", "no");
         setOpt(impl->mpv, "keep-open", "no");
 
         // Capture mpv warnings and errors (audio out, decoder, network, TLS) in the log.
@@ -213,11 +299,18 @@ bool Player::init(int width, int height) {
             impl->mpv = nullptr;
             return false;
         }
-        applog::info("player", "mpv initialized: vo=libmpv ao=auto hwdec=auto-safe cache=20s");
+        applog::info("player", "mpv initialized: vo=libmpv ao=autoprobe (hos) hwdec=auto "
+                               "alang=eng,en audio-channels=stereo sws=bilinear sws-fast "
+                               "vd-threads=4");
     }
 
     impl->width = width;
     impl->height = height;
+    impl->outWidth = width;
+    impl->outHeight = height;
+    impl->scaleStage = 0;
+    impl->slowFrames = 0;
+    impl->renderMs = -1.0;
     impl->buffer.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0);
     impl->haveFrame = false;
 
@@ -250,7 +343,7 @@ void Player::shutdown() {
     freeImpl(impl);
 }
 
-bool Player::load(const std::string& url, const std::vector<Header>& headers) {
+bool Player::load(const std::string& url, const std::vector<Header>& headers, double startSeconds) {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv || url.empty()) {
         applog::error("player", "load called before the player was ready");
@@ -264,6 +357,14 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers) {
     impl->loggedFirstFrame = false;
     impl->loggedEofStats = false;
     impl->loggedRenderError = false;
+    impl->loggedAudioCheck = false;
+    impl->loggedAudioReconfig = false;
+    impl->externalSubId = -1;
+    impl->scaleStage = 0;
+    impl->slowFrames = 0;
+    impl->renderMs = -1.0;
+    impl->outWidth = impl->width;
+    impl->outHeight = impl->height;
 
     std::string fields;
     std::string headerNames;
@@ -280,6 +381,19 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers) {
     }
     mpv_set_property_string(impl->mpv, "http-header-fields", fields.empty() ? "" : fields.c_str());
     mpv_set_property_string(impl->mpv, "pause", "no");
+
+    // Resume: mpv's file-local "start" option applies to the next loaded file.
+    char startBuf[32];
+    if (startSeconds > 0.0 && startSeconds == startSeconds) {
+        std::snprintf(startBuf, sizeof(startBuf), "%.2f", startSeconds);
+    } else {
+        std::snprintf(startBuf, sizeof(startBuf), "none");
+    }
+    const int startRc = mpv_set_property_string(impl->mpv, "start", startBuf);
+    if (startSeconds > 0.0) {
+        applog::info("player", "resume at " + std::string(startBuf) + " s" +
+                                   (startRc < 0 ? std::string(" (start option rejected)") : ""));
+    }
 
     applog::info("player", "load: " + url + " | headers: " +
                                (headerNames.empty() ? std::string("none") : headerNames));
@@ -302,22 +416,44 @@ void Player::stop() {
     impl->eof = false;
     impl->haveFrame = false;
     impl->lastError.clear();
+    impl->externalSubId = -1;
     drainEvents(impl);
 }
 
-bool Player::renderFrame(const uint8_t** outPixels, int* outStride) {
+bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidth, int* outHeight) {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv || !impl->ctx || impl->buffer.empty()) return false;
-    if (!outPixels || !outStride) return false;
+    if (!outPixels || !outStride || !outWidth || !outHeight) return false;
 
     drainEvents(impl);
 
+    if (impl->logFileInfo && !impl->loggedAudioCheck) {
+        const std::string ao = getString(impl->mpv, "current-ao");
+        if (!ao.empty()) {
+            impl->loggedAudioCheck = true;
+            if (ao == "null") {
+                applog::warn("player", "no sound: mpv uses the null audio output "
+                                       "(no audio device - applet mode cannot open audio)");
+            }
+        }
+    }
+
+    const bool paused = getFlag(impl->mpv, "pause");
     uint64_t flags = mpv_render_context_update(impl->ctx);
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         int size[2] = {impl->width, impl->height};
-        size_t stride = static_cast<size_t>(impl->width) * 4u;
+        if (impl->scaleStage == 1) {
+            size[0] = (impl->width * 4 / 5) & ~1;
+            size[1] = (impl->height * 4 / 5) & ~1;
+        } else if (impl->scaleStage >= 2) {
+            size[0] = (impl->width * 2 / 3) & ~1;
+            size[1] = (impl->height * 2 / 3) & ~1;
+        }
+        if (size[0] < 16) size[0] = 16;
+        if (size[1] < 16) size[1] = 16;
+        size_t stride = static_cast<size_t>(size[0]) * 4u;
         void* pixels = impl->buffer.data();
-        char format[] = "bgr0";  // bytes B,G,R,X -> SDL_PIXELFORMAT_RGB888 on little-endian
+        char format[] = "bgr0";  // bytes B,G,R,X -> SDL_PIXELFORMAT_ARGB8888 on little-endian
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_SW_SIZE, size},
             {MPV_RENDER_PARAM_SW_FORMAT, format},
@@ -325,12 +461,45 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride) {
             {MPV_RENDER_PARAM_SW_POINTER, pixels},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
+        const auto t0 = std::chrono::steady_clock::now();
         const int rrc = mpv_render_context_render(impl->ctx, params);
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (rrc >= 0) {
             impl->haveFrame = true;
+            impl->outWidth = size[0];
+            impl->outHeight = size[1];
             if (!impl->loggedFirstFrame) {
                 impl->loggedFirstFrame = true;
-                applog::info("player", "first video frame rendered");
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "first video frame rendered: %dx%d (%.1f ms)",
+                              size[0], size[1], ms);
+                applog::info("player", msg);
+            }
+            // Lower the video buffer when software scaling cannot hold 60 fps.
+            if (impl->renderMs < 0.0) impl->renderMs = ms;
+            else impl->renderMs = impl->renderMs * 0.9 + ms * 0.1;
+            if (!paused && impl->scaleStage < 2 && impl->renderMs > 14.0) {
+                if (++impl->slowFrames >= 60) {
+                    ++impl->scaleStage;
+                    impl->slowFrames = 0;
+                    impl->renderMs = -1.0;
+                    int nw = impl->width, nh = impl->height;
+                    if (impl->scaleStage == 1) {
+                        nw = (impl->width * 4 / 5) & ~1;
+                        nh = (impl->height * 4 / 5) & ~1;
+                    } else {
+                        nw = (impl->width * 2 / 3) & ~1;
+                        nh = (impl->height * 2 / 3) & ~1;
+                    }
+                    char msg[160];
+                    std::snprintf(msg, sizeof(msg),
+                                  "slow software render (%.1f ms/frame): video buffer lowered to %dx%d",
+                                  ms, nw, nh);
+                    applog::warn("player", msg);
+                }
+            } else if (!paused && impl->slowFrames > 0) {
+                --impl->slowFrames;
             }
         } else if (!impl->loggedRenderError) {
             impl->loggedRenderError = true;
@@ -351,7 +520,9 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride) {
 
     if (!impl->haveFrame) return false;
     *outPixels = impl->buffer.data();
-    *outStride = impl->width * 4;
+    *outStride = impl->outWidth * 4;
+    *outWidth = impl->outWidth;
+    *outHeight = impl->outHeight;
     return true;
 }
 
@@ -380,6 +551,17 @@ void Player::seekRelative(double seconds) {
     applog::info("player", std::string("seek ") + buf + " s");
 }
 
+void Player::seekAbsolute(double seconds) {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return;
+    if (seconds < 0.0) seconds = 0.0;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.2f", seconds);
+    const char* cmd[] = {"seek", buf, "absolute", nullptr};
+    mpv_command(impl->mpv, cmd);
+    applog::info("player", std::string("seek to ") + buf + " s");
+}
+
 void Player::setVolume(int volume) {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return;
@@ -391,6 +573,38 @@ void Player::setVolume(int volume) {
         applog::info("player", "volume " + std::to_string(volume));
     }
     impl->lastVolume = volume;
+}
+
+bool Player::addSubtitle(const std::string& url, const std::string& title, const std::string& lang) {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv || url.empty()) return false;
+    // Replace the external track we added before, so the track list stays small and the
+    // previous subtitle file is not downloaded again.
+    if (impl->externalSubId >= 0) {
+        const std::string idStr = std::to_string(impl->externalSubId);
+        const char* rm[] = {"sub-remove", idStr.c_str(), nullptr};
+        mpv_command(impl->mpv, rm);
+        impl->externalSubId = -1;
+    }
+    const std::string safeTitle = title.empty() ? std::string("Subtitle") : title;
+    const std::string safeLang = lang.empty() ? std::string("und") : lang;
+    const char* cmd[] = {"sub-add", url.c_str(), "select", safeTitle.c_str(), safeLang.c_str(), nullptr};
+    const int rc = mpv_command(impl->mpv, cmd);
+    if (rc < 0) {
+        applog::warn("player", std::string("sub-add failed: ") + mpv_error_string(rc) +
+                                   " | title: " + safeTitle);
+        return false;
+    }
+    impl->externalSubId = findExternalSubId(impl->mpv, url);
+    applog::info("player", "subtitle selected: " + safeTitle + " (" + safeLang + ")");
+    return true;
+}
+
+void Player::disableSubtitles() {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return;
+    mpv_set_property_string(impl->mpv, "sid", "no");
+    applog::info("player", "subtitles off");
 }
 
 bool Player::isPaused() const {
@@ -421,6 +635,13 @@ bool Player::isIdle() const {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return true;
     return getFlag(impl->mpv, "idle-active");
+}
+
+bool Player::audioUnavailable() const {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return false;
+    if (getFlag(impl->mpv, "idle-active")) return false;
+    return getString(impl->mpv, "current-ao") == "null";
 }
 
 std::string Player::lastError() const {

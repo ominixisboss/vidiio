@@ -1,5 +1,6 @@
 build/
 tests/build_host/
+tests/build_*/
 *.o
 *.d
 *.elf

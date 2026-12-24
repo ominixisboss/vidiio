@@ -4,16 +4,21 @@
 
 #include "keyboard.h"
 #include "player.h"
+#include "posters.h"
 #include "ui.h"
 
 #include "core/addons.h"
 #include "core/cinemeta.h"
 #include "core/curl_http.h"
 #include "core/log.h"
+#include "core/progress.h"
 #include "core/strutil.h"
+#include "core/subtitles.h"
+#include "core/upnext.h"
 #include "core/verifier.h"
 
 #include <SDL2/SDL.h>
+#include <switch.h>
 
 #include <algorithm>
 #include <array>
@@ -22,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -44,6 +50,8 @@ constexpr int kRowsSearch = 8;
 constexpr int kRowsEpisodes = 8;
 constexpr int kRowsAddons = 8;
 constexpr int kRowsSources = 7;
+
+constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 
 constexpr float kRepeatDelay = 0.35f;
 constexpr float kRepeatRate = 0.09f;
@@ -93,6 +101,19 @@ struct SourcesState {
     std::vector<StreamSource> sources;
 };
 
+struct SubtitleState {
+    std::mutex m;
+    bool done = false;
+    bool applied = false;  // UI thread: the first track was auto-selected
+    std::vector<SubtitleTrack> tracks;
+};
+
+long long nowEpoch() {
+    return static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+                                      std::chrono::system_clock::now().time_since_epoch())
+                                      .count());
+}
+
 std::string fmtTime(double secs) {
     if (secs < 0.0 || !std::isfinite(secs)) secs = 0.0;
     int t = static_cast<int>(secs);
@@ -130,9 +151,15 @@ struct App::Impl {
     CurlHttpClient http;
     Ui ui;
     Player player;
+    PosterCache posters;
+    ProgressStore progress;
+    bool progressDirty = false;
     SDL_Texture* videoTex = nullptr;
+    int videoTexW = 0;
+    int videoTexH = 0;
     bool playerReady = false;
     bool shutDown = false;
+    bool appletMode = false;  // launched from the Album (applet mode): no audio, less RAM
 
     // Controller
     SDL_GameController* pad = nullptr;
@@ -159,10 +186,12 @@ struct App::Impl {
     std::shared_ptr<ManifestsState> manifestsState;
     std::vector<AddonEntry> addons;
 
-    std::shared_ptr<CatalogState> homeStates[2];
-    int homeTab = 0;
+    std::shared_ptr<CatalogState> homeStates[2];  // Movies, Series; tab 2 = Continue Watching
+    int homeTab = 0;                             // 0 = Movies, 1 = Series, 2 = Continue
     int homeSel[2] = {0, 0};
     int homeScroll[2] = {0, 0};
+    int continueSel = 0;
+    int continueScroll = 0;
 
     std::shared_ptr<SearchState> searchState;
     int searchSel = 0;
@@ -179,6 +208,12 @@ struct App::Impl {
     std::string sourceType;
     std::string sourceId;
     std::string sourceTitle;
+    int sourceSeason = 0;
+    int sourceEpisode = 0;
+    std::string sourceEpisodeName;
+    std::string sourceProgressTitle;      // title saved with watch progress / Continue Watching
+    std::vector<Episode> sourceEpisodes;  // episode list of the series (for Up Next / auto-next)
+    bool autoPlayNextSource = false;      // play the first direct source once sources are ready
     std::shared_ptr<SourcesState> sourcesState;
     int sourcesSel = 0;
     int sourcesScroll = 0;
@@ -189,6 +224,27 @@ struct App::Impl {
     int volume = 100;
     bool showHud = true;
     float eofTimer = 0.0f;
+
+    // Watch progress / continue watching
+    std::string playKey;    // progress key of the loaded stream (movie id or series:season:episode)
+    std::string playTitle;  // title saved with the progress entry
+    float progressTick = 0.0f;
+    float progressSaveTick = 0.0f;
+
+    // Subtitles of the current stream
+    std::string subtitleSourceId;
+    std::shared_ptr<SubtitleState> subtitleState;
+    std::vector<SubtitleTrack> subtitleTracks;  // UI copy for the picker
+    int subtitleIndex = -1;                     // -1 = off, else index into subtitleTracks
+    std::string subtitleLabel;                  // text for the HUD
+
+    // Up Next and Skip Intro
+    upnext::UpNextState upNext;
+    bool upNextStarted = false;
+    upnext::SkipIntroState skipIntro;
+    bool audioWarnLogged = false;
+    std::string hudNotice;
+    float hudNoticeTimer = 0.0f;
 
     // Lifecycle
     bool init();
@@ -207,11 +263,19 @@ struct App::Impl {
     void startHomeCatalog(int tab);
     void startSearch(const std::string& query);
     void startEpisodes(const std::string& id);
-    void startSources(const std::string& type, const std::string& id, const std::string& title);
+    void startSources(const std::string& type, const std::string& id, const std::string& title,
+                      int season = 0, int episode = 0,
+                      const std::string& episodeName = std::string());
 
     // Actions
     void openItem(const MediaItem& item);
     void beginPlay(const StreamSource& src);
+    void startSubtitles();
+    void applySubtitle(int index);
+    void cycleSubtitles();
+    void saveProgressNow(bool fromPlayer);
+    bool computeNextEpisode(int& season, int& episode, std::string& name) const;
+    void goToNextEpisode();
 
     // Input helpers
     void openPad();
@@ -246,6 +310,18 @@ bool App::Impl::init() {
         return false;
     }
     applog::info("ui", "UI ready (font loaded)");
+    posters.init(renderer);
+
+    // Applet mode (Album icon) has no audio service and much less memory than application
+    // mode. Playback needs application mode: hold R on a game in the Home Menu.
+    const AppletType appletType = appletGetAppletType();
+    appletMode = appletType != AppletType_Application && appletType != AppletType_SystemApplication;
+    if (appletMode) {
+        applog::warn("app", "applet mode (Album): no audio and slow video; quit and hold R on a "
+                            "game to open Home Menu in full mode");
+    }
+
+    progress.load(kProgressPath);
     openPad();
     screen = Screen::Boot;
     startManifests();
@@ -278,11 +354,15 @@ void App::Impl::handleEvent(const SDL_Event& ev) {
 
 void App::Impl::shutdown() {
     applog::info("app", "shutting down");
+    saveProgressNow(true);
     joinAll();
+    posters.shutdown();
     if (videoTex) {
         SDL_DestroyTexture(videoTex);
         videoTex = nullptr;
     }
+    videoTexW = 0;
+    videoTexH = 0;
     player.shutdown();
     if (pad) {
         SDL_GameControllerClose(pad);
@@ -403,10 +483,27 @@ void App::Impl::startEpisodes(const std::string& id) {
     });
 }
 
-void App::Impl::startSources(const std::string& type, const std::string& id, const std::string& title) {
+void App::Impl::startSources(const std::string& type, const std::string& id, const std::string& title,
+                             int season, int episode, const std::string& episodeName) {
     sourceType = type;
     sourceId = id;
     sourceTitle = title;
+    sourceSeason = season;
+    sourceEpisode = episode;
+    sourceEpisodeName = episodeName;
+    sourceProgressTitle = title;
+    if (type == "series" && episode > 0) {
+        sourceProgressTitle += " " + upnext::seasonEpisodeCode(season, episode);
+        if (!episodeName.empty()) sourceProgressTitle += " - " + episodeName;
+    }
+    // Episode list for Up Next: only when this episode belongs to the series on the Detail
+    // screen (the Continue Watching tab can open an episode without that list).
+    sourceEpisodes.clear();
+    if (type == "series" && detailState && !detailItem.id.empty() &&
+        id.compare(0, detailItem.id.size() + 1, detailItem.id + ":") == 0) {
+        std::lock_guard<std::mutex> lk(detailState->m);
+        sourceEpisodes = detailState->episodes;
+    }
 
     std::shared_ptr<SourcesState> state = std::make_shared<SourcesState>();
     sourcesState = state;
@@ -529,8 +626,123 @@ void App::Impl::beginPlay(const StreamSource& src) {
     }
     showHud = true;
     eofTimer = 0.0f;
-    player.load(src.url, src.headers);
+    hudNotice.clear();
+    hudNoticeTimer = 0.0f;
+    playKey = sourceId;
+    playTitle = sourceProgressTitle.empty() ? sourceTitle : sourceProgressTitle;
+    progressTick = 0.0f;
+    progressSaveTick = 0.0f;
+    audioWarnLogged = false;
+
+    // Resume where the viewer stopped (Android: 30 s minimum, not near the end).
+    const double resume = progress.resumePosition(playKey);
+    if (resume > 0.0) {
+        hudNotice = "Resumed at " + fmtTime(resume);
+        hudNoticeTimer = 4.0f;
+    }
+    player.load(src.url, src.headers, resume);
+
+    // Up Next / Skip Intro / subtitles start fresh for each stream.
+    upNext.stop();
+    upNextStarted = false;
+    skipIntro.reset();
+    startSubtitles();
     screen = Screen::Player;
+}
+
+void App::Impl::startSubtitles() {
+    subtitleSourceId = sourceId;
+    subtitleTracks.clear();
+    subtitleIndex = -1;
+    subtitleLabel.clear();
+    std::shared_ptr<SubtitleState> st = std::make_shared<SubtitleState>();
+    subtitleState = st;
+
+    std::vector<AddonManifest> enabled;
+    for (const AddonEntry& e : addons) {
+        if (e.enabled) enabled.push_back(e.manifest);
+    }
+    const std::string type = sourceType;
+    const std::string id = sourceId;
+    launch([this, st, enabled, type, id]() {
+        std::vector<SubtitleTrack> tracks = fetchSubtitles(http, enabled, type, id);
+        std::lock_guard<std::mutex> lk(st->m);
+        st->tracks = std::move(tracks);
+        st->done = true;
+    });
+}
+
+void App::Impl::applySubtitle(int index) {
+    if (index < 0 || index >= static_cast<int>(subtitleTracks.size())) {
+        subtitleIndex = -1;
+        subtitleLabel = "Off";
+        player.disableSubtitles();
+        return;
+    }
+    const SubtitleTrack& t = subtitleTracks[static_cast<size_t>(index)];
+    const std::string label = formatSubtitleLabel(t);
+    subtitleIndex = index;
+    if (player.addSubtitle(t.url, label, subtitleLanguageName(t.lang))) {
+        subtitleLabel = label;
+    } else {
+        subtitleLabel = "Unavailable";
+    }
+}
+
+void App::Impl::cycleSubtitles() {
+    if (subtitleTracks.empty()) {
+        hudNotice = "No subtitles found for this stream";
+        hudNoticeTimer = 3.0f;
+        return;
+    }
+    int next = subtitleIndex + 1;
+    if (next >= static_cast<int>(subtitleTracks.size())) next = -1;  // wrap to Off
+    applySubtitle(next);
+    hudNotice = "Subtitles: " + subtitleLabel;
+    hudNoticeTimer = 3.0f;
+}
+
+void App::Impl::saveProgressNow(bool fromPlayer) {
+    if (fromPlayer && !playKey.empty() && playerReady) {
+        const double pos = player.position();
+        const double dur = player.duration();
+        if (pos > 0.0 && dur > 0.0) {
+            progress.update(playKey, playTitle, pos, dur, nowEpoch());
+            progressDirty = true;
+        }
+    }
+    if (progressDirty) {
+        if (progress.save(kProgressPath)) progressDirty = false;
+    }
+}
+
+bool App::Impl::computeNextEpisode(int& season, int& episode, std::string& name) const {
+    if (sourceType != "series" || sourceEpisodes.empty()) return false;
+    const Episode* next = upnext::nextEpisode(sourceEpisodes, sourceSeason, sourceEpisode);
+    if (!next) return false;
+    season = next->season;
+    episode = next->episode;
+    name = next->name;
+    return true;
+}
+
+void App::Impl::goToNextEpisode() {
+    int ns = 0, ne = 0;
+    std::string name;
+    if (!computeNextEpisode(ns, ne, name)) return;
+    const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
+    if (seriesId.empty()) return;
+    const std::string nextId = ProgressStore::episodeKey(seriesId, ns, ne);
+    applog::info("play", "next episode: " + upnext::seasonEpisodeCode(ns, ne) +
+                             (name.empty() ? std::string() : " \"" + name + "\""));
+    saveProgressNow(true);
+    player.stop();
+    upNext.stop();
+    upNextStarted = false;
+    skipIntro.reset();
+    autoPlayNextSource = true;
+    startSources("series", nextId, sourceTitle, ns, ne, name);
+    screen = Screen::Sources;
 }
 
 // ---------------------------------------------------------------------------
@@ -698,8 +910,51 @@ void App::Impl::update(float dt) {
 
         case Screen::Home: {
             if (stepX != 0) {
-                homeTab = 1 - homeTab;
-                if (!homeStates[homeTab]) startHomeCatalog(homeTab);
+                homeTab = (homeTab + (stepX > 0 ? 1 : 2)) % 3;
+                if (homeTab < 2 && !homeStates[homeTab]) startHomeCatalog(homeTab);
+            }
+            if (homeTab == 2) {
+                // Continue Watching: local list from the watch-progress store.
+                std::vector<ProgressEntry> recent = progress.recent(20);
+                const int count = static_cast<int>(recent.size());
+                if (count > 0) {
+                    moveSel(continueSel, continueScroll, count, stepY, kRowsHome);
+                } else {
+                    continueSel = 0;
+                    continueScroll = 0;
+                }
+                if (a && count > 0 && continueSel >= 0 && continueSel < count) {
+                    const ProgressEntry& e = recent[static_cast<size_t>(continueSel)];
+                    const size_t c1 = e.key.find(':');
+                    const size_t c2 = (c1 == std::string::npos) ? std::string::npos : e.key.find(':', c1 + 1);
+                    if (c1 != std::string::npos && c2 != std::string::npos) {
+                        const std::string seriesId = e.key.substr(0, c1);
+                        const int season = std::atoi(e.key.substr(c1 + 1, c2 - c1 - 1).c_str());
+                        const int episode = std::atoi(e.key.substr(c2 + 1).c_str());
+                        if (!seriesId.empty() && episode > 0) {
+                            sourcesReturn = Screen::Home;
+                            screen = Screen::Sources;
+                            startSources("series", e.key, e.title, season, episode, std::string());
+                        }
+                    } else if (!e.key.empty()) {
+                        sourcesReturn = Screen::Home;
+                        screen = Screen::Sources;
+                        startSources("movie", e.key, e.title);
+                    }
+                }
+                if (x) {
+                    std::string q;
+                    if (showKeyboard("Search movies and shows", q)) {
+                        startSearch(q);
+                        screen = Screen::Search;
+                    }
+                }
+                if (y) {
+                    addonsSel = 0;
+                    addonsScroll = 0;
+                    screen = Screen::Addons;
+                }
+                break;
             }
             std::shared_ptr<CatalogState> st = homeStates[homeTab];
             int count = 0;
@@ -801,9 +1056,8 @@ void App::Impl::update(float dt) {
                 }
                 sourcesReturn = Screen::Detail;
                 screen = Screen::Sources;
-                startSources("series",
-                             detailItem.id + ":" + std::to_string(ep.season) + ":" + std::to_string(ep.episode),
-                             detailItem.name);
+                startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
+                             detailItem.name, ep.season, ep.episode, ep.name);
             }
             if (b) screen = detailReturn;
             break;
@@ -827,9 +1081,28 @@ void App::Impl::update(float dt) {
         case Screen::Sources: {
             std::shared_ptr<SourcesState> st = sourcesState;
             int count = 0;
+            bool stageDone = false;
             if (st) {
                 std::lock_guard<std::mutex> lk(st->m);
                 count = static_cast<int>(st->sources.size());
+                stageDone = (st->stage == SourcesState::Done);
+            }
+            if (autoPlayNextSource && st && stageDone) {
+                autoPlayNextSource = false;
+                StreamSource src;
+                bool found = false;
+                {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    for (const StreamSource& s : st->sources) {
+                        if (!s.url.empty() && !s.isTorrent) {
+                            src = s;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) beginPlay(src);
+                break;
             }
             if (count > 0) {
                 moveSel(sourcesSel, sourcesScroll, count, stepY, kRowsSources);
@@ -847,8 +1120,15 @@ void App::Impl::update(float dt) {
                 }
                 if (!src.url.empty() && !src.isTorrent) beginPlay(src);
             }
-            if (y) startSources(sourceType, sourceId, sourceTitle);
-            if (b) screen = sourcesReturn;
+            if (y) {
+                autoPlayNextSource = false;
+                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode,
+                             sourceEpisodeName);
+            }
+            if (b) {
+                autoPlayNextSource = false;
+                screen = sourcesReturn;
+            }
             break;
         }
 
@@ -857,6 +1137,7 @@ void App::Impl::update(float dt) {
             if (!err.empty() && playerError.empty()) {
                 playerError = err;
                 applog::error("play", "playback failed: " + err);
+                saveProgressNow(true);
             }
             if (!playerError.empty()) {
                 if (b) {
@@ -866,11 +1147,60 @@ void App::Impl::update(float dt) {
                 }
                 break;
             }
+
+            // Subtitles arrive from the addon fetch running in the background.
+            if (subtitleState) {
+                bool done = false, applied = false;
+                std::vector<SubtitleTrack> tracks;
+                {
+                    std::lock_guard<std::mutex> lk(subtitleState->m);
+                    done = subtitleState->done;
+                    applied = subtitleState->applied;
+                    if (done && !applied) {
+                        subtitleState->applied = true;
+                        tracks = subtitleState->tracks;
+                    }
+                }
+                if (done && !applied) {
+                    subtitleTracks = tracks;
+                    if (!subtitleTracks.empty()) {
+                        applySubtitle(0);  // Android: best track = first of the sorted list
+                        hudNotice = "Subtitles: " + subtitleLabel;
+                        hudNoticeTimer = 3.0f;
+                    }
+                }
+            }
+
+            const double pos = player.position();
+            const double dur = player.duration();
+            int ns = 0, ne = 0;
+            std::string nName;
+            const bool hasNext = computeNextEpisode(ns, ne, nName);
+
+            if (!audioWarnLogged && player.audioUnavailable()) {
+                audioWarnLogged = true;
+                applog::warn("play", "no audio output: audio device unavailable (applet mode)");
+            }
+
             if (a) player.togglePause();
             if (b) {
+                saveProgressNow(true);
+                autoPlayNextSource = false;
+                upNext.stop();
+                skipIntro.reset();
                 player.stop();
                 screen = Screen::Sources;
                 break;
+            }
+            if (x) cycleSubtitles();
+            if (y) {
+                if (upNext.phase() == upnext::Phase::Showing) {
+                    upNext.dismiss();
+                    hudNotice = "Up Next cancelled";
+                    hudNoticeTimer = 3.0f;
+                } else {
+                    showHud = !showHud;
+                }
             }
             if (stepX != 0) player.seekRelative(stepX > 0 ? 10.0 : -10.0);
             if (stepY != 0) {
@@ -879,11 +1209,58 @@ void App::Impl::update(float dt) {
                 if (volume > 100) volume = 100;
                 player.setVolume(volume);
             }
-            if (y) showHud = !showHud;
-            if (player.isEof() && !player.isPaused()) {
+            if (pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && skipIntro.visible()) {
+                player.seekAbsolute(skipIntro.skip(pos, dur));
+                hudNotice = "Skipped intro";
+                hudNoticeTimer = 2.0f;
+            }
+            if (pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) && hasNext) {
+                goToNextEpisode();
+                break;
+            }
+
+            const bool paused = player.isPaused();
+            if (!paused && !player.isEof() && dur > 0.0) {
+                if (hasNext) {
+                    if (!upNextStarted) {
+                        upNext.start(dur);
+                        upNextStarted = true;
+                    }
+                    if (upNext.tick(pos, dt) == upnext::Phase::Due) {
+                        applog::info("play", "up next countdown finished");
+                        goToNextEpisode();
+                        break;
+                    }
+                }
+                if (sourceType == "series") skipIntro.update(pos, dt);
+            }
+
+            // Save watch progress every few seconds (Android thresholds live in ProgressStore).
+            progressTick += dt;
+            if (progressTick >= 5.0f) {
+                progressTick = 0.0f;
+                if (!paused && pos > 0.0 && dur > 0.0) {
+                    progress.update(playKey, playTitle, pos, dur, nowEpoch());
+                    progressDirty = true;
+                }
+            }
+            progressSaveTick += dt;
+            if (progressDirty && progressSaveTick >= 20.0f) {
+                progressSaveTick = 0.0f;
+                saveProgressNow(false);
+            }
+            if (hudNoticeTimer > 0.0f) hudNoticeTimer -= dt;
+
+            if (player.isEof() && !paused) {
+                if (hasNext) {
+                    applog::info("play", "end of file: playing next episode");
+                    goToNextEpisode();
+                    break;
+                }
                 eofTimer += dt;
                 if (eofTimer > 1.0f) {
                     applog::info("play", "end of file: back to sources");
+                    saveProgressNow(true);
                     player.stop();
                     screen = Screen::Sources;
                 }
@@ -914,7 +1291,13 @@ void App::Impl::drawHeader(const std::string& section) {
     ui.rect(0, 0, kScreenW, kHeaderH, colors::panel);
     ui.rect(0, kHeaderH - 3, kScreenW, 3, colors::accent);
     ui.text("Vidiio", 36, 18, colors::accent, 34, true);
-    if (!section.empty()) ui.text(section, 170, 26, colors::text, 24, true);
+    if (!section.empty()) {
+        ui.text(fit(section, appletMode ? 380 : 800, 24, true), 170, 26, colors::text, 24, true);
+    }
+    if (appletMode) {
+        ui.textRight(fit("Applet mode: no sound - hold R on a game to open full mode", 720, 18, false),
+                     kScreenW - 36, 27, colors::warn, 18);
+    }
 }
 
 void App::Impl::drawFooter(const std::string& hints, SDL_Color color) {
@@ -928,6 +1311,18 @@ void App::Impl::drawItemRow(const MediaItem& it, bool selected, int y, bool tagT
     const int h = 56;
     ui.rect(x, y, w, h, selected ? colors::panelHi : colors::panel);
     if (selected) ui.rect(x, y, 6, h, colors::accent);
+
+    // Poster thumbnail (loaded in the background; a placeholder shows until it is ready).
+    const int posterX = x + 12;
+    const int posterY = y + 2;
+    const int posterW = 35;
+    const int posterH = 52;
+    ui.rect(posterX, posterY, posterW, posterH, {30, 34, 46, 255});
+    SDL_Texture* poster = posters.texture(it.poster, posterW, posterH);
+    if (poster) {
+        SDL_Rect dst = {posterX, posterY, posterW, posterH};
+        SDL_RenderCopy(renderer, poster, nullptr, &dst);
+    }
 
     std::string meta;
     if (tagType) meta += (it.type == "series" ? "[Series]" : "[Movie]");
@@ -944,9 +1339,9 @@ void App::Impl::drawItemRow(const MediaItem& it, bool selected, int y, bool tagT
         metaW = ui.textWidth(meta, 18, false);
         ui.textRight(meta, x + w - 18, y + 19, colors::textDim, 18);
     }
-    int maxTitleW = w - 56 - (metaW > 0 ? metaW + 24 : 0);
+    int maxTitleW = w - 94 - (metaW > 0 ? metaW + 24 : 0);
     std::string title = fit(it.name, maxTitleW, 24, selected);
-    ui.text(title, x + 24, y + 13, colors::text, 24, selected);
+    ui.text(title, x + 60, y + 13, colors::text, 24, selected);
 }
 
 // ---------------------------------------------------------------------------
@@ -954,6 +1349,7 @@ void App::Impl::drawItemRow(const MediaItem& it, bool selected, int y, bool tagT
 // ---------------------------------------------------------------------------
 
 void App::Impl::render() {
+    posters.poll();
     if (screen == Screen::Player) {
         renderPlayer();
         return;
@@ -973,6 +1369,11 @@ void App::Impl::render() {
 void App::Impl::renderBoot() {
     ui.textCenter("Vidiio", kScreenW / 2, 260, colors::accent, 64, true);
     ui.textCenter("Loading addons...", kScreenW / 2, 366, colors::textDim, 24);
+    if (appletMode) {
+        ui.textCenter("Applet mode: no sound and slow video.", kScreenW / 2, 428, colors::warn, 22, true);
+        ui.textCenter("Quit, then hold R on a game to open Home Menu in full mode.", kScreenW / 2, 460,
+                      colors::textDim, 20);
+    }
     drawFooter("Plus Quit");
 }
 
@@ -980,13 +1381,51 @@ void App::Impl::renderHome() {
     drawHeader("Browse");
 
     int tx = 36;
-    for (int t = 0; t < 2; ++t) {
-        const char* label = t == 0 ? "Movies" : "Series";
+    const char* labels[3] = {"Movies", "Series", "Continue"};
+    for (int t = 0; t < 3; ++t) {
         bool on = (t == homeTab);
-        int w = ui.textWidth(label, 26, on);
-        ui.text(label, tx, 86, on ? colors::text : colors::textDim, 26, on);
+        int w = ui.textWidth(labels[t], 26, on);
+        ui.text(labels[t], tx, 86, on ? colors::text : colors::textDim, 26, on);
         if (on) ui.rect(tx, 120, w, 3, colors::accent);
         tx += w + 44;
+    }
+
+    if (homeTab == 2) {
+        std::vector<ProgressEntry> recent = progress.recent(20);
+        if (recent.empty()) {
+            ui.textCenter("Nothing in Continue Watching yet.", kScreenW / 2, 330, colors::textDim, 24);
+            ui.textCenter("Start a film or episode and it will show up here.", kScreenW / 2, 372,
+                          colors::textDim, 20);
+            drawFooter("Left/Right Switch Tab   X Search   Y Addons   Plus Quit");
+            return;
+        }
+        int total = static_cast<int>(recent.size());
+        int sel = std::max(0, std::min(total - 1, continueSel));
+        int scroll = continueScroll;
+        ui.textRight(std::to_string(total) + (total == 1 ? " title" : " titles"), kScreenW - 36, 90,
+                     colors::textDim, 18);
+        for (int r = 0; r < kRowsHome; ++r) {
+            int i = scroll + r;
+            if (i >= total) break;
+            const ProgressEntry& e = recent[static_cast<size_t>(i)];
+            MediaItem it;
+            it.id = e.key;
+            it.type = e.key.find(':') != std::string::npos ? "series" : "movie";
+            it.name = e.title.empty() ? e.key : e.title;
+            it.releaseInfo = "Resume " + fmtTime(e.positionSec) + " / " + fmtTime(e.durationSec);
+            const int y = 136 + r * 62;
+            drawItemRow(it, i == sel, y, true);
+            double frac = e.durationSec > 0.0 ? e.positionSec / e.durationSec : 0.0;
+            if (frac < 0.0) frac = 0.0;
+            if (frac > 1.0) frac = 1.0;
+            const int barX = 98;
+            const int barY = y + 46;
+            const int barW = kScreenW - 72 - 110;
+            ui.rect(barX, barY, barW, 4, colors::panelHi);
+            ui.rect(barX, barY, static_cast<int>(barW * frac), 4, colors::accent);
+        }
+        drawFooter("A Play   Left/Right Switch Tab   X Search   Y Addons   Plus Quit");
+        return;
     }
 
     std::shared_ptr<CatalogState> st = homeStates[homeTab];
@@ -1170,6 +1609,10 @@ void App::Impl::renderSources() {
                " working";
     }
     ui.text(info, 36, 88, colors::textDim, 20);
+    const double resumeAt = progress.resumePosition(sourceId);
+    if (resumeAt > 0.0) {
+        ui.textRight("Resume at " + fmtTime(resumeAt), kScreenW - 36, 88, colors::accent, 20, true);
+    }
 
     if (total == 0) {
         if (st->stage == SourcesState::Done) {
@@ -1243,12 +1686,18 @@ void App::Impl::renderPlayer() {
 
     const uint8_t* px = nullptr;
     int stride = 0;
-    bool ok = player.renderFrame(&px, &stride);
-    if (ok && px) {
-        if (!videoTex) {
-            videoTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, kScreenW,
-                                         kScreenH);
-            if (videoTex) SDL_SetTextureBlendMode(videoTex, SDL_BLENDMODE_NONE);
+    int fw = 0, fh = 0;
+    bool ok = player.renderFrame(&px, &stride, &fw, &fh);
+    if (ok && px && fw > 0 && fh > 0) {
+        if (!videoTex || videoTexW != fw || videoTexH != fh) {
+            if (videoTex) SDL_DestroyTexture(videoTex);
+            videoTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, fw, fh);
+            videoTexW = fw;
+            videoTexH = fh;
+            if (videoTex) {
+                SDL_SetTextureBlendMode(videoTex, SDL_BLENDMODE_NONE);
+                SDL_SetTextureScaleMode(videoTex, SDL_ScaleModeLinear);
+            }
         }
         if (videoTex) {
             SDL_UpdateTexture(videoTex, nullptr, px, stride);
@@ -1270,15 +1719,31 @@ void App::Impl::renderPlayer() {
     bool paused = player.isPaused();
     if (showHud || paused) {
         ui.rect(0, 0, kScreenW, 70, {16, 18, 24, 255});
-        ui.text(fit(playerTitle, 860, 24, true), 36, 20, colors::text, 24, true);
-        ui.textRight(fit(playerSub, 320, 18, false), kScreenW - 36, 24, colors::textDim, 18);
+        ui.text(fit(playerTitle, 860, 24, true), 36, 18, colors::text, 24, true);
+        ui.textRight(fit(playerSub, 320, 18, false), kScreenW - 36, 22, colors::textDim, 18);
+        std::string subLine = "Subtitles: " + (subtitleLabel.empty() ? std::string("none") : subtitleLabel);
+        ui.textRight(fit(subLine, 600, 16, false), kScreenW - 36, 46, colors::textDim, 16);
 
         ui.rect(0, kFooterY, kScreenW, kFooterH, colors::panel);
+        ui.rect(0, kFooterY, kScreenW, 2, colors::panelHi);
         std::string times = fmtTime(player.position()) + " / " + fmtTime(player.duration());
-        ui.text(times, 36, kFooterY + 20, colors::text, 22, true);
-        std::string hints = "A Pause   B Stop   Left/Right Seek 10s   Up/Down Volume " + std::to_string(volume) +
-                            "   Y HUD";
-        ui.textRight(fit(hints, 760, 18, false), kScreenW - 36, kFooterY + 23, colors::textDim, 18);
+        ui.text(times, 36, kFooterY + 8, colors::text, 22, true);
+        if (sourceType == "series" && sourceEpisode > 0) {
+            ui.text(upnext::seasonEpisodeCode(sourceSeason, sourceEpisode), 230, kFooterY + 12,
+                    colors::accent, 18, true);
+        }
+        std::string hints = "A Pause  B Stop  X Subtitles  Y HUD  LB Skip Intro  RB Next  "
+                            "Left/Right -10s/+10s  Up/Down Volume " +
+                            std::to_string(volume);
+        ui.text(fit(hints, kScreenW - 72, 17, false), 36, kFooterY + 38, colors::textDim, 17);
+    }
+
+    if (audioWarnLogged) {
+        ui.rect(0, 70, kScreenW, 38, {48, 32, 12, 235});
+        ui.textCenter("No sound: no audio device. Quit and hold R on a game to start Vidiio in full mode.",
+                      kScreenW / 2, 79, colors::warn, 19, true);
+    } else if (hudNoticeTimer > 0.0f && !hudNotice.empty()) {
+        ui.textCenter(fit(hudNotice, 800, 22, true), kScreenW / 2, 84, colors::text, 22, true);
     }
 
     if (paused) {
@@ -1287,8 +1752,38 @@ void App::Impl::renderPlayer() {
         ui.textCenter("Paused", kScreenW / 2, 348, colors::text, 28, true);
     }
 
+    if (sourceType == "series" && skipIntro.visible() && !paused) {
+        const int bx = kScreenW - 300, by = 92, bw = 264, bh = 54;
+        ui.rect(bx, by, bw, bh, {16, 18, 24, 235});
+        ui.rect(bx, by, 6, bh, colors::accent);
+        ui.text("Skip Intro", bx + 22, by + 7, colors::text, 22, true);
+        ui.text("Press LB", bx + 22, by + 32, colors::textDim, 16);
+    }
+
+    if (upNext.phase() == upnext::Phase::Showing && !paused) {
+        int ns = 0, ne = 0;
+        std::string nName;
+        if (computeNextEpisode(ns, ne, nName)) {
+            const int pw = 400, ph = 150;
+            const int px0 = kScreenW - pw - 36, py0 = kFooterY - ph - 18;
+            ui.rect(px0, py0, pw, ph, {16, 18, 24, 240});
+            ui.rect(px0, py0, pw, 4, colors::accent);
+            ui.text("Up Next", px0 + 20, py0 + 16, colors::accent, 22, true);
+            std::string epLine = upnext::seasonEpisodeCode(ns, ne) +
+                                 (nName.empty() ? std::string() : "  " + nName);
+            ui.text(fit(epLine, pw - 40, 20, true), px0 + 20, py0 + 48, colors::text, 20, true);
+            ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, py0 + 78,
+                    colors::textDim, 20);
+            ui.text("RB Play now    Y Dismiss", px0 + 20, py0 + 110, colors::textDim, 18);
+        }
+    }
+
     if (player.isEof() && !paused) {
-        ui.textCenter("Ended - returning to sources...", kScreenW / 2, 86, colors::warn, 22);
+        int ns = 0, ne = 0;
+        std::string nName;
+        if (!computeNextEpisode(ns, ne, nName)) {
+            ui.textCenter("Ended - returning to sources...", kScreenW / 2, 136, colors::warn, 22);
+        }
     }
 }
 

@@ -95,6 +95,24 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Log which SDL renderer and GL driver are in use (useful for playback diagnostics).
+    {
+        SDL_RendererInfo info;
+        if (SDL_GetRendererInfo(renderer, &info) == 0 && info.name) {
+            applog::info("main", std::string("renderer name: ") + info.name + " | flags " +
+                                     std::to_string(static_cast<unsigned>(info.flags)));
+        }
+        typedef const unsigned char*(SDLCALL * GlGetStringFn)(unsigned int);
+        GlGetStringFn glGetString =
+            reinterpret_cast<GlGetStringFn>(SDL_GL_GetProcAddress("glGetString"));
+        if (glGetString) {
+            const unsigned char* ver = glGetString(0x1F02);  // GL_VERSION
+            const unsigned char* ren = glGetString(0x1F01);  // GL_RENDERER
+            applog::info("main", std::string("GL: ") + (ver ? reinterpret_cast<const char*>(ver) : "?") +
+                                     " | " + (ren ? reinterpret_cast<const char*>(ren) : "?"));
+        }
+    }
+
     App app(renderer, window);
     if (!app.init()) {
         applog::error("main", "App init failed");

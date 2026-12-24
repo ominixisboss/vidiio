@@ -368,9 +368,9 @@ std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
             }
             AddonManifest m;
             if (parseManifest(r.body, url, m)) {
+                applog::info("addons", "manifest ok: " + m.name + " [" + m.id + "] " + url);
                 results[static_cast<size_t>(i)] = std::move(m);
                 ok[static_cast<size_t>(i)] = 1;
-                applog::info("addons", "manifest ok: " + m.name + " [" + m.id + "] " + url);
             } else {
                 applog::warn("addons", "manifest failed: invalid JSON or missing id/name " + url);
             }
