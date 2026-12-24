@@ -112,13 +112,16 @@ struct AnnounceQueue {
     std::mutex mu;
     std::vector<std::pair<std::string, int>> peers;
     std::atomic<bool> stop{false};
+    std::atomic<bool> finished{false};
 };
 
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> trackerUrls) {
-    char fp[40];
-    std::snprintf(fp, sizeof(fp), "%llx",
-                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(__builtin_frame_address(0))));
-    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers) fp=" + fp);
+    // Mark the queue finished on every exit path so the owner can join this thread at once.
+    struct FinishGuard {
+        const std::shared_ptr<AnnounceQueue>& q;
+        ~FinishGuard() { q->finished.store(true); }
+    } finishGuard{q};
+    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers)");
     CurlHttpClient http;
     std::map<std::string, long long> loggedAt;
     constexpr long long kIntervalMs = 15000;
@@ -251,6 +254,9 @@ struct TorrentStream::Impl {
     std::vector<std::pair<std::string, int>> candidates;
     std::map<std::string, long long> triedAt;
     std::shared_ptr<AnnounceQueue> announceQ;  // written by the worker; read by the announcer copy
+    // Announcer threads stay joinable: std::thread::detach() throws on devkitA64 because
+    // pthread_detach() returns ENOSYS. Finished ones are joined here (start, cleanup, stop).
+    std::vector<std::pair<std::shared_ptr<AnnounceQueue>, std::thread>> announcers;
 
     std::vector<Peer> peers;
     std::vector<PendingConnect> connecting;
@@ -337,6 +343,7 @@ struct TorrentStream::Impl {
     bool commitPiece(int idx, std::vector<unsigned char>&& data);
     void fail(const std::string& msg);
     void cleanup();
+    void reapAnnouncers(bool waitAll);
     void updatePhase(long long now);
     void pushStatus(long long now);
 };
@@ -487,8 +494,22 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
     return true;
 }
 
+void TorrentStream::Impl::reapAnnouncers(bool waitAll) {
+    for (size_t i = 0; i < announcers.size();) {
+        auto& a = announcers[i];
+        if (waitAll || a.first->finished.load()) {
+            if (a.second.joinable()) a.second.join();
+            announcers.erase(announcers.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
 void TorrentStream::Impl::startAnnouncer() {
     if (announceQ) announceQ->stop.store(true);
+    // Runs on the worker thread, so waiting for an old announcer to finish is safe here.
+    reapAnnouncers(true);
     auto q = std::make_shared<AnnounceQueue>();
     announceQ = q;
     std::vector<std::string> urls;
@@ -499,10 +520,11 @@ void TorrentStream::Impl::startAnnouncer() {
     }
     applog::info("torrent", "starting announcer for " + std::to_string(urls.size()) + " announce URLs");
     if (urls.empty()) return;
-    std::thread(runAnnouncer, q, std::move(urls)).detach();
+    announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(urls)));
 }
 
 void TorrentStream::Impl::drainAnnouncedPeers() {
+    reapAnnouncers(false);
     if (!announceQ) return;
     std::vector<std::pair<std::string, int>> got;
     {
@@ -1339,6 +1361,7 @@ void TorrentStream::Impl::fail(const std::string& msg) {
 
 void TorrentStream::Impl::cleanup() {
     if (announceQ) announceQ->stop.store(true);
+    reapAnnouncers(false);
     closeServer();
     for (Peer& p : peers) {
         if (p.fd >= 0) closeFd(p.fd);
@@ -1476,13 +1499,11 @@ void TorrentStream::Impl::run(const std::string& input) {
         activeFlag = false;
         return;
     }
-    applog::info("torrent", "worker: loadSource done, locking status mutex");
     {
         std::lock_guard<std::mutex> lock(mu);
         shared.name = info.name;
         shared.fileCount = static_cast<int>(info.files.size());
     }
-    applog::info("torrent", "worker: status mutex released");
 
     metaDone = (info.pieceLength > 0);
     if (metaDone) {
@@ -1744,6 +1765,7 @@ void TorrentStream::stop() {
     if (!impl_) return;
     impl_->stopFlag = true;
     if (impl_->worker.joinable()) impl_->worker.join();
+    impl_->reapAnnouncers(false);
     impl_->activeFlag = false;
     std::lock_guard<std::mutex> lock(impl_->mu);
     impl_->sharedUrl.clear();
