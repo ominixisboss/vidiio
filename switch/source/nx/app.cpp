@@ -132,6 +132,17 @@ constexpr int kAnimeTabCount = static_cast<int>(sizeof(kAnimeTabs) / sizeof(kAni
 constexpr int kSearchFilterCount = 4;
 const char* const kSearchFilters[kSearchFilterCount] = {"All", "Movies", "TV Shows", "Anime"};
 
+// In-app on-screen keyboard (used when the system keyboard applet cannot open).
+constexpr int kOskLetterRows = 3;
+const char* const kOskRows[kOskLetterRows] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789 -."};
+constexpr int kOskActionCount = 5;
+const char* const kOskActions[kOskActionCount] = {"Space", "Backspace", "Clear", "Search", "Cancel"};
+
+int oskRowLen(int row) {
+    if (row >= 0 && row < kOskLetterRows) return static_cast<int>(std::strlen(kOskRows[row]));
+    return kOskActionCount;
+}
+
 struct ManifestsState {
     std::mutex m;
     std::vector<AddonManifest> manifests;
@@ -366,6 +377,13 @@ struct App::Impl {
     int searchScroll = 0;
     bool searchAutoOpened = false;
 
+    // In-app on-screen keyboard: fallback when the system keyboard (swkbd) cannot open.
+    bool oskOpen = false;
+    std::string oskTitle;
+    std::string oskText;
+    int oskRow = 0;
+    int oskCol = 0;
+
     // Library hub, Downloads, Settings
     int librarySel = 0;
     int libraryScroll = 0;
@@ -505,6 +523,7 @@ struct App::Impl {
     void renderDetail();
     void renderAddons();
     void renderSources();
+    void renderOsk();
     void renderPlayer();
 };
 
@@ -712,14 +731,23 @@ void App::Impl::openSearchKeyboard() {
     searchAutoOpened = true;
     std::string q;
     const bool ok = showKeyboard("Movies, TV shows, anime...", q, searchQuery);
-    inputLockTimer = 0.35f;
-    if (!ok) return;
-    searchQuery = q;
-    searchFilter = 0;
-    searchSel = 0;
-    searchScroll = 0;
-    startSearch(q);
-    screen = Screen::Search;
+    if (ok) {
+        searchQuery = q;
+        searchFilter = 0;
+        searchSel = 0;
+        searchScroll = 0;
+        startSearch(q);
+        screen = Screen::Search;
+        return;
+    }
+    // The system keyboard did not open (it can fail in applet mode or in an emulator):
+    // fall back to the in-app on-screen keyboard so Search always works.
+    oskOpen = true;
+    oskTitle = "Search";
+    oskText = searchQuery.size() > 60 ? searchQuery.substr(0, 60) : searchQuery;
+    oskRow = 0;
+    oskCol = 0;
+    applog::info("input", "using the in-app on-screen keyboard");
 }
 
 void App::Impl::enterSection(int idx) {
@@ -1430,7 +1458,7 @@ void App::Impl::update(float dt) {
     }
 
     // LB / RB switch the top-level section in every menu screen.
-    if ((lb || rb) && isSection(screen) && !resolvingAnime) {
+    if ((lb || rb) && isSection(screen) && !resolvingAnime && !oskOpen) {
         int idx = 0;
         for (int i = 0; i < kTabCount; ++i) {
             if (kTabs[i].screen == screen) idx = i;
@@ -1470,6 +1498,62 @@ void App::Impl::update(float dt) {
         applog::info("input", std::string("screen=") + screenName(screen) + " direction x=" +
                                   std::to_string(freshX ? stepX : 0) + " y=" +
                                   std::to_string(freshY ? stepY : 0));
+    }
+
+    if (oskOpen) {
+        // In-app on-screen keyboard: type with the controller only.
+        const int rowLen = oskRowLen(oskRow);
+        if (oskCol >= rowLen) oskCol = rowLen - 1;
+        if (oskCol < 0) oskCol = 0;
+        if (stepY != 0) {
+            oskRow = (oskRow + (stepY > 0 ? 1 : kOskLetterRows)) % (kOskLetterRows + 1);
+            const int nl = oskRowLen(oskRow);
+            if (oskCol >= nl) oskCol = nl - 1;
+        }
+        if (stepX != 0) {
+            const int len = oskRowLen(oskRow);
+            oskCol = (oskCol + (stepX > 0 ? 1 : len - 1)) % len;
+        }
+        if (b) {
+            oskOpen = false;
+        } else if (x) {
+            if (!oskText.empty()) oskText.pop_back();
+        } else if (y) {
+            if (oskText.size() < 80) oskText.push_back(' ');
+        } else if (a) {
+            if (oskRow < kOskLetterRows) {
+                if (oskText.size() < 80) oskText.push_back(kOskRows[oskRow][oskCol]);
+            } else {
+                switch (oskCol) {
+                    case 0:
+                        if (oskText.size() < 80) oskText.push_back(' ');
+                        break;
+                    case 1:
+                        if (!oskText.empty()) oskText.pop_back();
+                        break;
+                    case 2:
+                        oskText.clear();
+                        break;
+                    case 3: {
+                        const std::string q = strutil::trim(oskText);
+                        if (!q.empty()) {
+                            oskOpen = false;
+                            searchQuery = q;
+                            searchFilter = 0;
+                            searchSel = 0;
+                            searchScroll = 0;
+                            startSearch(q);
+                            screen = Screen::Search;
+                        }
+                        break;
+                    }
+                    default:
+                        oskOpen = false;
+                        break;
+                }
+            }
+        }
+        return;
     }
 
     switch (screen) {
@@ -2289,6 +2373,7 @@ void App::Impl::render() {
         ui.rect(x, 602, 4, 40, colors::accent);
         ui.text(notice, x + 22, 610, colors::text, 20, true);
     }
+    if (oskOpen) renderOsk();
 }
 
 void App::Impl::renderBoot() {
@@ -2822,6 +2907,49 @@ void App::Impl::renderSources() {
     } else {
         drawFooter("A Play   X Download   Y Refresh   B Back   Plus Quit");
     }
+}
+
+void App::Impl::renderOsk() {
+    ui.rect(0, kHeaderH, kScreenW, kFooterY - kHeaderH, {12, 14, 20, 252});
+    ui.text(oskTitle, 112, 92, colors::accent, 26, true);
+    ui.textRight("On-screen keyboard", kScreenW - 112, 98, colors::textDim, 18);
+    ui.rect(112, 132, kScreenW - 224, 54, colors::panelHi);
+    ui.rect(112, 132, 6, 54, colors::accent);
+    const std::string shown = oskText.empty() ? std::string("Type a title...") : oskText + "_";
+    ui.text(fit(shown, kScreenW - 224 - 40, 24, !oskText.empty()), 134, 145,
+            oskText.empty() ? colors::textDim : colors::text, 24, !oskText.empty());
+
+    const int keyW = 72, gap = 10, rowH = 60, rowGap = 12;
+    const int gridW = 13 * keyW + 12 * gap;
+    const int gx = (kScreenW - gridW) / 2;
+    for (int r = 0; r < kOskLetterRows; ++r) {
+        const int len = static_cast<int>(std::strlen(kOskRows[r]));
+        for (int c = 0; c < len; ++c) {
+            const int x = gx + c * (keyW + gap);
+            const int y = 206 + r * (rowH + rowGap);
+            const bool sel = (oskRow == r && oskCol == c);
+            ui.rect(x, y, keyW, rowH, sel ? colors::accent : colors::panel);
+            std::string lbl(1, kOskRows[r][c]);
+            if (lbl == " ") lbl = "Space";
+            const int tw = ui.textWidth(lbl, 24, true);
+            ui.text(lbl, x + (keyW - tw) / 2, y + 16, sel ? SDL_Color{12, 14, 20, 255} : colors::text, 24,
+                    true);
+        }
+    }
+
+    const int actW = 180, actGap = 16;
+    const int actTotal = kOskActionCount * actW + (kOskActionCount - 1) * actGap;
+    const int ax0 = (kScreenW - actTotal) / 2;
+    const int ay = 206 + kOskLetterRows * (rowH + rowGap) + 6;
+    for (int c = 0; c < kOskActionCount; ++c) {
+        const int x = ax0 + c * (actW + actGap);
+        const bool sel = (oskRow == kOskLetterRows && oskCol == c);
+        ui.rect(x, ay, actW, rowH, sel ? colors::accent : colors::panel);
+        const int tw = ui.textWidth(kOskActions[c], 22, true);
+        ui.text(kOskActions[c], x + (actW - tw) / 2, ay + 16,
+                sel ? SDL_Color{12, 14, 20, 255} : colors::text, 22, true);
+    }
+    drawFooter("A Select key   X Backspace   Y Space   B Cancel   Plus Quit");
 }
 
 void App::Impl::renderPlayer() {

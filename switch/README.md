@@ -18,8 +18,10 @@ What it does:
   so sources, episodes, subtitles and Up Next work the same as for other titles. When no
   match is found, the app searches the title instead.
 - **Search**: a search tab with a search bar. Press **A** or **X** to open the Switch
-  keyboard. It searches movies, TV shows (Cinemeta) and anime (AniList) at the same time.
-  Filter chips: All, Movies, TV Shows, Anime (Left / Right).
+  keyboard. If the system keyboard cannot open (some applet-mode firmware versions or
+  emulators), an in-app on-screen keyboard opens instead (A types the selected key, X
+  backspace, Y space, B cancel). It searches movies, TV shows (Cinemeta) and anime
+  (AniList) at the same time. Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links).
 - **Check every source** before you pick it: each direct link is probed for a media
@@ -64,7 +66,8 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Movies / TV Shows / Anime | Left / Right | Switch category tab |
 | Movies / TV Shows / Anime / Search | A | Open the selected title (movies go to Sources, series to the episode list, anime is matched first) |
 | Movies / TV Shows / Anime | A on an error | Try to load the list again |
-| Search | A / X | Open the keyboard (the search bar) |
+| Search | A / X | Open the keyboard (the search bar; system keyboard or in-app fallback) |
+| On-screen keyboard | A / X / Y / B | Type key / Backspace / Space / Cancel |
 | Search | Left / Right | Filter: All, Movies, TV Shows, Anime |
 | Detail | A | Fetch sources for the selected episode |
 | Sources | A | Play the selected direct link or torrent stream |
@@ -194,8 +197,9 @@ mapping, HTTP Range helpers).
   to choose another file while playing.
 - Multi-file anime torrents with several episodes in one torrent play the largest file.
 - HLS (`.m3u8`) streams and torrents cannot be downloaded (they play directly).
-- Keyboard: the Switch software keyboard works in application mode. In applet mode some
-  firmware versions block it; the log shows the `swkbdShow` return code.
+- Keyboard: the Switch system keyboard (`swkbd`) is tried first; if it fails, the in-app
+  on-screen keyboard takes over. The log shows the `swkbdShow` return code and which
+  keyboard was used. The in-app keyboard has letters, digits, space and a few symbols only.
 - The Android app's extra scrapers (non-addon sites) are not ported; streams come from the
   Stremio addons only.
 - Subtitles use mpv's default renderer on the video frame (no subtitle style or delay
