@@ -2,7 +2,7 @@
 
 #include "app.h"
 
-#include "downloads.h"
+#include "download_engine.h"
 #include "keyboard.h"
 #include "player.h"
 #include "posters.h"
@@ -404,7 +404,6 @@ struct App::Impl {
     // Torrent streaming: TorrentStream -> local HTTP Range server -> mpv
     bool torrentActive = false;
     bool torrentLoaded = false;
-    std::string torrentUrl;
 
     // Input
     float inputLockTimer = 0.0f;  // ignore buttons right after the on-screen keyboard closes
@@ -727,8 +726,10 @@ void App::Impl::enterSection(int idx) {
     if (idx < 0 || idx >= kTabCount) return;
     screen = kTabs[idx].screen;
     ensureSection(screen);
-    if (screen == Screen::Search && !searchState && !searchAutoOpened) {
-        openSearchKeyboard();
+    if (screen == Screen::Search) {
+        if (!searchState && !searchAutoOpened) openSearchKeyboard();
+    } else {
+        searchAutoOpened = false;  // coming back to Search opens the keyboard again
     }
 }
 
@@ -1000,7 +1001,6 @@ void App::Impl::stopTorrent() {
     TorrentStream::instance().stop();
     torrentActive = false;
     torrentLoaded = false;
-    torrentUrl.clear();
     applog::info("torrent", "stream stopped");
 }
 
@@ -1054,7 +1054,6 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     }
     torrentActive = true;
     torrentLoaded = false;
-    torrentUrl.clear();
     hudNotice = "Connecting to torrent peers...";
     hudNoticeTimer = 6.0f;
     screen = Screen::Player;
@@ -1900,6 +1899,7 @@ void App::Impl::update(float dt) {
                 playerError = err;
                 applog::error("play", "playback failed: " + err);
                 saveProgressNow(true);
+                stopTorrent();
             }
             if (!playerError.empty()) {
                 if (b) {
@@ -1924,7 +1924,6 @@ void App::Impl::update(float dt) {
                 if (!torrentLoaded) {
                     const std::string url = TorrentStream::instance().streamUrl();
                     if (!url.empty()) {
-                        torrentUrl = url;
                         torrentLoaded = true;
                         if (!player.load(url, {}, 0.0)) {
                             playerError = "Could not start torrent playback.";
@@ -2158,7 +2157,7 @@ std::string App::Impl::fit(const std::string& s, int maxW, int size, bool bold) 
 int App::Impl::activeTabIndex() const {
     Screen s = screen;
     if (s == Screen::Detail) s = detailReturn;
-    else if (s == Screen::Sources) s = sourcesReturn;
+    else if (s == Screen::Sources) s = sourcesReturn == Screen::Detail ? detailReturn : sourcesReturn;
     else if (s == Screen::Downloads || s == Screen::Addons || s == Screen::Settings) s = Screen::Library;
     for (int i = 0; i < kTabCount; ++i) {
         if (kTabs[i].screen == s) return i;

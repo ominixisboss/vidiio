@@ -1,7 +1,7 @@
 // Switch download engine: one worker thread streams a link with libcurl into
 // sdmc:/switch/vidiio_downloads/ and keeps an index so downloads survive restarts.
 // Switch-only: libcurl, pthreads and POSIX file calls.
-#include "downloads.h"
+#include "download_engine.h"
 
 #include "../core/log.h"
 #include "../core/strutil.h"

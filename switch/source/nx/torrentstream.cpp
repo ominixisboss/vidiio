@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <map>
+#include <memory>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -45,8 +46,6 @@ constexpr int kReadAheadBytes = 4 * 1024 * 1024;
 constexpr int kMetaPieceBytes = 16384;
 constexpr size_t kMaxMetadataBytes = 8 * 1024 * 1024;
 constexpr long long kCacheCapBytes = 48LL * 1024 * 1024;
-constexpr long long kAnnounceEveryMs = 15000;
-constexpr int kTrackerTimeoutMs = 3500;
 constexpr long long kMetaRequestTimeoutMs = 12000;
 constexpr long long kStallMs = 12000;
 
@@ -103,6 +102,66 @@ long long readU32(const std::string& s, size_t off) {
            (static_cast<long long>(static_cast<unsigned char>(s[off + 1])) << 16) |
            (static_cast<long long>(static_cast<unsigned char>(s[off + 2])) << 8) |
            static_cast<long long>(static_cast<unsigned char>(s[off + 3]));
+}
+
+// Tracker announces run on their own detached thread: a slow or dead tracker must never
+// block peer traffic or the local HTTP server. Peers found go into a queue that the worker
+// loop drains. The thread owns only this queue and its prebuilt announce URLs, so stopping a
+// stream never has to wait for a tracker request to finish.
+struct AnnounceQueue {
+    std::mutex mu;
+    std::vector<std::pair<std::string, int>> peers;
+    std::atomic<bool> stop{false};
+};
+
+void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> trackerUrls) {
+    CurlHttpClient http;
+    std::map<std::string, long long> loggedAt;
+    constexpr long long kIntervalMs = 15000;
+    while (!q->stop.load()) {
+        const long long started = nowMs();
+        int tried = 0;
+        for (const std::string& url : trackerUrls) {
+            if (q->stop.load()) return;
+            if (tried >= 4) break;
+            ++tried;
+            const std::string host = applog::urlHost(url);
+            const HttpResponse r = http.get(url, {}, 2500, 2 * 1024 * 1024);
+            const long long now = nowMs();
+            const auto it = loggedAt.find(host);
+            const bool mayLog = (it == loggedAt.end() || now - it->second > 60000);
+            if (r.code != 200) {
+                if (mayLog) {
+                    loggedAt[host] = now;
+                    applog::warn("torrent", "tracker " + host + " -> " + describeHttp(r));
+                }
+                continue;
+            }
+            const AnnounceResult ar = parseTrackerResponse(r.body);
+            if (!ar.ok) {
+                if (mayLog) {
+                    loggedAt[host] = now;
+                    applog::warn("torrent", "tracker " + host + " -> " +
+                                              (ar.error.empty() ? std::string("bad response") : ar.error));
+                }
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lock(q->mu);
+                q->peers.insert(q->peers.end(), ar.peers.begin(), ar.peers.end());
+            }
+            if (mayLog) {
+                loggedAt[host] = now;
+                std::string msg = "tracker " + host + ": " + std::to_string(ar.peers.size()) + " peers";
+                if (ar.seeders > 0) msg += ", " + std::to_string(ar.seeders) + " seeds";
+                msg += ", interval " + std::to_string(ar.intervalSec) + "s";
+                applog::info("torrent", msg);
+            }
+        }
+        while (!q->stop.load() && nowMs() - started < kIntervalMs) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
 }
 
 }  // namespace
@@ -187,8 +246,7 @@ struct TorrentStream::Impl {
     std::vector<std::string> trackers;  // http(s) only
     std::vector<std::pair<std::string, int>> candidates;
     std::map<std::string, long long> triedAt;
-    long long lastAnnounceMs = 0;
-    std::map<std::string, long long> announceLoggedAt;
+    std::shared_ptr<AnnounceQueue> announceQ;  // written by the worker; read by the announcer copy
 
     std::vector<Peer> peers;
     std::vector<PendingConnect> connecting;
@@ -243,7 +301,8 @@ struct TorrentStream::Impl {
     bool setupServer();
     void closeServer();
     bool loadSource(const std::string& raw, std::string& err);
-    void announceTrackers();
+    void startAnnouncer();
+    void drainAnnouncedPeers();
     void addPeers(const std::vector<std::pair<std::string, int>>& list);
     int livePeerCount() const;
     void startConnects();
@@ -284,8 +343,8 @@ void TorrentStream::Impl::resetSession() {
     trackers.clear();
     candidates.clear();
     triedAt.clear();
-    announceLoggedAt.clear();
-    lastAnnounceMs = 0;
+    if (announceQ) announceQ->stop.store(true);
+    announceQ.reset();
     peers.clear();
     connecting.clear();
     clients.clear();
@@ -420,58 +479,32 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
 
     applog::info("torrent", "source: " + (info.name.empty() ? std::string("(magnet)") : info.name) +
                                 ", hash " + info.infoHash.substr(0, 12) + "...");
+    startAnnouncer();
     return true;
 }
 
-void TorrentStream::Impl::announceTrackers() {
-    if (trackers.empty()) return;
-    const long long now = nowMs();
-    long long left = 16384;
-    if (info.totalLength > 0) {
-        left = info.totalLength - havePieces * info.pieceLength;
-        if (left < 0) left = 0;
-    }
-
-    int tried = 0;
+void TorrentStream::Impl::startAnnouncer() {
+    if (announceQ) announceQ->stop.store(true);
+    auto q = std::make_shared<AnnounceQueue>();
+    announceQ = q;
+    std::vector<std::string> urls;
     for (const std::string& tr : trackers) {
-        if (stopFlag) break;
-        if (tried >= 4) break;
-        ++tried;
-        const std::string url = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, left);
-        if (url.empty()) continue;
-        const std::string host = applog::urlHost(tr);
-        const HttpResponse r = http.get(url, {}, kTrackerTimeoutMs, 2 * 1024 * 1024);
-
-        auto shouldLog = [&](bool important) {
-            auto it = announceLoggedAt.find(host);
-            if (it == announceLoggedAt.end() || now - it->second > 60000) {
-                announceLoggedAt[host] = now;
-                return true;
-            }
-            (void)important;
-            return false;
-        };
-
-        if (r.code != 200) {
-            if (shouldLog(true)) applog::warn("torrent", "tracker " + host + " -> " + describeHttp(r));
-            continue;
-        }
-        const AnnounceResult ar = parseTrackerResponse(r.body);
-        if (!ar.ok) {
-            if (shouldLog(true)) {
-                applog::warn("torrent", "tracker " + host + " -> " +
-                                          (ar.error.empty() ? std::string("bad response") : ar.error));
-            }
-            continue;
-        }
-        addPeers(ar.peers);
-        if (shouldLog(false)) {
-            std::string msg = "tracker " + host + ": " + std::to_string(ar.peers.size()) + " peers";
-            if (ar.seeders > 0) msg += ", " + std::to_string(ar.seeders) + " seeds";
-            msg += ", interval " + std::to_string(ar.intervalSec) + "s";
-            applog::info("torrent", msg);
-        }
+        // left=16384 is a small placeholder; trackers only use it for statistics.
+        const std::string url = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384);
+        if (!url.empty()) urls.push_back(url);
     }
+    if (urls.empty()) return;
+    std::thread(runAnnouncer, q, std::move(urls)).detach();
+}
+
+void TorrentStream::Impl::drainAnnouncedPeers() {
+    if (!announceQ) return;
+    std::vector<std::pair<std::string, int>> got;
+    {
+        std::lock_guard<std::mutex> lock(announceQ->mu);
+        got.swap(announceQ->peers);
+    }
+    if (!got.empty()) addPeers(got);
 }
 
 int TorrentStream::Impl::livePeerCount() const {
@@ -697,7 +730,6 @@ bool TorrentStream::Impl::checkMetadataReady() {
     metaHave.clear();
     metaRequested.clear();
     metaRequestedAt.clear();
-    lastAnnounceMs = 0;  // announce again now that left/progress is known
     {
         std::lock_guard<std::mutex> lock(mu);
         shared.name = info.name;
@@ -1301,6 +1333,7 @@ void TorrentStream::Impl::fail(const std::string& msg) {
 }
 
 void TorrentStream::Impl::cleanup() {
+    if (announceQ) announceQ->stop.store(true);
     closeServer();
     for (Peer& p : peers) {
         if (p.fd >= 0) closeFd(p.fd);
@@ -1477,10 +1510,7 @@ void TorrentStream::Impl::run(const std::string& input) {
             }
         }
 
-        if (lastAnnounceMs == 0 || now - lastAnnounceMs >= kAnnounceEveryMs) {
-            announceTrackers();
-            lastAnnounceMs = nowMs();
-        }
+        drainAnnouncedPeers();
         startConnects();
 
         // One poll() pass over everything this thread owns.
@@ -1519,10 +1549,10 @@ void TorrentStream::Impl::run(const std::string& input) {
             refs.push_back({1, i});
         }
         for (int i = 0; i < static_cast<int>(clients.size()); ++i) {
-            if (clients[static_cast<size_t>(i)].fd < 0 || clients[static_cast<size_t>(i)].parsed) continue;
+            if (clients[static_cast<size_t>(i)].fd < 0) continue;
             struct pollfd pfd;
             pfd.fd = clients[static_cast<size_t>(i)].fd;
-            pfd.events = POLLIN;
+            pfd.events = POLLIN;  // also for parsed clients, to notice a closed socket
             pfd.revents = 0;
             fds.push_back(pfd);
             refs.push_back({3, i});
@@ -1564,7 +1594,22 @@ void TorrentStream::Impl::run(const std::string& input) {
                     if (r.idx >= static_cast<int>(clients.size())) continue;
                     HttpClientState& c = clients[static_cast<size_t>(r.idx)];
                     if (c.fd < 0) continue;
-                    if (re & (POLLERR | POLLHUP | POLLNVAL)) {
+                    if (c.parsed) {
+                        // After the request is parsed mpv sends nothing more: a readable parsed
+                        // socket means the reader closed it (seek or abort). Free it now so it
+                        // stops driving the piece priority and the client slot.
+                        bool closed = (re & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+                        char tmp[64];
+                        for (int k = 0; k < 8 && !closed; ++k) {
+                            const ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
+                            if (n > 0) continue;
+                            if (n == 0) closed = true;
+                            else if (errno == EINTR) continue;
+                            else if (errno != EAGAIN && errno != EWOULDBLOCK) closed = true;
+                            break;
+                        }
+                        if (closed) closeClient(c);
+                    } else if (re & (POLLERR | POLLHUP | POLLNVAL)) {
                         if (re & POLLIN) handleClientReadable(c, now);
                         else closeClient(c);
                     } else if (re & POLLIN) {
