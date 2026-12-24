@@ -1,0 +1,452 @@
+// Stremio addon protocol: manifests, stream lists, and the stream -> StreamSource mapping.
+// Port of the Android AddonManager + StremioStreamMapper rules, without Android or OkHttp.
+#include "addons.h"
+#include "strutil.h"
+#include "json.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <iterator>
+#include <regex>
+#include <thread>
+
+namespace {
+
+using nlohmann::json;
+
+const char* const kDefaultUserAgent = "VLC/3.0.18 LibVLC/3.0.18";
+
+// Same trackers the Android app appends to bare-infoHash magnets.
+const char* const kPublicTrackers[] = {
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://opentracker.i2p.rocks:6969/announce",
+    "http://tracker.openbittorrent.com:80/announce",
+};
+
+// String field of a JSON object, or "" when absent / not a string.
+std::string strField(const json& obj, const char* key) {
+    auto it = obj.find(key);
+    if (it == obj.end() || !it->is_string()) return std::string();
+    return it->get<std::string>();
+}
+
+// Path part of a URL (before '?' or '#'), lowercased.
+std::string urlPathLower(const std::string& url) {
+    std::string path = url;
+    size_t cut = path.find_first_of("?#");
+    if (cut != std::string::npos) path = path.substr(0, cut);
+    return strutil::toLower(path);
+}
+
+std::string pathBeforeQuery(const std::string& url) {
+    size_t cut = url.find('?');
+    return cut == std::string::npos ? url : url.substr(0, cut);
+}
+
+// The "you must sign in" clip some token-gated addons (PenguPlay) return instead of the film.
+bool isSignInPlaceholder(const std::string& url, const std::string& title) {
+    if (!url.empty() && strutil::endsWith(urlPathLower(url), "/signin.mp4")) return true;
+    const std::string label = strutil::toLower(title);
+    return label.find("must sign in") != std::string::npos ||
+           label.find("sign in at ") != std::string::npos;
+}
+
+// Header map from a JSON object; strings kept as-is, other primitives stringified.
+std::vector<Header> headersFromObject(const json& obj) {
+    std::vector<Header> out;
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().is_string()) {
+            out.push_back({it.key(), it.value().get<std::string>()});
+        } else if (it.value().is_number() || it.value().is_boolean()) {
+            out.push_back({it.key(), it.value().dump()});
+        }
+    }
+    return out;
+}
+
+// behaviorHints.proxyHeaders.request, else headers / httpHeaders / requestHeaders.
+std::vector<Header> extractHeaders(const json* bh) {
+    if (!bh) return {};
+    auto proxy = bh->find("proxyHeaders");
+    if (proxy != bh->end() && proxy->is_object()) {
+        auto req = proxy->find("request");
+        if (req != proxy->end() && req->is_object()) return headersFromObject(*req);
+    }
+    static const char* const kAltKeys[] = {"headers", "httpHeaders", "requestHeaders"};
+    for (const char* key : kAltKeys) {
+        auto it = bh->find(key);
+        if (it != bh->end() && it->is_object()) return headersFromObject(*it);
+    }
+    return {};
+}
+
+bool hasHeaderIgnoreCase(const std::vector<Header>& headers, const std::string& name) {
+    const std::string needle = strutil::toLower(name);
+    for (const Header& h : headers) {
+        if (strutil::toLower(h.name) == needle) return true;
+    }
+    return false;
+}
+
+std::string buildMagnet(const std::string& infoHash, const std::string& displayName) {
+    std::string magnet = "magnet:?xt=urn:btih:" + strutil::trim(infoHash);
+    if (!strutil::trim(displayName).empty()) {
+        magnet += "&dn=" + strutil::urlEncode(displayName);
+    }
+    for (const char* tracker : kPublicTrackers) {
+        magnet += "&tr=" + strutil::urlEncode(tracker);
+    }
+    return magnet;
+}
+
+const std::regex& qualityRegex() {
+    static const std::regex re(
+        "(^|[^A-Za-z0-9])(2160p|4k|1080p|720p|480p|360p|CAM|HDCAM|WEB-?DL|WEBRip|BluRay|BRRip|HDRip)([^A-Za-z0-9]|$)",
+        std::regex::icase);
+    return re;
+}
+
+const std::regex& sizeRegex() {
+    static const std::regex re("(^|[^A-Za-z0-9])([0-9]+(\\.[0-9]+)?\\s?[GM]B)([^A-Za-z0-9]|$)",
+                               std::regex::icase);
+    return re;
+}
+
+const std::regex& seedersRegex() {
+    // The two person icons are UTF-8 bytes \xF0\x9F\x91\xA4 (bust in silhouette) and
+    // \xF0\x9F\x91\xA5 (busts in silhouette); hex escapes avoid source-encoding issues.
+    static const std::regex re("(\xF0\x9F\x91\xA4|Seeders?:?|\xF0\x9F\x91\xA5)\\s*([0-9]+)",
+                               std::regex::icase);
+    return re;
+}
+
+std::string findQuality(const std::string& text) {
+    if (text.empty()) return "";
+    std::smatch m;
+    if (std::regex_search(text, m, qualityRegex()) && m.size() > 2) {
+        return strutil::toUpper(m[2].str());
+    }
+    return "";
+}
+
+std::string findSize(const std::string& label) {
+    if (label.empty()) return "";
+    std::smatch m;
+    if (std::regex_search(label, m, sizeRegex()) && m.size() > 2) {
+        return strutil::trim(m[2].str());
+    }
+    return "";
+}
+
+int findSeeders(const std::string& label) {
+    if (label.empty()) return -1;
+    std::smatch m;
+    if (std::regex_search(label, m, seedersRegex()) && m.size() > 2) {
+        // Manual parse: no std::stoi, so this still builds with -fno-exceptions.
+        int value = 0;
+        bool any = false;
+        for (char c : m[2].str()) {
+            if (c < '0' || c > '9') break;
+            any = true;
+            if (value < 100000000) value = value * 10 + (c - '0');
+        }
+        if (any) return value;
+    }
+    return -1;
+}
+
+// Map one Stremio stream object. Returns false when it is not offerable on the Switch.
+bool mapStream(const json& obj, const std::string& addonName, StreamSource& out) {
+    if (!obj.is_object()) return false;
+
+    const std::string url = strField(obj, "url");
+    const std::string externalUrl = strField(obj, "externalUrl");
+    const std::string infoHash = strField(obj, "infoHash");
+    const std::string title = strField(obj, "title");
+    const std::string name = strField(obj, "name");
+
+    if (isSignInPlaceholder(url, title)) return false;
+
+    const json* bh = nullptr;
+    auto bhIt = obj.find("behaviorHints");
+    if (bhIt != obj.end() && bhIt->is_object()) bh = &(*bhIt);
+
+    std::vector<Header> headers = extractHeaders(bh);
+    if (!hasHeaderIgnoreCase(headers, "User-Agent")) {
+        headers.push_back({"User-Agent", kDefaultUserAgent});
+    }
+
+    std::string filename;
+    long long sizeBytes = -1;
+    if (bh) {
+        filename = strutil::trim(strField(*bh, "filename"));
+        auto vs = bh->find("videoSize");
+        if (vs != bh->end() && vs->is_number()) {
+            if (vs->is_number_integer()) {
+                sizeBytes = vs->get<long long>();
+            } else if (vs->is_number_unsigned()) {
+                sizeBytes = static_cast<long long>(vs->get<unsigned long long>());
+            } else {
+                sizeBytes = static_cast<long long>(vs->get<double>());
+            }
+        }
+    }
+
+    const std::string label = strutil::trim(!title.empty() ? title : name);
+
+    std::string streamUrl;
+    bool isTorrent = false;
+    if (!url.empty()) {
+        streamUrl = url;
+    } else if (!externalUrl.empty()) {
+        // A web player page: nothing to open on the Switch. Dropped.
+        return false;
+    } else if (!infoHash.empty()) {
+        const std::string dn = !filename.empty() ? filename : label.substr(0, label.find('\n'));
+        streamUrl = buildMagnet(infoHash, dn);
+        isTorrent = true;
+    } else {
+        return false;
+    }
+
+    const std::string streamTitle = !title.empty() ? title : "";
+    const std::string streamName = !name.empty() ? name : "";
+
+    std::string displayName;
+    if (!streamName.empty() && streamName != "Stremio" &&
+        strutil::toLower(streamName).find("direct stream") == std::string::npos) {
+        displayName += streamName;
+        displayName += " \xC2\xB7 ";  // " · "
+    }
+    if (!streamTitle.empty()) {
+        displayName += streamTitle;
+    } else if (!streamName.empty()) {
+        displayName += streamName;
+    } else if (!filename.empty()) {
+        displayName += filename;
+    } else {
+        displayName += "Stremio";
+    }
+    displayName = strutil::replaceAll(displayName, "\n", " ");
+    displayName = strutil::trim(displayName);
+    if (displayName.empty()) displayName = "Stremio";
+
+    std::string quality = findQuality(label);
+    if (quality.empty() && !streamTitle.empty()) quality = findQuality(streamTitle);
+
+    std::string size;
+    if (sizeBytes > 0) {
+        size = strutil::humanSize(sizeBytes);
+    } else {
+        size = findSize(label);
+    }
+
+    out = StreamSource();
+    out.serverName = displayName;
+    out.url = streamUrl;
+    out.sourceName = addonName;
+    out.quality = quality;
+    out.size = size;
+    out.isM3u8 = strutil::endsWith(urlPathLower(streamUrl), ".m3u8");
+    out.isTorrent = isTorrent;
+    out.seeders = findSeeders(label);
+    out.headers = std::move(headers);
+    return true;
+}
+
+}  // namespace
+
+bool AddonManifest::hasResource(const std::string& resource) const {
+    return std::find(resources.begin(), resources.end(), resource) != resources.end();
+}
+
+bool AddonManifest::hasType(const std::string& type) const {
+    return std::find(types.begin(), types.end(), type) != types.end();
+}
+
+const std::vector<std::string>& builtinAddonUrls() {
+    static const std::vector<std::string> urls = {
+        // Direct-stream addon first: its HTTP links play on the Switch without a torrent client.
+        "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9/manifest.json",
+        // Same bundled addons as the Android app.
+        "https://torrentio.strem.fun/manifest.json",
+        "https://knightcrawler.elfhosted.com/manifest.json",
+        "https://cyberflix.elfhosted.com/manifest.json",
+        "https://comet.elfhosted.com/manifest.json",
+        "https://mediafusion.elfhosted.com/manifest.json",
+        "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
+        "https://addon.notorrent2.workers.dev/manifest.json",
+        "https://opensubtitles-v3.strem.io/manifest.json",
+        "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOnRydWV9/manifest.json",
+        "https://subsource.strem.top/c2tfMGE1MWViZmRmNjA0MzVmZWEwNDdlYWQzYTQ3ZmFmYTZjNGRjY2E3NWE3OTMyZTQ0NDVlMWJlZTIwMGQ2NTcyYy9lbmdsaXNoL2hpSW5jbHVkZS90eXBlOjAv/manifest.json",
+    };
+    return urls;
+}
+
+bool parseManifest(const std::string& body, const std::string& manifestUrl, AddonManifest& out) {
+    const json root = json::parse(body, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return false;
+
+    const std::string id = strField(root, "id");
+    const std::string name = strField(root, "name");
+    if (id.empty() || name.empty()) return false;
+
+    AddonManifest m;
+    m.id = id;
+    m.name = name;
+    m.description = strField(root, "description");
+    m.version = strField(root, "version");
+    m.manifestUrl = manifestUrl;
+    const size_t slash = manifestUrl.rfind('/');
+    m.baseUrl = (slash == std::string::npos) ? manifestUrl + "/" : manifestUrl.substr(0, slash + 1);
+
+    auto typesIt = root.find("types");
+    if (typesIt != root.end() && typesIt->is_array()) {
+        for (const json& t : *typesIt) {
+            if (t.is_string()) m.types.push_back(t.get<std::string>());
+        }
+    }
+
+    auto resIt = root.find("resources");
+    if (resIt != root.end() && resIt->is_array()) {
+        for (const json& r : *resIt) {
+            if (r.is_string()) {
+                m.resources.push_back(r.get<std::string>());
+            } else if (r.is_object()) {
+                const std::string rn = strField(r, "name");
+                if (!rn.empty()) m.resources.push_back(rn);
+            }
+        }
+    }
+
+    auto logoIt = root.find("logo");
+    if (logoIt != root.end() && logoIt->is_string()) {
+        const std::string logo = logoIt->get<std::string>();
+        if (!logo.empty()) m.logos.push_back(logo);
+    }
+    auto logosIt = root.find("logos");
+    if (logosIt != root.end() && logosIt->is_array()) {
+        for (const json& l : *logosIt) {
+            if (l.is_string()) {
+                const std::string s = l.get<std::string>();
+                if (!s.empty()) m.logos.push_back(s);
+            } else if (l.is_object()) {
+                const std::string u = strField(l, "url");
+                if (!u.empty()) m.logos.push_back(u);
+            }
+        }
+    }
+
+    out = std::move(m);
+    return true;
+}
+
+std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
+                                              const std::vector<std::string>& urls,
+                                              long timeoutMs) {
+    const int total = static_cast<int>(urls.size());
+    std::vector<AddonManifest> results(static_cast<size_t>(total));
+    std::vector<char> ok(static_cast<size_t>(total), 0);
+    if (total == 0) return {};
+
+    std::atomic<int> next{0};
+    auto worker = [&]() {
+        for (;;) {
+            const int i = next.fetch_add(1);
+            if (i >= total) break;
+            const HttpResponse r = http.get(urls[static_cast<size_t>(i)], {}, timeoutMs);
+            if (r.code < 200 || r.code >= 300 || r.body.empty()) continue;
+            AddonManifest m;
+            if (parseManifest(r.body, urls[static_cast<size_t>(i)], m)) {
+                results[static_cast<size_t>(i)] = std::move(m);
+                ok[static_cast<size_t>(i)] = 1;
+            }
+        }
+    };
+
+    const int workers = std::min(total, 6);
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(workers));
+    for (int i = 0; i < workers; ++i) threads.emplace_back(worker);
+    for (std::thread& t : threads) t.join();
+
+    std::vector<AddonManifest> out;
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (ok[i]) out.push_back(std::move(results[i]));
+    }
+    return out;
+}
+
+std::vector<StreamSource> parseStreamsResponse(const std::string& body, const std::string& addonName) {
+    std::vector<StreamSource> out;
+    const json root = json::parse(body, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return out;
+    auto streamsIt = root.find("streams");
+    if (streamsIt == root.end() || !streamsIt->is_array()) return out;
+
+    for (const json& s : *streamsIt) {
+        StreamSource src;
+        if (mapStream(s, addonName, src)) out.push_back(std::move(src));
+    }
+    return out;
+}
+
+std::vector<StreamSource> fetchStreams(HttpClient& http,
+                                       const std::vector<AddonManifest>& addons,
+                                       const std::string& type,
+                                       const std::string& id,
+                                       const std::function<void(int, int)>& progress) {
+    std::vector<size_t> jobs;
+    jobs.reserve(addons.size());
+    for (size_t i = 0; i < addons.size(); ++i) {
+        const AddonManifest& a = addons[i];
+        if (!a.hasResource("stream")) continue;
+        if (!a.types.empty() && !a.hasType(type)) continue;
+        jobs.push_back(i);
+    }
+
+    const int total = static_cast<int>(jobs.size());
+    if (total == 0) return {};
+
+    std::vector<std::vector<StreamSource>> results(static_cast<size_t>(total));
+    std::atomic<int> next{0};
+    std::atomic<int> done{0};
+
+    auto worker = [&]() {
+        for (;;) {
+            const int k = next.fetch_add(1);
+            if (k >= total) break;
+            const AddonManifest& addon = addons[jobs[static_cast<size_t>(k)]];
+            // PenguPlay fans out to ~27 providers and needs far longer than a scraper addon.
+            const bool pengu = strutil::contains(strutil::toLower(addon.baseUrl), "pengu.uk");
+            const long timeoutMs = pengu ? 60000 : 25000;
+            const std::string url =
+                addon.baseUrl + "stream/" + type + "/" + strutil::urlEncode(id) + ".json";
+            const HttpResponse r = http.get(url, {}, timeoutMs);
+            if (r.code >= 200 && r.code < 300 && !r.body.empty()) {
+                results[static_cast<size_t>(k)] = parseStreamsResponse(r.body, addon.name);
+            }
+            const int finished = done.fetch_add(1) + 1;
+            if (progress) progress(finished, total);
+        }
+    };
+
+    const int workers = std::min(total, 6);
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(workers));
+    for (int i = 0; i < workers; ++i) threads.emplace_back(worker);
+    for (std::thread& t : threads) t.join();
+
+    std::vector<StreamSource> out;
+    for (std::vector<StreamSource>& v : results) {
+        out.insert(out.end(), std::make_move_iterator(v.begin()), std::make_move_iterator(v.end()));
+    }
+    return out;
+}

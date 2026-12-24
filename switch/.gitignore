@@ -1,0 +1,7 @@
+build/
+tests/build_host/
+*.o
+*.d
+*.elf
+*.nacp
+*.nro

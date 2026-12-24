@@ -1,0 +1,497 @@
+// Host unit tests for the portable core of the Vidiio Switch port.
+// Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "core/addons.h"
+#include "core/cinemeta.h"
+#include "core/strutil.h"
+#include "core/verifier.h"
+#include "mock_http.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_STR(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const std::string a_ = (actual);                                         \
+        const std::string e_ = (expected);                                       \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got:      [%s]\n    expected: [%s]\n", \
+                        __FILE__, __LINE__, #actual, a_.c_str(), e_.c_str());    \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_INT(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const long long a_ = (long long)(actual);                                \
+        const long long e_ = (long long)(expected);                              \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got: %lld, expected: %lld\n",       \
+                        __FILE__, __LINE__, #actual, a_, e_);                    \
+        }                                                                        \
+    } while (0)
+
+static HttpResponse jsonResponse(const std::string& body) {
+    HttpResponse r;
+    r.code = 200;
+    r.contentType = "application/json";
+    r.body = body;
+    return r;
+}
+
+static HttpResponse probeOk(const std::string& contentType = "video/x-matroska") {
+    HttpResponse r;
+    r.code = 206;
+    r.contentType = contentType;
+    r.body = std::string("\x1a\x45\xdf\xa3", 4);  // EBML header (Matroska)
+    return r;
+}
+
+static bool hasHeader(const std::vector<Header>& headers,
+                      const std::string& name,
+                      const std::string& valueContains) {
+    const std::string want = strutil::toLower(name);
+    for (const auto& h : headers) {
+        if (strutil::toLower(h.name) == want && h.value.find(valueContains) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+static const StreamSource* findSource(const std::vector<StreamSource>& v, const std::string& name) {
+    for (const auto& s : v)
+        if (s.serverName == name) return &s;
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------
+static void testManifest() {
+    std::printf("[test] manifest parsing\n");
+    const std::string url = "https://hdhub.example/eyJ0b3Jib3giOiJ1bnNldCJ9/manifest.json";
+    const std::string body = R"({
+        "id": "community.hdhub",
+        "name": "HDHub",
+        "description": "Direct links",
+        "version": "1.0.0",
+        "types": ["movie", "series"],
+        "resources": ["stream", "catalog", {"name": "meta", "types": ["movie"]}]
+    })";
+    AddonManifest m;
+    CHECK(parseManifest(body, url, m));
+    CHECK_EQ_STR(m.id, "community.hdhub");
+    CHECK_EQ_STR(m.name, "HDHub");
+    CHECK_EQ_STR(m.manifestUrl, url);
+    CHECK_EQ_STR(m.baseUrl, "https://hdhub.example/eyJ0b3Jib3giOiJ1bnNldCJ9/");
+    CHECK(m.hasResource("stream"));
+    CHECK(m.hasResource("catalog"));
+    CHECK(m.hasResource("meta"));
+    CHECK(!m.hasResource("subtitles"));
+    CHECK(m.hasType("movie"));
+    CHECK(m.hasType("series"));
+    CHECK(!m.hasType("anime"));
+
+    AddonManifest bad;
+    CHECK(!parseManifest("{ not json", url, bad));
+    CHECK(!parseManifest(R"({"id": "x"})", url, bad));
+    CHECK(!parseManifest(R"({"name": "No Id"})", url, bad));
+}
+
+static void testBuiltinUrls() {
+    std::printf("[test] builtin addon urls\n");
+    const auto& urls = builtinAddonUrls();
+    CHECK(!urls.empty());
+    if (urls.empty()) return;
+    CHECK(urls[0].find("hdhub.thevolecitor.qzz.io") != std::string::npos);
+    CHECK(urls[0].find("manifest.json") != std::string::npos);
+    bool hasTorrentio = false;
+    for (const auto& u : urls)
+        if (u.find("torrentio.strem.fun") != std::string::npos) hasTorrentio = true;
+    CHECK(hasTorrentio);
+}
+
+static void testStreamsResponse() {
+    std::printf("[test] stream response mapping\n");
+    const std::string body = R"({"streams": [
+        {"name": "HDHub", "title": "Interstellar 2014 720p 1.6 GB", "url": "https://pixeldrain.dev/api/file/QpH2EFTz?download"},
+        {"name": "Proxy", "title": "1080p", "url": "https://cdn.example/proxy.mkv",
+         "behaviorHints": {"proxyHeaders": {"request": {"Referer": "https://example.org/", "User-Agent": "ProxyUA/1.0"}}, "videoSize": 1744830464}},
+        {"title": "PenguPlay promo", "url": "https://pengu.uk/content/signin.mp4?token=1"},
+        {"title": "You must sign in at pengu.uk to watch", "url": "https://pengu.uk/streams/1.mkv"},
+        {"title": "PPV Feed", "externalUrl": "https://example.com/watch?url=https%3A%2F%2Fplayer.example%2Fstream"},
+        {"name": "Torrentio", "title": "Interstellar 2014 1080p", "infoHash": "ABC123DEF", "fileIdx": 0},
+        {"name": "HLS", "title": "Live channel", "url": "https://cdn.example/live/master.m3u8?token=abc"},
+        {"name": "Stremio", "title": "Some Movie 1080p", "url": "https://cdn.example/movie.mkv"}
+    ]})";
+
+    std::vector<StreamSource> out = parseStreamsResponse(body, "HDHub");
+    // Two sign-in clips and the web-page-only entry are dropped.
+    CHECK_EQ_INT(out.size(), 5);
+    if (out.size() != 5) return;
+
+    const StreamSource& direct = out[0];
+    CHECK_EQ_STR(direct.sourceName, "HDHub");
+    CHECK_EQ_STR(direct.url, "https://pixeldrain.dev/api/file/QpH2EFTz?download");
+    CHECK(direct.serverName.find("HDHub") != std::string::npos);
+    CHECK(direct.serverName.find("Interstellar") != std::string::npos);
+    CHECK(!direct.isTorrent);
+    CHECK(!direct.isM3u8);
+    CHECK_EQ_STR(direct.quality, "720P");
+    CHECK_EQ_STR(direct.size, "1.6 GB");
+    CHECK(hasHeader(direct.headers, "User-Agent", "VLC"));
+
+    const StreamSource& proxy = out[1];
+    CHECK(hasHeader(proxy.headers, "Referer", "example.org"));
+    CHECK(hasHeader(proxy.headers, "User-Agent", "ProxyUA"));
+    CHECK_EQ_STR(proxy.size, "1.6 GB");
+
+    const StreamSource& magnet = out[2];
+    CHECK(magnet.isTorrent);
+    CHECK(strutil::startsWith(magnet.url, "magnet:?xt=urn:btih:ABC123DEF"));
+    CHECK(magnet.url.find("&tr=") != std::string::npos);
+    CHECK_EQ_STR(magnet.quality, "1080P");
+    CHECK(magnet.serverName.find("Torrentio") != std::string::npos);
+
+    const StreamSource& hls = out[3];
+    CHECK(hls.isM3u8);
+    CHECK_EQ_STR(hls.url, "https://cdn.example/live/master.m3u8?token=abc");
+
+    const StreamSource& fromTitle = out[4];
+    CHECK_EQ_STR(fromTitle.quality, "1080P");
+
+    // A bad body yields nothing instead of throwing.
+    CHECK(parseStreamsResponse("{ nope", "HDHub").empty());
+    CHECK(parseStreamsResponse(R"({"streams": []})", "HDHub").empty());
+}
+
+static void testCinemeta() {
+    std::printf("[test] cinemeta catalogs, search and episodes\n");
+    const std::string body = R"({"metas": [
+        {"id": "tt0816692", "type": "movie", "name": "Interstellar", "poster": "https://img/p.jpg", "releaseInfo": "2014", "imdbRating": "8.7", "description": "Space."},
+        {"id": "", "name": "No id"},
+        {"name": "No id 2"},
+        {"id": "tt4574334", "type": "series", "name": "Stranger Things", "releaseInfo": "2016-2025"}
+    ]})";
+    auto items = parseCatalogResponse(body);
+    CHECK_EQ_INT(items.size(), 2);
+    if (items.size() == 2) {
+        CHECK_EQ_STR(items[0].id, "tt0816692");
+        CHECK_EQ_STR(items[0].type, "movie");
+        CHECK_EQ_STR(items[0].name, "Interstellar");
+        CHECK_EQ_STR(items[0].releaseInfo, "2014");
+        CHECK_EQ_STR(items[1].name, "Stranger Things");
+    }
+    CHECK(parseCatalogResponse("{ broken").empty());
+
+    MockHttpClient http;
+    const std::string topUrl = "https://v3-cinemeta.strem.io/catalog/movie/top.json";
+    http.onGet(topUrl, jsonResponse(body));
+    auto top = fetchCatalog(http, "movie", "top");
+    CHECK_EQ_INT(top.size(), 2);
+    CHECK_EQ_INT(http.getCount(topUrl), 1);
+
+    const std::string searchUrl =
+        "https://v3-cinemeta.strem.io/catalog/series/top/search=breaking%20bad.json";
+    http.onGet(searchUrl, jsonResponse(R"({"metas":[{"id":"tt0903747","type":"series","name":"Breaking Bad"}]})"));
+    auto found = fetchCatalog(http, "series", "top", "breaking bad");
+    CHECK_EQ_INT(found.size(), 1);
+    if (!found.empty()) CHECK_EQ_STR(found[0].name, "Breaking Bad");
+    CHECK_EQ_INT(http.getCount(searchUrl), 1);
+
+    const std::string meta = R"({"meta": {"id": "tt0944947", "videos": [
+        {"id": "tt0944947:1:2", "season": 1, "episode": 2, "name": "The Kingsroad", "overview": "o", "released": "2011-04-24"},
+        {"id": "tt0944947:1:1", "season": 1, "episode": 1, "name": "Winter Is Coming"},
+        {"id": "tt0944947:1:1", "season": 1, "episode": 1, "name": "Winter Is Coming"},
+        {"id": "tt0944947:0:0", "season": 0, "episode": 0, "name": "Special"},
+        {"id": "tt0944947:2:1", "season": 2, "episode": 1, "name": "The North Remembers"}
+    ]}})";
+    auto eps = parseMetaVideos(meta);
+    CHECK_EQ_INT(eps.size(), 3);
+    if (eps.size() == 3) {
+        CHECK_EQ_INT(eps[0].season, 1);
+        CHECK_EQ_INT(eps[0].episode, 1);
+        CHECK_EQ_STR(eps[0].name, "Winter Is Coming");
+        CHECK_EQ_INT(eps[1].episode, 2);
+        CHECK_EQ_INT(eps[2].season, 2);
+    }
+
+    const std::string seriesMetaUrl = "https://v3-cinemeta.strem.io/meta/series/tt0944947.json";
+    http.onGet(seriesMetaUrl, jsonResponse(meta));
+    auto eps2 = fetchEpisodes(http, "tt0944947");
+    CHECK_EQ_INT(eps2.size(), 3);
+    CHECK_EQ_INT(http.getCount(seriesMetaUrl), 1);
+}
+
+static void testVerifierRules() {
+    std::printf("[test] verifier rules\n");
+    CHECK_EQ_INT((int)judgeResponse(200, "text/html", "<!DOCTYPE html><html>", false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(judgeResponse(200, "text/html", "<html>", false).note, "Not a video");
+    CHECK_EQ_INT((int)judgeResponse(206, "video/x-matroska", "\x1a\x45\xdf\xa3", false).status,
+                 (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(403, "video/x-matroska", "", false).status,
+                 (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(judgeResponse(403, "video/x-matroska", "", false).note, "HTTP 403");
+    CHECK_EQ_INT((int)judgeResponse(401, "", "", false).status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(judgeResponse(401, "", "", false).note, "HTTP 401");
+    CHECK_EQ_INT((int)judgeResponse(429, "", "", false).status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(judgeResponse(429, "", "", false).note, "Busy");
+    CHECK_EQ_INT((int)judgeResponse(404, "", "", false).status, (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(judgeResponse(404, "", "", false).note, "HTTP 404");
+    CHECK_EQ_INT((int)judgeResponse(200, "application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-VERSION:3", true).status,
+                 (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "application/vnd.apple.mpegurl", "<html>", true).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(judgeResponse(200, "application/vnd.apple.mpegurl", "<html>", true).note, "Bad playlist");
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp2t", "<html>", true).status, (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "application/json", "{}", false).status, (int)SourceStatus::DEAD);
+
+    CHECK(shouldRetry(SourceHealth::unknown("Slow")));
+    CHECK(shouldRetry(SourceHealth::unknown("Busy")));
+    CHECK(shouldRetry(SourceHealth::unknown("")));
+    CHECK(!shouldRetry(SourceHealth::unknown("HTTP 403")));
+    CHECK(!shouldRetry(SourceHealth::unknown("HTTP 401")));
+    CHECK(!shouldRetry(SourceHealth::unknown("Web player")));
+    CHECK(!shouldRetry(SourceHealth::dead("HTTP 404")));
+    CHECK(!shouldRetry(SourceHealth::working(120, "120 ms")));
+    CHECK(!shouldRetry(SourceHealth::checking()));
+
+    CHECK(isTorrentUrl("magnet:?xt=urn:btih:abc"));
+    CHECK(isTorrentUrl("https://example.com/file.torrent?x=1"));
+    CHECK(!isTorrentUrl("https://example.com/movie.mkv"));
+
+    CHECK_EQ_INT((int)judgeTorrent(-1).status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(judgeTorrent(-1).note, "Torrent");
+    CHECK_EQ_INT((int)judgeTorrent(0).status, (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(judgeTorrent(0).note, "No seeders");
+    CHECK_EQ_INT((int)judgeTorrent(12).status, (int)SourceStatus::WORKING);
+    CHECK(judgeTorrent(12).note.find("12") != std::string::npos);
+}
+
+static void testSortSources() {
+    std::printf("[test] source sorting\n");
+    auto make = [](const std::string& name, const std::string& url, const std::string& quality,
+                   bool torrent, SourceStatus st, long latency) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.quality = quality;
+        s.isTorrent = torrent;
+        s.health.status = st;
+        s.health.latencyMs = latency;
+        return s;
+    };
+    std::vector<StreamSource> v;
+    v.push_back(make("A 1080p slow", "https://a.example/v.mkv", "1080P", false, SourceStatus::WORKING, 500));
+    v.push_back(make("B 720p fast", "https://b.example/v.mkv", "720P", false, SourceStatus::WORKING, 100));
+    v.push_back(make("C 1080p fast", "https://c.example/v.mkv", "1080P", false, SourceStatus::WORKING, 200));
+    v.push_back(make("D torrent 1080p", "magnet:?xt=urn:btih:ddd", "1080P", true, SourceStatus::WORKING, -1));
+    v.push_back(make("E unverified", "https://e.example/v.mkv", "", false, SourceStatus::UNKNOWN, -1));
+    v.push_back(make("F dead", "https://f.example/v.mkv", "1080P", false, SourceStatus::DEAD, -1));
+    v.push_back(make("G checking", "https://g.example/v.mkv", "1080P", false, SourceStatus::CHECKING, -1));
+
+    sortSources(v);
+    CHECK_EQ_INT(v.size(), 7);
+    if (v.size() != 7) return;
+    CHECK_EQ_STR(v[0].serverName, "C 1080p fast");      // WORKING direct 1080P, 200 ms
+    CHECK_EQ_STR(v[1].serverName, "A 1080p slow");      // WORKING direct 1080P, 500 ms
+    CHECK_EQ_STR(v[2].serverName, "B 720p fast");       // WORKING direct 720P
+    CHECK_EQ_STR(v[3].serverName, "D torrent 1080p");   // torrent after direct links
+    CHECK_EQ_STR(v[4].serverName, "G checking");        // CHECKING tier
+    CHECK_EQ_STR(v[5].serverName, "E unverified");      // UNKNOWN tier
+    CHECK_EQ_STR(v[6].serverName, "F dead");            // DEAD tier
+}
+
+static void testVerifySources() {
+    std::printf("[test] verifySources (probes, retry, ordering)\n");
+    MockHttpClient http;
+    http.onProbe("https://good.example/a.mkv", probeOk());
+    HttpResponse notFound;
+    notFound.code = 404;
+    http.onProbe("https://missing.example/b.mkv", notFound);
+    HttpResponse forbiddenResp;
+    forbiddenResp.code = 403;
+    http.onProbe("https://locked.example/d.mkv", forbiddenResp);
+    HttpResponse timeout;
+    timeout.code = 0;
+    timeout.timedOut = true;
+    timeout.error = "Operation timed out";
+    http.queueProbe("https://slow.example/c.mkv", timeout);
+    http.queueProbe("https://slow.example/c.mkv", probeOk());
+
+    auto makeDirect = [](const std::string& name, const std::string& url, const std::string& quality) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.sourceName = "Test";
+        s.quality = quality;
+        return s;
+    };
+    std::vector<StreamSource> sources;
+    sources.push_back(makeDirect("Good 1080p", "https://good.example/a.mkv", "1080P"));
+    sources.push_back(makeDirect("Missing 1080p", "https://missing.example/b.mkv", "1080P"));
+    {
+        StreamSource t;
+        t.serverName = "Torrent 1080p";
+        t.url = "magnet:?xt=urn:btih:abcdef0123456789";
+        t.sourceName = "Torrentio";
+        t.quality = "1080P";
+        t.isTorrent = true;
+        t.seeders = 50;
+        sources.push_back(t);
+    }
+    sources.push_back(makeDirect("Slow 720p", "https://slow.example/c.mkv", "720P"));
+    sources.push_back(makeDirect("Forbidden 1080p", "https://locked.example/d.mkv", "1080P"));
+
+    int progressCalls = 0;
+    int lastTotal = 0;
+    verifySources(http, sources, [&](int, int total) {
+        ++progressCalls;
+        lastTotal = total;
+    });
+
+    CHECK_EQ_INT(sources.size(), 5);
+    CHECK(progressCalls > 0);
+    if (progressCalls > 0) CHECK_EQ_INT(lastTotal, 5);
+
+    const StreamSource* good = findSource(sources, "Good 1080p");
+    const StreamSource* missing = findSource(sources, "Missing 1080p");
+    const StreamSource* torrent = findSource(sources, "Torrent 1080p");
+    const StreamSource* slow = findSource(sources, "Slow 720p");
+    const StreamSource* forbidden = findSource(sources, "Forbidden 1080p");
+    CHECK(good && missing && torrent && slow && forbidden);
+    if (good) {
+        CHECK_EQ_INT((int)good->health.status, (int)SourceStatus::WORKING);
+        CHECK(good->health.latencyMs >= 0);
+    }
+    if (missing) {
+        CHECK_EQ_INT((int)missing->health.status, (int)SourceStatus::DEAD);
+        CHECK_EQ_STR(missing->health.note, "HTTP 404");
+    }
+    if (torrent) {
+        CHECK_EQ_INT((int)torrent->health.status, (int)SourceStatus::WORKING);
+        CHECK(torrent->health.note.find("50") != std::string::npos);
+    }
+    if (slow) {
+        CHECK_EQ_INT((int)slow->health.status, (int)SourceStatus::WORKING);
+    }
+    if (forbidden) {
+        CHECK_EQ_INT((int)forbidden->health.status, (int)SourceStatus::UNKNOWN);
+        CHECK_EQ_STR(forbidden->health.note, "HTTP 403");
+    }
+
+    // Sorted: working direct 1080P, working direct 720P, working torrent, unverified, dead.
+    CHECK_EQ_STR(sources[0].serverName, "Good 1080p");
+    CHECK_EQ_STR(sources[1].serverName, "Slow 720p");
+    CHECK_EQ_STR(sources[2].serverName, "Torrent 1080p");
+    CHECK_EQ_STR(sources[3].serverName, "Forbidden 1080p");
+    CHECK_EQ_STR(sources[4].serverName, "Missing 1080p");
+
+    // Retry behaviour: the slow link timed out once, was retried, then answered.
+    CHECK_EQ_INT(http.probeCount("https://slow.example/c.mkv"), 2);
+    CHECK_EQ_INT(http.probeCount("https://good.example/a.mkv"), 1);
+    CHECK_EQ_INT(http.probeCount("https://missing.example/b.mkv"), 1);   // 404 is definite
+    CHECK_EQ_INT(http.probeCount("https://locked.example/d.mkv"), 1);    // 403 is definite
+    CHECK_EQ_INT(http.totalRequestsMatching("magnet:"), 0);              // torrents are not probed
+}
+
+static void testFetchStreams() {
+    std::printf("[test] addon manifests and stream fan-out\n");
+    MockHttpClient manifestsHttp;
+    manifestsHttp.onGet("https://hdhub.example/eyJcfg/manifest.json",
+                        jsonResponse(R"({"id":"community.hdhub","name":"HDHub","types":["movie","series"],"resources":["stream"]})"));
+    HttpResponse brokenManifest;
+    brokenManifest.code = 0;
+    brokenManifest.error = "timeout";
+    manifestsHttp.onGet("https://broken.example/manifest.json", brokenManifest);
+    auto manifests = loadAddonManifests(
+        manifestsHttp, {"https://hdhub.example/eyJcfg/manifest.json", "https://broken.example/manifest.json"});
+    CHECK_EQ_INT(manifests.size(), 1);
+    if (!manifests.empty()) {
+        CHECK_EQ_STR(manifests[0].name, "HDHub");
+        CHECK_EQ_STR(manifests[0].baseUrl, "https://hdhub.example/eyJcfg/");
+        CHECK(manifests[0].hasResource("stream"));
+    }
+
+    MockHttpClient http;
+    AddonManifest good;
+    good.id = "community.hdhub";
+    good.name = "HDHub";
+    good.manifestUrl = "https://hdhub.example/eyJcfg/manifest.json";
+    good.baseUrl = "https://hdhub.example/eyJcfg/";
+    good.types = {"movie", "series"};
+    good.resources = {"stream"};
+
+    AddonManifest bad;
+    bad.id = "broken";
+    bad.name = "Broken";
+    bad.manifestUrl = "https://broken.example/manifest.json";
+    bad.baseUrl = "https://broken.example/";
+    bad.types = {"movie", "series"};
+    bad.resources = {"stream"};
+
+    AddonManifest catalogOnly;
+    catalogOnly.id = "cat";
+    catalogOnly.name = "CatalogOnly";
+    catalogOnly.manifestUrl = "https://cat.example/manifest.json";
+    catalogOnly.baseUrl = "https://cat.example/";
+    catalogOnly.types = {"movie"};
+    catalogOnly.resources = {"catalog"};
+
+    http.onGet("https://hdhub.example/eyJcfg/stream/movie/tt0816692.json",
+               jsonResponse(R"({"streams":[
+                   {"name":"HDHub","title":"Interstellar 2014 720p","url":"https://cdn.hdhub.example/i720.mkv"},
+                   {"name":"HDHub","title":"Interstellar 2014 1080p","url":"https://cdn.hdhub.example/i1080.mkv"}
+               ]})"));
+    HttpResponse broken;
+    broken.code = 0;
+    broken.error = "connection refused";
+    http.onGet("https://broken.example/stream/movie/tt0816692.json", broken);
+
+    bool progressSeen = false;
+    int lastTotal = 0;
+    auto streams = fetchStreams(http, {good, bad, catalogOnly}, "movie", "tt0816692",
+                                [&](int, int total) {
+                                    progressSeen = true;
+                                    lastTotal = total;
+                                });
+
+    CHECK_EQ_INT(streams.size(), 2);
+    if (streams.size() == 2) {
+        CHECK(streams[0].serverName.find("Interstellar") != std::string::npos);
+        CHECK_EQ_STR(streams[0].quality, "720P");
+        CHECK_EQ_STR(streams[1].quality, "1080P");
+    }
+    CHECK_EQ_INT(http.getCount("https://hdhub.example/eyJcfg/stream/movie/tt0816692.json"), 1);
+    CHECK_EQ_INT(http.getCount("https://broken.example/stream/movie/tt0816692.json"), 1);
+    CHECK_EQ_INT(http.totalRequestsMatching("https://cat.example/"), 0);
+    CHECK(progressSeen);
+    if (progressSeen) CHECK_EQ_INT(lastTotal, 2);
+}
+
+int main() {
+    testManifest();
+    testBuiltinUrls();
+    testStreamsResponse();
+    testCinemeta();
+    testVerifierRules();
+    testSortSources();
+    testVerifySources();
+    testFetchStreams();
+    std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

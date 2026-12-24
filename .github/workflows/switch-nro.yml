@@ -1,0 +1,65 @@
+name: Switch NRO
+
+on:
+  push:
+    paths:
+      - 'switch/**'
+      - '.github/workflows/switch-nro.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:20260219
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install devkitPro packages
+        shell: bash
+        run: |
+          set -e
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm --needed \
+            switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls \
+            switch-libplacebo switch-liblua51 switch-mesa switch-freetype switch-zlib \
+            switch-bzip2 switch-libass switch-libfribidi switch-libarchive switch-harfbuzz \
+            switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo
+
+      - name: Install network-capable ffmpeg and libmpv (wiliwili packages)
+        shell: bash
+        run: |
+          set -e
+          base="https://github.com/xfangfang/wiliwili/releases/download/v0.1.0"
+          curl -sSLO "$base/switch-ffmpeg-7.1-1-any.pkg.tar.zst"
+          curl -sSLO "$base/switch-libmpv-0.36.0-3-any.pkg.tar.zst"
+          dkp-pacman -R --noconfirm switch-ffmpeg switch-libmpv 2>/dev/null || true
+          dkp-pacman -U --noconfirm switch-ffmpeg-7.1-1-any.pkg.tar.zst switch-libmpv-0.36.0-3-any.pkg.tar.zst
+
+      - name: Build NRO
+        shell: bash
+        run: |
+          cd switch
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee ../build.log
+
+      - name: Publish build log and NRO to switch-build branch
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -e
+          mkdir -p /tmp/publish && cd /tmp/publish
+          git init -q -b switch-build
+          if [ -f "$GITHUB_WORKSPACE/build.log" ]; then cp "$GITHUB_WORKSPACE/build.log" ./build.log; else echo "no build log" > build.log; fi
+          if [ -f "$GITHUB_WORKSPACE/switch/vidiio.nro" ]; then cp "$GITHUB_WORKSPACE/switch/vidiio.nro" ./vidiio.nro; fi
+          printf 'commit=%s\nrun_id=%s\nstatus=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$JOB_STATUS" > build-info.txt
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" commit -qm "Switch build ${GITHUB_RUN_ID}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/switch-build

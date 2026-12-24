@@ -1,0 +1,207 @@
+// Drawing primitives for the Switch UI: SDL2 renderer + SDL2_ttf text.
+#include "ui.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+
+bool g_ttfInit = false;
+
+// True when a file can be opened for reading (romfs: and sdmc: are libnx paths).
+bool fileExists(const char* path) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+bool isContinuationByte(unsigned char c) { return (c & 0xC0) == 0x80; }
+
+}  // namespace
+
+bool Ui::init(SDL_Renderer* renderer) {
+    renderer_ = renderer;
+    if (!renderer_) return false;
+
+    if (!g_ttfInit) {
+        if (TTF_Init() != 0) return false;
+        g_ttfInit = true;
+    }
+
+    const char* candidates[] = {"romfs:/font.ttf", "sdmc:/switch/vidiio/font.ttf"};
+    for (const char* path : candidates) {
+        if (!fileExists(path)) continue;
+        fontPath_ = path;
+        // Warm the default size so init() fails early if the font is unusable.
+        if (font(22, false) != nullptr) return true;
+        fontPath_.clear();
+    }
+    return false;
+}
+
+void Ui::shutdown() {
+    for (auto& entry : fonts_) {
+        if (entry.font) {
+            TTF_CloseFont(entry.font);
+            entry.font = nullptr;
+        }
+    }
+    fonts_.clear();
+    fontPath_.clear();
+    renderer_ = nullptr;
+    if (g_ttfInit) {
+        TTF_Quit();
+        g_ttfInit = false;
+    }
+}
+
+TTF_Font* Ui::font(int size, bool bold) {
+    if (fontPath_.empty()) return nullptr;
+    if (size <= 0) size = 22;
+    for (auto& entry : fonts_) {
+        if (entry.size == size && entry.bold == bold) return entry.font;
+    }
+    TTF_Font* f = TTF_OpenFont(fontPath_.c_str(), size);
+    if (!f) return nullptr;
+    // A separate instance per style so the bold style never bleeds into regular text.
+    if (bold) TTF_SetFontStyle(f, TTF_STYLE_BOLD);
+    fonts_.push_back(FontEntry{size, bold, f});
+    return f;
+}
+
+void Ui::clear() {
+    if (!renderer_) return;
+    SDL_SetRenderDrawColor(renderer_, colors::bg.r, colors::bg.g, colors::bg.b, colors::bg.a);
+    SDL_RenderClear(renderer_);
+}
+
+void Ui::rect(int x, int y, int w, int h, SDL_Color c, bool filled) {
+    if (!renderer_ || w <= 0 || h <= 0) return;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    SDL_Rect r{x, y, w, h};
+    if (filled) {
+        SDL_RenderFillRect(renderer_, &r);
+    } else {
+        SDL_RenderDrawRect(renderer_, &r);
+    }
+}
+
+int Ui::text(const std::string& s, int x, int y, SDL_Color c, int size, bool bold) {
+    if (!renderer_ || s.empty()) return 0;
+    TTF_Font* f = font(size, bold);
+    if (!f) return 0;
+
+    SDL_Surface* surface = TTF_RenderUTF8_Blended(f, s.c_str(), c);
+    if (!surface) return 0;
+    const int w = surface->w;
+    const int h = surface->h;
+    SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, surface);
+    SDL_FreeSurface(surface);
+    if (!tex) return 0;
+
+    SDL_Rect dst{x, y, w, h};
+    SDL_RenderCopy(renderer_, tex, nullptr, &dst);
+    SDL_DestroyTexture(tex);
+    return w;
+}
+
+int Ui::textWidth(const std::string& s, int size, bool bold) {
+    if (s.empty()) return 0;
+    TTF_Font* f = font(size, bold);
+    if (!f) return 0;
+    int w = 0, h = 0;
+    if (TTF_SizeUTF8(f, s.c_str(), &w, &h) != 0) return 0;
+    return w;
+}
+
+void Ui::textRight(const std::string& s, int rightX, int y, SDL_Color c, int size, bool bold) {
+    const int w = textWidth(s, size, bold);
+    text(s, rightX - w, y, c, size, bold);
+}
+
+void Ui::textCenter(const std::string& s, int centerX, int y, SDL_Color c, int size, bool bold) {
+    const int w = textWidth(s, size, bold);
+    text(s, centerX - w / 2, y, c, size, bold);
+}
+
+std::vector<std::string> Ui::wrap(const std::string& s, int maxWidth, int size, bool bold) {
+    std::vector<std::string> lines;
+    if (s.empty()) return lines;
+
+    // Split on explicit newlines first so blank lines and paragraph breaks survive.
+    size_t start = 0;
+    while (true) {
+        size_t nl = s.find('\n', start);
+        std::string para = (nl == std::string::npos) ? s.substr(start) : s.substr(start, nl - start);
+        if (!para.empty() && para.back() == '\r') para.pop_back();
+
+        if (maxWidth <= 0) {
+            lines.push_back(para);
+        } else if (para.empty()) {
+            lines.push_back("");
+        } else {
+            // Greedy word wrap on spaces.
+            std::string current;
+            size_t i = 0;
+            while (i <= para.size()) {
+                size_t sp = para.find(' ', i);
+                std::string word = (sp == std::string::npos) ? para.substr(i) : para.substr(i, sp - i);
+                i = (sp == std::string::npos) ? para.size() + 1 : sp + 1;
+
+                if (!word.empty()) {
+                    std::string candidate = current.empty() ? word : current + " " + word;
+                    if (textWidth(candidate, size, bold) <= maxWidth) {
+                        current = candidate;
+                        continue;
+                    }
+                    if (!current.empty()) {
+                        lines.push_back(current);
+                        current.clear();
+                    }
+                    // A single word wider than the line: break it on code point boundaries.
+                    if (textWidth(word, size, bold) > maxWidth) {
+                        std::string piece;
+                        for (size_t k = 0; k < word.size();) {
+                            // Take one whole UTF-8 code point (lead byte plus continuation bytes).
+                            size_t next = k + 1;
+                            while (next < word.size() &&
+                                   isContinuationByte(static_cast<unsigned char>(word[next]))) {
+                                ++next;
+                            }
+                            std::string glyph = word.substr(k, next - k);
+                            if (!piece.empty() && textWidth(piece + glyph, size, bold) > maxWidth) {
+                                lines.push_back(piece);
+                                piece.clear();
+                            }
+                            piece += glyph;
+                            k = next;
+                        }
+                        current = piece;
+                    } else {
+                        current = word;
+                    }
+                }
+            }
+            if (!current.empty()) lines.push_back(current);
+        }
+
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return lines;
+}
+
+int Ui::paragraph(const std::string& s, int x, int y, int maxWidth, SDL_Color c, int size, int maxLines) {
+    if (s.empty() || maxLines <= 0) return 0;
+    std::vector<std::string> lines = wrap(s, maxWidth, size, false);
+    if (static_cast<int>(lines.size()) > maxLines) lines.resize(static_cast<size_t>(maxLines));
+
+    const int lineHeight = size + 6;
+    int curY = y;
+    for (const auto& line : lines) {
+        if (!line.empty()) text(line, x, curY, c, size, false);
+        curY += lineHeight;
+    }
+    return curY - y;
+}
