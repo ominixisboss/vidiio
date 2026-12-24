@@ -22,30 +22,45 @@ jobs:
       - name: Install devkitPro packages
         shell: bash
         run: |
-          set -e
-          dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm --needed \
+          set -o pipefail
+          log="$GITHUB_WORKSPACE/build.log"
+          : > "$log"
+          run_pacman() {
+            for attempt in 1 2 3; do
+              echo ">>> pacman attempt $attempt: $*" | tee -a "$log"
+              if "$@" 2>&1 | tee -a "$log"; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          run_pacman dkp-pacman -Syu --noconfirm || exit 1
+          run_pacman dkp-pacman -S --noconfirm --needed \
             switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls \
             switch-libplacebo switch-liblua51 switch-mesa switch-freetype switch-zlib \
             switch-bzip2 switch-libass switch-libfribidi switch-libarchive switch-harfbuzz \
-            switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo
+            switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo || exit 1
 
       - name: Install network-capable ffmpeg and libmpv (wiliwili packages)
         shell: bash
         run: |
-          set -e
-          base="https://github.com/xfangfang/wiliwili/releases/download/v0.1.0"
-          curl -sSLO "$base/switch-ffmpeg-7.1-1-any.pkg.tar.zst"
-          curl -sSLO "$base/switch-libmpv-0.36.0-3-any.pkg.tar.zst"
-          dkp-pacman -R --noconfirm switch-ffmpeg switch-libmpv 2>/dev/null || true
-          dkp-pacman -U --noconfirm switch-ffmpeg-7.1-1-any.pkg.tar.zst switch-libmpv-0.36.0-3-any.pkg.tar.zst
+          set -o pipefail
+          log="$GITHUB_WORKSPACE/build.log"
+          {
+            set -e
+            base="https://github.com/xfangfang/wiliwili/releases/download/v0.1.0"
+            curl -sSL --retry 3 -o switch-ffmpeg-7.1-1-any.pkg.tar.zst "$base/switch-ffmpeg-7.1-1-any.pkg.tar.zst"
+            curl -sSL --retry 3 -o switch-libmpv-0.36.0-3-any.pkg.tar.zst "$base/switch-libmpv-0.36.0-3-any.pkg.tar.zst"
+            dkp-pacman -R --noconfirm switch-ffmpeg switch-libmpv || true
+            dkp-pacman -U --noconfirm switch-ffmpeg-7.1-1-any.pkg.tar.zst switch-libmpv-0.36.0-3-any.pkg.tar.zst
+          } 2>&1 | tee -a "$log"
 
       - name: Build NRO
         shell: bash
         run: |
-          cd switch
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee ../build.log
+          log="$GITHUB_WORKSPACE/build.log"
+          cd switch
+          make -j"$(nproc)" 2>&1 | tee -a "$log"
 
       - name: Publish build log and NRO to switch-build branch
         if: always()
