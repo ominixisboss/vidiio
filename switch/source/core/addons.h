@@ -31,7 +31,7 @@ bool parseManifest(const std::string& json, const std::string& manifestUrl, Addo
 // Fetch manifests for urls concurrently; addons that fail are left out.
 std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
                                               const std::vector<std::string>& urls,
-                                              long timeoutMs = 12000);
+                                              long timeoutMs = 20000);
 
 // Map one addon's /stream/{type}/{id}.json body into sources.
 // Sign-in placeholder clips and web-only embeds are dropped. Torrents are kept but flagged.
