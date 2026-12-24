@@ -47,7 +47,7 @@ CFLAGS  +=  -D__SWITCH__ $(INCLUDE) -I$(PORTLIBS)/include -I$(PORTLIBS)/include/
 CXXFLAGS =  $(CFLAGS) -std=gnu++17
 
 ASFLAGS :=  -g $(ARCH)
-LDFLAGS  =  -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+LDFLAGS  =  -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,--wrap=getaddrinfo -Wl,-Map,$(notdir $*.map)
 
 LIBS    :=  $(PKG_LIBS) -lmbedtls -lmbedx509 -lmbedcrypto -lz -lwebp -lpthread -lnx -lm
 
