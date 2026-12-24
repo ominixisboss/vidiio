@@ -26,10 +26,11 @@ jobs:
           log="$GITHUB_WORKSPACE/build.log"
           : > "$log"
           run_pacman() {
-            for attempt in 1 2 3; do
+            for attempt in 1 2 3 4 5; do
               echo ">>> pacman attempt $attempt: $*" | tee -a "$log"
               if "$@" 2>&1 | tee -a "$log"; then return 0; fi
-              sleep 10
+              rm -f /var/lib/pacman/db.lck
+              sleep 15
             done
             return 1
           }
