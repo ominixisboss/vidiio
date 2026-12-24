@@ -26,20 +26,25 @@ jobs:
           log="$GITHUB_WORKSPACE/build.log"
           : > "$log"
           run_pacman() {
-            for attempt in 1 2 3 4 5; do
+            for attempt in 1 2 3; do
               echo ">>> pacman attempt $attempt: $*" | tee -a "$log"
               if "$@" 2>&1 | tee -a "$log"; then return 0; fi
               rm -f /var/lib/pacman/db.lck
-              sleep 15
+              sleep 5
             done
             return 1
           }
-          run_pacman dkp-pacman -Syu --noconfirm || exit 1
+          # The image already ships every package this build uses (the install below is a
+          # no-op on a healthy repository). Keep syncing best effort so a devkitPro
+          # repository outage (Cloudflare 403) does not stop the build.
+          run_pacman dkp-pacman -Syu --noconfirm || \
+            echo "WARN: dkp-pacman sync failed; using the packages already in the image" | tee -a "$log"
           run_pacman dkp-pacman -S --noconfirm --needed \
             switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls \
             switch-libplacebo switch-liblua51 switch-mesa switch-freetype switch-zlib \
             switch-bzip2 switch-libass switch-libfribidi switch-libarchive switch-harfbuzz \
-            switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo switch-libwebp || exit 1
+            switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo switch-libwebp || \
+            echo "WARN: dkp-pacman install failed; using the packages already in the image" | tee -a "$log"
 
       - name: Install network-capable ffmpeg and libmpv (wiliwili packages)
         shell: bash
