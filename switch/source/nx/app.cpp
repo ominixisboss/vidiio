@@ -114,6 +114,18 @@ long long nowEpoch() {
                                       .count());
 }
 
+// "tt0944947:1:2" -> seriesId "tt0944947", season 1, episode 2. False for movie keys.
+bool parseEpisodeKey(const std::string& key, std::string& seriesId, int& season, int& episode) {
+    const size_t c1 = key.find(':');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = key.find(':', c1 + 1);
+    if (c2 == std::string::npos) return false;
+    seriesId = key.substr(0, c1);
+    season = std::atoi(key.substr(c1 + 1, c2 - c1 - 1).c_str());
+    episode = std::atoi(key.substr(c2 + 1).c_str());
+    return !seriesId.empty() && episode > 0;
+}
+
 std::string fmtTime(double secs) {
     if (secs < 0.0 || !std::isfinite(secs)) secs = 0.0;
     int t = static_cast<int>(secs);
@@ -210,8 +222,6 @@ struct App::Impl {
     std::string sourceTitle;
     int sourceSeason = 0;
     int sourceEpisode = 0;
-    std::string sourceEpisodeName;
-    std::string sourceProgressTitle;      // title saved with watch progress / Continue Watching
     std::vector<Episode> sourceEpisodes;  // episode list of the series (for Up Next / auto-next)
     bool autoPlayNextSource = false;      // play the first direct source once sources are ready
     std::shared_ptr<SourcesState> sourcesState;
@@ -232,11 +242,14 @@ struct App::Impl {
     float progressSaveTick = 0.0f;
 
     // Subtitles of the current stream
-    std::string subtitleSourceId;
     std::shared_ptr<SubtitleState> subtitleState;
     std::vector<SubtitleTrack> subtitleTracks;  // UI copy for the picker
     int subtitleIndex = -1;                     // -1 = off, else index into subtitleTracks
     std::string subtitleLabel;                  // text for the HUD
+    int subtitleApplyAttempts = 0;              // auto-select retries before the file is ready
+    bool subMenuOpen = false;                   // subtitle picker overlay
+    int subMenuSel = 0;                         // 0 = Off, i + 1 = subtitleTracks[i]
+    int subMenuScroll = 0;
 
     // Up Next and Skip Intro
     upnext::UpNextState upNext;
@@ -271,8 +284,8 @@ struct App::Impl {
     void openItem(const MediaItem& item);
     void beginPlay(const StreamSource& src);
     void startSubtitles();
-    void applySubtitle(int index);
-    void cycleSubtitles();
+    bool applySubtitle(int index);
+    void syncSourceEpisodes();
     void saveProgressNow(bool fromPlayer);
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
     void goToNextEpisode();
@@ -490,19 +503,14 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     sourceTitle = title;
     sourceSeason = season;
     sourceEpisode = episode;
-    sourceEpisodeName = episodeName;
-    sourceProgressTitle = title;
-    if (type == "series" && episode > 0) {
-        sourceProgressTitle += " " + upnext::seasonEpisodeCode(season, episode);
-        if (!episodeName.empty()) sourceProgressTitle += " - " + episodeName;
-    }
-    // Episode list for Up Next: only when this episode belongs to the series on the Detail
-    // screen (the Continue Watching tab can open an episode without that list).
+    // Episode list for Up Next: use the Detail screen's list when it belongs to this series.
+    // A series opened from Continue Watching fetches its list in the background and
+    // syncSourceEpisodes() picks it up when it arrives.
     sourceEpisodes.clear();
     if (type == "series" && detailState && !detailItem.id.empty() &&
         id.compare(0, detailItem.id.size() + 1, detailItem.id + ":") == 0) {
         std::lock_guard<std::mutex> lk(detailState->m);
-        sourceEpisodes = detailState->episodes;
+        if (!detailState->loading) sourceEpisodes = detailState->episodes;
     }
 
     std::shared_ptr<SourcesState> state = std::make_shared<SourcesState>();
@@ -518,7 +526,12 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         if (!enabledNames.empty()) enabledNames += ", ";
         enabledNames += e.manifest.name;
     }
-    applog::info("sources", "request: " + type + " " + id + " \"" + title + "\" | enabled addons (" +
+    std::string requestLabel = title;
+    if (type == "series" && episode > 0) {
+        requestLabel += " " + upnext::seasonEpisodeCode(season, episode);
+        if (!episodeName.empty()) requestLabel += " - " + episodeName;
+    }
+    applog::info("sources", "request: " + type + " " + id + " \"" + requestLabel + "\" | enabled addons (" +
                                 std::to_string(enabled.size()) + "): " +
                                 (enabledNames.empty() ? std::string("none") : enabledNames));
 
@@ -629,10 +642,12 @@ void App::Impl::beginPlay(const StreamSource& src) {
     hudNotice.clear();
     hudNoticeTimer = 0.0f;
     playKey = sourceId;
-    playTitle = sourceProgressTitle.empty() ? sourceTitle : sourceProgressTitle;
+    playTitle = sourceTitle;
     progressTick = 0.0f;
     progressSaveTick = 0.0f;
     audioWarnLogged = false;
+    subtitleApplyAttempts = 0;
+    subMenuOpen = false;
 
     // Resume where the viewer stopped (Android: 30 s minimum, not near the end).
     const double resume = progress.resumePosition(playKey);
@@ -640,7 +655,10 @@ void App::Impl::beginPlay(const StreamSource& src) {
         hudNotice = "Resumed at " + fmtTime(resume);
         hudNoticeTimer = 4.0f;
     }
-    player.load(src.url, src.headers, resume);
+    if (!player.load(src.url, src.headers, resume)) {
+        playerError = "Could not start playback.";
+        applog::error("play", "loadfile failed");
+    }
 
     // Up Next / Skip Intro / subtitles start fresh for each stream.
     upNext.stop();
@@ -651,10 +669,11 @@ void App::Impl::beginPlay(const StreamSource& src) {
 }
 
 void App::Impl::startSubtitles() {
-    subtitleSourceId = sourceId;
     subtitleTracks.clear();
     subtitleIndex = -1;
     subtitleLabel.clear();
+    subMenuOpen = false;
+    subtitleApplyAttempts = 0;
     std::shared_ptr<SubtitleState> st = std::make_shared<SubtitleState>();
     subtitleState = st;
 
@@ -672,34 +691,30 @@ void App::Impl::startSubtitles() {
     });
 }
 
-void App::Impl::applySubtitle(int index) {
+bool App::Impl::applySubtitle(int index) {
     if (index < 0 || index >= static_cast<int>(subtitleTracks.size())) {
         subtitleIndex = -1;
         subtitleLabel = "Off";
         player.disableSubtitles();
-        return;
+        return true;
     }
     const SubtitleTrack& t = subtitleTracks[static_cast<size_t>(index)];
     const std::string label = formatSubtitleLabel(t);
     subtitleIndex = index;
     if (player.addSubtitle(t.url, label, subtitleLanguageName(t.lang))) {
         subtitleLabel = label;
-    } else {
-        subtitleLabel = "Unavailable";
+        return true;
     }
+    subtitleLabel = "Unavailable";
+    return false;
 }
 
-void App::Impl::cycleSubtitles() {
-    if (subtitleTracks.empty()) {
-        hudNotice = "No subtitles found for this stream";
-        hudNoticeTimer = 3.0f;
-        return;
-    }
-    int next = subtitleIndex + 1;
-    if (next >= static_cast<int>(subtitleTracks.size())) next = -1;  // wrap to Off
-    applySubtitle(next);
-    hudNotice = "Subtitles: " + subtitleLabel;
-    hudNoticeTimer = 3.0f;
+void App::Impl::syncSourceEpisodes() {
+    if (sourceType != "series" || !sourceEpisodes.empty() || !detailState || detailItem.id.empty()) return;
+    const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
+    if (seriesId.empty() || detailItem.id != seriesId) return;
+    std::lock_guard<std::mutex> lk(detailState->m);
+    if (!detailState->loading && !detailState->episodes.empty()) sourceEpisodes = detailState->episodes;
 }
 
 void App::Impl::saveProgressNow(bool fromPlayer) {
@@ -825,6 +840,7 @@ void App::Impl::moveSel(int& sel, int& scroll, int count, int delta, int visible
 void App::Impl::update(float dt) {
     if (!renderer) return;
     reapTasks();
+    syncSourceEpisodes();
 
     if (pad && !SDL_GameControllerGetAttached(pad)) {
         SDL_GameControllerClose(pad);
@@ -925,17 +941,20 @@ void App::Impl::update(float dt) {
                 }
                 if (a && count > 0 && continueSel >= 0 && continueSel < count) {
                     const ProgressEntry& e = recent[static_cast<size_t>(continueSel)];
-                    const size_t c1 = e.key.find(':');
-                    const size_t c2 = (c1 == std::string::npos) ? std::string::npos : e.key.find(':', c1 + 1);
-                    if (c1 != std::string::npos && c2 != std::string::npos) {
-                        const std::string seriesId = e.key.substr(0, c1);
-                        const int season = std::atoi(e.key.substr(c1 + 1, c2 - c1 - 1).c_str());
-                        const int episode = std::atoi(e.key.substr(c2 + 1).c_str());
-                        if (!seriesId.empty() && episode > 0) {
-                            sourcesReturn = Screen::Home;
-                            screen = Screen::Sources;
-                            startSources("series", e.key, e.title, season, episode, std::string());
-                        }
+                    std::string seriesId;
+                    int season = 0, episode = 0;
+                    if (parseEpisodeKey(e.key, seriesId, season, episode)) {
+                        // Load the series' episode list in the background so Up Next and
+                        // Skip Intro work for episodes resumed from Continue Watching.
+                        detailItem = MediaItem();
+                        detailItem.id = seriesId;
+                        detailItem.type = "series";
+                        detailItem.name = e.title;
+                        detailState.reset();
+                        startEpisodes(seriesId);
+                        sourcesReturn = Screen::Home;
+                        screen = Screen::Sources;
+                        startSources("series", e.key, e.title, season, episode);
                     } else if (!e.key.empty()) {
                         sourcesReturn = Screen::Home;
                         screen = Screen::Sources;
@@ -1122,8 +1141,7 @@ void App::Impl::update(float dt) {
             }
             if (y) {
                 autoPlayNextSource = false;
-                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode,
-                             sourceEpisodeName);
+                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
             }
             if (b) {
                 autoPlayNextSource = false;
@@ -1148,75 +1166,121 @@ void App::Impl::update(float dt) {
                 break;
             }
 
-            // Subtitles arrive from the addon fetch running in the background.
-            if (subtitleState) {
-                bool done = false, applied = false;
-                std::vector<SubtitleTrack> tracks;
-                {
-                    std::lock_guard<std::mutex> lk(subtitleState->m);
-                    done = subtitleState->done;
-                    applied = subtitleState->applied;
-                    if (done && !applied) {
-                        subtitleState->applied = true;
-                        tracks = subtitleState->tracks;
-                    }
-                }
-                if (done && !applied) {
-                    subtitleTracks = tracks;
-                    if (!subtitleTracks.empty()) {
-                        applySubtitle(0);  // Android: best track = first of the sorted list
-                        hudNotice = "Subtitles: " + subtitleLabel;
-                        hudNoticeTimer = 3.0f;
-                    }
-                }
-            }
-
             const double pos = player.position();
             const double dur = player.duration();
             int ns = 0, ne = 0;
             std::string nName;
             const bool hasNext = computeNextEpisode(ns, ne, nName);
 
+            // Subtitles arrive from the addon fetch running in the background. The first
+            // track (English first) is selected once the file has loaded; a failed sub-add
+            // is retried a few times before giving up.
+            if (subtitleState) {
+                bool done = false, applied = true;
+                std::vector<SubtitleTrack> tracks;
+                {
+                    std::lock_guard<std::mutex> lk(subtitleState->m);
+                    done = subtitleState->done;
+                    applied = subtitleState->applied;
+                    if (done && !applied) tracks = subtitleState->tracks;
+                }
+                if (done && !applied && dur > 0.0) {
+                    subtitleTracks = tracks;
+                    bool ok = true;
+                    if (!subtitleTracks.empty()) {
+                        ok = applySubtitle(0);  // Android: best track = first of the sorted list
+                        if (ok) {
+                            hudNotice = "Subtitles: " + subtitleLabel;
+                            hudNoticeTimer = 3.0f;
+                        } else {
+                            ++subtitleApplyAttempts;
+                        }
+                    }
+                    if (ok || subtitleApplyAttempts >= 3) {
+                        std::lock_guard<std::mutex> lk(subtitleState->m);
+                        subtitleState->applied = true;
+                    }
+                }
+            }
+
             if (!audioWarnLogged && player.audioUnavailable()) {
                 audioWarnLogged = true;
                 applog::warn("play", "no audio output: audio device unavailable (applet mode)");
             }
 
-            if (a) player.togglePause();
-            if (b) {
-                saveProgressNow(true);
-                autoPlayNextSource = false;
-                upNext.stop();
-                skipIntro.reset();
-                player.stop();
-                screen = Screen::Sources;
-                break;
-            }
-            if (x) cycleSubtitles();
-            if (y) {
-                if (upNext.phase() == upnext::Phase::Showing) {
-                    upNext.dismiss();
-                    hudNotice = "Up Next cancelled";
-                    hudNoticeTimer = 3.0f;
-                } else {
-                    showHud = !showHud;
+            if (subMenuOpen) {
+                // Subtitle picker: choose Off or one of the found tracks.
+                const int total = static_cast<int>(subtitleTracks.size()) + 1;
+                const int visible = std::min(total, 8);
+                if (subMenuSel >= total) subMenuSel = total - 1;
+                if (subMenuSel < 0) subMenuSel = 0;
+                if (stepY != 0) {
+                    subMenuSel = std::max(0, std::min(total - 1, subMenuSel + stepY));
                 }
-            }
-            if (stepX != 0) player.seekRelative(stepX > 0 ? 10.0 : -10.0);
-            if (stepY != 0) {
-                volume -= stepY * 5;
-                if (volume < 0) volume = 0;
-                if (volume > 100) volume = 100;
-                player.setVolume(volume);
-            }
-            if (pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && skipIntro.visible()) {
-                player.seekAbsolute(skipIntro.skip(pos, dur));
-                hudNotice = "Skipped intro";
-                hudNoticeTimer = 2.0f;
-            }
-            if (pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) && hasNext) {
-                goToNextEpisode();
-                break;
+                if (subMenuSel < subMenuScroll) subMenuScroll = subMenuSel;
+                if (subMenuSel >= subMenuScroll + visible) subMenuScroll = subMenuSel - visible + 1;
+                if (subMenuScroll < 0) subMenuScroll = 0;
+                if (a) {
+                    applySubtitle(subMenuSel - 1);
+                    subMenuOpen = false;
+                    hudNotice = "Subtitles: " + subtitleLabel;
+                    hudNoticeTimer = 3.0f;
+                } else if (b || x) {
+                    subMenuOpen = false;
+                }
+            } else {
+                if (a) player.togglePause();
+                if (b) {
+                    saveProgressNow(true);
+                    autoPlayNextSource = false;
+                    upNext.stop();
+                    skipIntro.reset();
+                    player.stop();
+                    screen = Screen::Sources;
+                    break;
+                }
+                if (x) {
+                    subMenuOpen = true;
+                    subMenuSel = subtitleIndex + 1;
+                    subMenuScroll = std::max(0, subMenuSel - 7);
+                    showHud = true;
+                    if (subtitleTracks.empty() && subtitleState) {
+                        bool done = false;
+                        {
+                            std::lock_guard<std::mutex> lk(subtitleState->m);
+                            done = subtitleState->done;
+                        }
+                        if (done) {
+                            hudNotice = "No subtitles found for this stream";
+                            hudNoticeTimer = 3.0f;
+                        }
+                    }
+                }
+                if (y) {
+                    if (upNext.phase() == upnext::Phase::Showing) {
+                        upNext.dismiss();
+                        hudNotice = "Up Next cancelled";
+                        hudNoticeTimer = 3.0f;
+                    } else {
+                        showHud = !showHud;
+                    }
+                }
+                if (stepX != 0) player.seekRelative(stepX > 0 ? 10.0 : -10.0);
+                if (stepY != 0) {
+                    volume -= stepY * 5;
+                    if (volume < 0) volume = 0;
+                    if (volume > 100) volume = 100;
+                    player.setVolume(volume);
+                }
+                if (pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && skipIntro.visible()) {
+                    player.seekAbsolute(skipIntro.skip(pos, dur));
+                    hudNotice = "Skipped intro";
+                    hudNoticeTimer = 2.0f;
+                }
+                if (pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) && hasNext) {
+                    goToNextEpisode();
+                    break;
+                }
             }
 
             const bool paused = player.isPaused();
@@ -1410,8 +1474,12 @@ void App::Impl::renderHome() {
             const ProgressEntry& e = recent[static_cast<size_t>(i)];
             MediaItem it;
             it.id = e.key;
-            it.type = e.key.find(':') != std::string::npos ? "series" : "movie";
+            std::string seriesId;
+            int season = 0, episode = 0;
+            const bool isEpisode = parseEpisodeKey(e.key, seriesId, season, episode);
+            it.type = isEpisode ? "series" : "movie";
             it.name = e.title.empty() ? e.key : e.title;
+            if (isEpisode) it.name += " " + upnext::seasonEpisodeCode(season, episode);
             it.releaseInfo = "Resume " + fmtTime(e.positionSec) + " / " + fmtTime(e.durationSec);
             const int y = 136 + r * 62;
             drawItemRow(it, i == sel, y, true);
@@ -1504,11 +1572,13 @@ void App::Impl::renderSearch() {
 }
 
 void App::Impl::renderDetail() {
-    drawHeader(fit(detailItem.name, 760, 24, true));
-    if (!detailItem.releaseInfo.empty()) {
+    drawHeader(detailItem.name);
+    std::string line = "Select an episode";
+    if (appletMode && !detailItem.releaseInfo.empty()) line += "  ·  " + detailItem.releaseInfo;
+    if (!detailItem.releaseInfo.empty() && !appletMode) {
         ui.textRight(detailItem.releaseInfo, kScreenW - 36, 27, colors::textDim, 18);
     }
-    ui.text("Select an episode", 36, 88, colors::textDim, 20);
+    ui.text(fit(line, kScreenW - 72, 20, false), 36, 88, colors::textDim, 20);
 
     std::shared_ptr<DetailState> st = detailState;
     if (!st) {
@@ -1580,8 +1650,10 @@ void App::Impl::renderAddons() {
 }
 
 void App::Impl::renderSources() {
-    drawHeader(fit(sourceTitle, 800, 24, true));
-    ui.textRight(sourceType == "series" ? "[Series]" : "[Movie]", kScreenW - 36, 27, colors::textDim, 18);
+    drawHeader(sourceTitle);
+    if (!appletMode) {
+        ui.textRight(sourceType == "series" ? "[Series]" : "[Movie]", kScreenW - 36, 27, colors::textDim, 18);
+    }
 
     std::shared_ptr<SourcesState> st = sourcesState;
     if (!st) {
@@ -1608,6 +1680,7 @@ void App::Impl::renderSources() {
         info = std::to_string(total) + (total == 1 ? " source" : " sources") + " · " + std::to_string(working) +
                " working";
     }
+    if (appletMode) info += sourceType == "series" ? " · Series" : " · Movie";
     ui.text(info, 36, 88, colors::textDim, 20);
     const double resumeAt = progress.resumePosition(sourceId);
     if (resumeAt > 0.0) {
@@ -1717,7 +1790,7 @@ void App::Impl::renderPlayer() {
     }
 
     bool paused = player.isPaused();
-    if (showHud || paused) {
+    if (showHud || paused || subMenuOpen) {
         ui.rect(0, 0, kScreenW, 70, {16, 18, 24, 255});
         ui.text(fit(playerTitle, 860, 24, true), 36, 18, colors::text, 24, true);
         ui.textRight(fit(playerSub, 320, 18, false), kScreenW - 36, 22, colors::textDim, 18);
@@ -1784,6 +1857,38 @@ void App::Impl::renderPlayer() {
         if (!computeNextEpisode(ns, ne, nName)) {
             ui.textCenter("Ended - returning to sources...", kScreenW / 2, 136, colors::warn, 22);
         }
+    }
+
+    if (subMenuOpen) {
+        const int total = static_cast<int>(subtitleTracks.size()) + 1;
+        const int visible = std::min(total, 8);
+        const int pw = 560, rowH = 42, headH = 50, footH = 34;
+        const int ph = headH + visible * rowH + footH;
+        const int px0 = kScreenW - pw - 36, py0 = 116;
+        const int scroll = std::max(0, std::min(subMenuScroll, std::max(0, total - visible)));
+        ui.rect(px0, py0, pw, ph, {16, 18, 24, 245});
+        ui.rect(px0, py0, pw, 4, colors::accent);
+        ui.text("Subtitles", px0 + 20, py0 + 14, colors::text, 24, true);
+        ui.textRight("B or X Close", px0 + pw - 20, py0 + 20, colors::textDim, 16);
+        for (int r = 0; r < visible; ++r) {
+            const int i = scroll + r;
+            if (i >= total) break;
+            const int ry = py0 + headH + r * rowH;
+            const bool rowSelected = (i == subMenuSel);
+            if (rowSelected) ui.rect(px0 + 8, ry, pw - 16, rowH - 4, colors::panelHi);
+            std::string label = "Off";
+            if (i > 0) {
+                const int trackIndex = i - 1;
+                label = formatSubtitleLabel(subtitleTracks[static_cast<size_t>(trackIndex)]);
+                if (trackIndex == subtitleIndex) label = "* " + label;
+            }
+            ui.text(fit(label, pw - 44, 20, rowSelected), px0 + 22, ry + 8,
+                    rowSelected ? colors::text : colors::textDim, 20, rowSelected);
+        }
+        const int footY = py0 + headH + visible * rowH + 8;
+        ui.text("A Select", px0 + 20, footY, colors::textDim, 16);
+        ui.textRight(std::to_string(subMenuSel + 1) + " / " + std::to_string(total), px0 + pw - 20, footY,
+                     colors::textDim, 16);
     }
 }
 

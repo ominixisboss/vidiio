@@ -43,6 +43,7 @@ struct PlayerImpl {
     bool loggedAudioReconfig = false;
     int lastVolume = -1;
     int externalSubId = -1;  // mpv track id of the external subtitle we added
+    double pendingSeekOnLoad = -1.0;  // resume seek if mpv rejected the "start" option
 };
 
 std::mutex g_mutex;
@@ -185,6 +186,14 @@ void drainEvents(PlayerImpl* impl) {
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             impl->logFileInfo = true;
             applog::info("player", "file loaded");
+            if (impl->pendingSeekOnLoad > 0.0) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.2f", impl->pendingSeekOnLoad);
+                const char* cmd[] = {"seek", buf, "absolute", nullptr};
+                mpv_command(impl->mpv, cmd);
+                applog::info("player", std::string("resume seek after load: ") + buf + " s");
+                impl->pendingSeekOnLoad = -1.0;
+            }
         } else if (ev->event_id == MPV_EVENT_AUDIO_RECONFIG) {
             if (!impl->loggedAudioReconfig) {
                 impl->loggedAudioReconfig = true;
@@ -382,17 +391,26 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     mpv_set_property_string(impl->mpv, "http-header-fields", fields.empty() ? "" : fields.c_str());
     mpv_set_property_string(impl->mpv, "pause", "no");
 
-    // Resume: mpv's file-local "start" option applies to the next loaded file.
+    // Resume: mpv's file-local "start" option applies to the next loaded file. If mpv
+    // rejects it, seek right after the file is loaded instead (pendingSeekOnLoad).
+    impl->pendingSeekOnLoad = -1.0;
     char startBuf[32];
-    if (startSeconds > 0.0 && startSeconds == startSeconds) {
+    const bool wantResume = startSeconds > 0.0 && startSeconds == startSeconds;
+    if (wantResume) {
         std::snprintf(startBuf, sizeof(startBuf), "%.2f", startSeconds);
     } else {
         std::snprintf(startBuf, sizeof(startBuf), "none");
     }
     const int startRc = mpv_set_property_string(impl->mpv, "start", startBuf);
-    if (startSeconds > 0.0) {
-        applog::info("player", "resume at " + std::string(startBuf) + " s" +
-                                   (startRc < 0 ? std::string(" (start option rejected)") : ""));
+    if (wantResume) {
+        if (startRc < 0) {
+            impl->pendingSeekOnLoad = startSeconds;
+            applog::warn("player", "resume at " + std::string(startBuf) +
+                                       " s: start option rejected (" + mpv_error_string(startRc) +
+                                       "), will seek after load");
+        } else {
+            applog::info("player", "resume at " + std::string(startBuf) + " s");
+        }
     }
 
     applog::info("player", "load: " + url + " | headers: " +
@@ -417,6 +435,7 @@ void Player::stop() {
     impl->haveFrame = false;
     impl->lastError.clear();
     impl->externalSubId = -1;
+    impl->pendingSeekOnLoad = -1.0;
     drainEvents(impl);
 }
 

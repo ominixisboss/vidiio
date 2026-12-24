@@ -8,6 +8,7 @@
 #include "core/log.h"
 
 #include <SDL2/SDL.h>
+#include <webp/decode.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -21,7 +22,8 @@
 #include <utility>
 #include <vector>
 
-// Only JPEG and PNG are needed for posters; keep the decoder small and quiet.
+// JPEG and PNG come from stb_image (keep it small and quiet); WebP uses libwebp because
+// the Cinemeta posters on Amazon often come back as WebP.
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -40,6 +42,39 @@
 #endif
 
 namespace {
+
+// Decode a poster body: WebP, or JPEG/PNG through stb_image. Returns RGBA pixels.
+bool decodePosterImage(const std::string& body, int& w, int& h, std::vector<uint8_t>& rgba) {
+    if (body.size() >= 12 && body.compare(0, 4, "RIFF") == 0 && body.compare(8, 4, "WEBP") == 0) {
+        const uint8_t* data = reinterpret_cast<const uint8_t*>(body.data());
+        int iw = 0;
+        int ih = 0;
+        if (!WebPGetInfo(data, body.size(), &iw, &ih) || iw <= 0 || ih <= 0) return false;
+        uint8_t* out = WebPDecodeRGBA(data, body.size(), &iw, &ih);
+        if (!out) return false;
+        const size_t bytes = static_cast<size_t>(iw) * static_cast<size_t>(ih) * 4u;
+        rgba.assign(out, out + bytes);
+        WebPFree(out);
+        w = iw;
+        h = ih;
+        return true;
+    }
+    int sw = 0;
+    int sh = 0;
+    unsigned char* px = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(body.data()),
+                                              static_cast<int>(body.size()), &sw, &sh, nullptr, 4);
+    if (!px) return false;
+    if (sw <= 0 || sh <= 0) {
+        stbi_image_free(px);
+        return false;
+    }
+    const size_t bytes = static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u;
+    rgba.assign(px, px + bytes);
+    stbi_image_free(px);
+    w = sw;
+    h = sh;
+    return true;
+}
 
 constexpr size_t kMaxQueued = 64;    // pending downloads; the oldest is dropped over this
 constexpr size_t kMaxReady = 24;     // decoded images waiting for the UI thread
@@ -173,21 +208,11 @@ void PosterCache::Impl::process(const std::string& url) {
 
     int sw = 0;
     int sh = 0;
-    unsigned char* px = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(r.body.data()),
-                                              static_cast<int>(r.body.size()), &sw, &sh, nullptr, 4);
-    if (!px) {
-        const char* reason = stbi_failure_reason();
-        fail(url, std::string("decode failed: ") + ((reason && reason[0]) ? reason : "unknown") + " " + url);
+    std::vector<uint8_t> pixels;
+    if (!decodePosterImage(r.body, sw, sh, pixels)) {
+        fail(url, "decode failed: broken or unsupported image " + url);
         return;
     }
-    if (sw <= 0 || sh <= 0) {
-        stbi_image_free(px);
-        fail(url, "empty image " + url);
-        return;
-    }
-    const size_t bytes = static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u;
-    std::vector<uint8_t> pixels(px, px + bytes);
-    stbi_image_free(px);
 
     // Shrink large posters so memory use and the SD cache stay bounded.
     const int maxW = static_cast<int>(posterutil::kMaxCacheWidth);

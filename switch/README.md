@@ -7,7 +7,7 @@ needed.
 What it does:
 
 - **Browse and search** films and series with Cinemeta (Stremio's official catalogue addon),
-  with poster thumbnails.
+  with poster thumbnails (JPEG, PNG and WebP images).
 - **Continue Watching**: watch progress is saved on the SD card like the Android app
   (saved after 30 seconds, removed at 92 %). Open **Continue** on the Home screen to resume.
 - **Find streams** from the same Stremio addons the Android app bundles, including the
@@ -18,8 +18,8 @@ What it does:
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
 - **Subtitles** from the bundled subtitle addons (OpenSubtitles v3, SubSource). The best
-  English track is selected automatically; press **X** in the player to change it or turn
-  subtitles off.
+  English track is selected automatically; press **X** in the player to open the subtitle
+  list and choose Off or any found track.
 - **Up Next** and **Skip Intro** for series, as in the Android player: the next episode
   plays automatically at the end of an episode, with a 10 second "Up Next" card, and a
   "Skip Intro" button (+85 s) appears near the start of an episode.
@@ -39,7 +39,7 @@ What it does:
 | Sources | B | Back |
 | Player | A | Pause / resume |
 | Player | B | Stop and go back to the source list |
-| Player | X | Cycle subtitles: off, then each found track |
+| Player | X | Open the subtitle list (Off or any found track) |
 | Player | LB | Skip Intro (while the button is shown) |
 | Player | RB | Play the next episode now |
 | Player | Y | Show or hide the controls overlay (dismisses Up Next while shown) |
@@ -73,7 +73,7 @@ In the devkitPro MSYS2 shell (or the `devkitpro/devkita64` container):
 dkp-pacman -S --needed switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls \
   switch-libplacebo switch-liblua51 switch-mesa switch-freetype switch-zlib switch-bzip2 \
   switch-libass switch-libfribidi switch-libarchive switch-harfbuzz switch-dav1d \
-  switch-pkg-config switch-libpng switch-libjpeg-turbo
+  switch-pkg-config switch-libpng switch-libjpeg-turbo switch-libwebp
 
 base=https://github.com/xfangfang/wiliwili/releases/download/v0.1.0
 curl -sLO $base/switch-ffmpeg-7.1-1-any.pkg.tar.zst
