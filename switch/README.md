@@ -118,22 +118,28 @@ curl -sLO $base/switch-ffmpeg-7.1-1-any.pkg.tar.zst
 curl -sLO $base/switch-libmpv-0.36.0-3-any.pkg.tar.zst
 dkp-pacman -U --noconfirm switch-ffmpeg-7.1-1-any.pkg.tar.zst switch-libmpv-0.36.0-3-any.pkg.tar.zst
 
+bash switch/scripts/build-curl-mbedtls.sh
+
 cd switch
 make -j$(nproc)
 ```
+
+The result is `switch/vidiio.nro`.
 
 ### curl with mbedTLS TLS
 
 The Switch build links a libcurl with the mbedTLS TLS backend instead of devkitPro's
 switch-curl, which uses the console ssl service. Emulators can leak one bsd socket
 slot per HTTPS call in that service (Lichii fills its 128-slot socket table). Build
-and install the mbedTLS curl after the packages above, before `make`:
+and install the mbedTLS curl after the packages above, before `make` (the script run
+in the block above):
 
 ```bash
 bash switch/scripts/build-curl-mbedtls.sh
 ```
 
-The result is `switch/vidiio.nro`.
+`switch-curl` owns the same files, so run the script again after any `switch-curl`
+update or reinstall.
 
 ### GitHub Actions
 

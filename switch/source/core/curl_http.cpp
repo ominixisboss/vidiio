@@ -315,9 +315,17 @@ HttpResponse performRequest(const std::string& url,
             const long long left = static_cast<long long>(timeout) - elapsedMs();
             if (left < 1500) break;
             const long long addrsLeft = static_cast<long long>(addrs.size() - i);
-            long long share = (addrsLeft == 1) ? left : std::max<long long>(2500, left / addrsLeft);
-            if (share > left) share = left;
-            const std::string forced = host + ":" + port + ":" + addrs[i];
+            long long share = left;
+            if (addrsLeft > 1) {
+                // Cap the first address at about 8 s and keep at least 4 s for the next one:
+                // a healthy multi-address host keeps most of the configured timeout, while a
+                // stalled address is dropped early enough to try the others.
+                share = std::min<long long>(8000, left - 4000);
+                if (share < 2500) share = 2500;
+                if (share > left) share = left;
+            }
+            // Keep the RESOLVE host lowercase: curl matches it against the normalised URL host.
+            const std::string forced = lowerAscii(host) + ":" + port + ":" + addrs[i];
             AttemptResult a = runAttempt(url, headers, static_cast<long>(share), cap, rangeRequest,
                                          postBody, contentType, forced);
             last = a;

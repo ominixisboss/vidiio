@@ -72,6 +72,17 @@ jobs:
         run: |
           set -o pipefail
           log="$GITHUB_WORKSPACE/build.log"
+          # Guard: the linked libcurl must be the mbedTLS build from the step above.
+          curlcfg="${DEVKITPRO:-/opt/devkitpro}/portlibs/switch/bin/curl-config"
+          if [ -x "$curlcfg" ]; then
+            case "$("$curlcfg" --configure 2>/dev/null)" in
+              *--with-mbedtls*) ;;
+              *)
+                echo "ERROR: installed libcurl is not the mbedTLS build (run switch/scripts/build-curl-mbedtls.sh)" | tee -a "$log"
+                exit 1
+                ;;
+            esac
+          fi
           cd switch
           make -j"$(nproc)" 2>&1 | tee -a "$log"
 
