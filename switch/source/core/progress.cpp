@@ -164,14 +164,13 @@ bool ProgressStore::save(const std::string& path) const {
         return false;
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-#ifdef _WIN32
-        // The Windows CRT rename() does not replace an existing file.
+        // POSIX rename() replaces the target, but the Switch SD filesystem and the Windows
+        // CRT rename() refuse to rename onto an existing file: remove the old file first.
         std::remove(path.c_str());
         if (std::rename(tmp.c_str(), path.c_str()) == 0) {
             applog::info("progress", "saved " + std::to_string(entries_.size()) + " entries to " + path);
             return true;
         }
-#endif
         std::remove(tmp.c_str());
         applog::warn("progress", "could not replace " + path);
         return false;

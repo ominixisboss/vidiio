@@ -122,8 +122,9 @@ are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed befor
 Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failure) to
 report a problem.
 
-Files the app writes on the SD card: `sdmc:/switch/vidiio_progress.json` (watch progress)
-and `sdmc:/switch/vidiio_poster_*.bin` (poster image cache).
+Files the app writes on the SD card: `sdmc:/switch/vidiio_progress.json` (watch progress),
+`sdmc:/switch/vidiio_poster_*.bin` (poster image cache) and `sdmc:/switch/vidiio_sub_a/b.*`
+(the loaded subtitle file).
 
 ## Host unit tests (no Switch needed)
 

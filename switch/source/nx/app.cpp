@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cctype>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -107,6 +108,29 @@ struct SubtitleState {
     bool applied = false;  // UI thread: the first track was auto-selected
     std::vector<SubtitleTrack> tracks;
 };
+
+// One subtitle file download (handled on a worker thread, then given to mpv as a local file).
+struct SubtitleDownload {
+    std::mutex m;
+    bool done = false;
+    bool ok = false;
+    std::string path;
+    std::string error;
+};
+
+// File extension for the downloaded subtitle, taken from the URL path (.srt, .vtt, ...).
+std::string subtitleFileExt(const std::string& url) {
+    std::string path = url;
+    const size_t cut = path.find_first_of("?#");
+    if (cut != std::string::npos) path = path.substr(0, cut);
+    const size_t dot = path.rfind('.');
+    if (dot != std::string::npos) {
+        std::string ext = path.substr(dot);
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".srt" || ext == ".vtt" || ext == ".ass" || ext == ".ssa" || ext == ".sub") return ext;
+    }
+    return ".srt";
+}
 
 long long nowEpoch() {
     return static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -250,6 +274,9 @@ struct App::Impl {
     bool subMenuOpen = false;                   // subtitle picker overlay
     int subMenuSel = 0;                         // 0 = Off, i + 1 = subtitleTracks[i]
     int subMenuScroll = 0;
+    std::shared_ptr<SubtitleDownload> subDownload;  // subtitle file download in flight
+    int subtitlePending = -2;                       // track index being downloaded, -2 = none
+    int subSlotFlip = 0;                            // alternates a/b so a loaded file is not overwritten
 
     // Up Next and Skip Intro
     upnext::UpNextState upNext;
@@ -285,6 +312,7 @@ struct App::Impl {
     void beginPlay(const StreamSource& src);
     void startSubtitles();
     bool applySubtitle(int index);
+    bool applySubtitleFile(int index, const std::string& path);
     void syncSourceEpisodes();
     void saveProgressNow(bool fromPlayer);
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
@@ -648,6 +676,8 @@ void App::Impl::beginPlay(const StreamSource& src) {
     audioWarnLogged = false;
     subtitleApplyAttempts = 0;
     subMenuOpen = false;
+    subDownload.reset();
+    subtitlePending = -2;
 
     // Resume where the viewer stopped (Android: 30 s minimum, not near the end).
     const double resume = progress.resumePosition(playKey);
@@ -674,6 +704,8 @@ void App::Impl::startSubtitles() {
     subtitleLabel.clear();
     subMenuOpen = false;
     subtitleApplyAttempts = 0;
+    subDownload.reset();
+    subtitlePending = -2;
     std::shared_ptr<SubtitleState> st = std::make_shared<SubtitleState>();
     subtitleState = st;
 
@@ -693,20 +725,64 @@ void App::Impl::startSubtitles() {
 
 bool App::Impl::applySubtitle(int index) {
     if (index < 0 || index >= static_cast<int>(subtitleTracks.size())) {
+        // Off: drop any download in flight and turn subtitles off.
+        subDownload.reset();
+        subtitlePending = -2;
         subtitleIndex = -1;
         subtitleLabel = "Off";
         player.disableSubtitles();
         return true;
     }
+    // Subtitle hosts often reject mpv's own file downloader (TLS alert from the peer), so
+    // fetch the file with libcurl (same client the addons use) and hand mpv a local file.
+    const SubtitleTrack track = subtitleTracks[static_cast<size_t>(index)];
+    const std::string label = formatSubtitleLabel(track);
+    subtitlePending = index;
+    subtitleLabel = "Loading " + label;
+    auto dl = std::make_shared<SubtitleDownload>();
+    subDownload = dl;
+    subSlotFlip = 1 - subSlotFlip;
+    const std::string path =
+        std::string("sdmc:/switch/vidiio_sub_") + (subSlotFlip ? "b" : "a") + subtitleFileExt(track.url);
+    launch([this, dl, track, path, label]() {
+        const HttpResponse r = http.get(track.url, {}, 15000, 4 * 1024 * 1024);
+        bool ok = false;
+        std::string error;
+        if (r.code >= 200 && r.code < 300 && !r.body.empty()) {
+            std::FILE* f = std::fopen(path.c_str(), "wb");
+            if (f) {
+                const size_t written = std::fwrite(r.body.data(), 1, r.body.size(), f);
+                std::fclose(f);
+                ok = (written == r.body.size());
+                if (!ok) error = "short write";
+            } else {
+                error = "could not write the subtitle file";
+            }
+        } else {
+            error = describeHttp(r);
+        }
+        applog::info("subtitles", std::string("download ") + (ok ? "ok: " : "failed: ") + label +
+                                     (ok ? std::string() : " (" + error + ")"));
+        std::lock_guard<std::mutex> lk(dl->m);
+        dl->ok = ok;
+        dl->path = path;
+        dl->error = error;
+        dl->done = true;
+    });
+    return true;
+}
+
+bool App::Impl::applySubtitleFile(int index, const std::string& path) {
+    if (index < 0 || index >= static_cast<int>(subtitleTracks.size())) return false;
     const SubtitleTrack& t = subtitleTracks[static_cast<size_t>(index)];
     const std::string label = formatSubtitleLabel(t);
     subtitleIndex = index;
-    if (player.addSubtitle(t.url, label, subtitleLanguageName(t.lang))) {
-        subtitleLabel = label;
-        return true;
+    if (!player.addSubtitle(path, label, subtitleLanguageName(t.lang))) {
+        subtitleLabel = "Unavailable";
+        return false;
     }
-    subtitleLabel = "Unavailable";
-    return false;
+    subtitleLabel = label;
+    return true;
 }
 
 void App::Impl::syncSourceEpisodes() {
@@ -1173,7 +1249,7 @@ void App::Impl::update(float dt) {
             const bool hasNext = computeNextEpisode(ns, ne, nName);
 
             // Subtitles arrive from the addon fetch running in the background. The first
-            // track (English first) is selected once the file has loaded; a failed sub-add
+            // track (English first) is selected once the file has loaded; a failed download
             // is retried a few times before giving up.
             if (subtitleState) {
                 bool done = false, applied = true;
@@ -1184,21 +1260,51 @@ void App::Impl::update(float dt) {
                     applied = subtitleState->applied;
                     if (done && !applied) tracks = subtitleState->tracks;
                 }
-                if (done && !applied && dur > 0.0) {
+                if (done && !applied && dur > 0.0 && subtitlePending == -2 && !subDownload) {
                     subtitleTracks = tracks;
-                    bool ok = true;
                     if (!subtitleTracks.empty()) {
-                        ok = applySubtitle(0);  // Android: best track = first of the sorted list
-                        if (ok) {
-                            hudNotice = "Subtitles: " + subtitleLabel;
-                            hudNoticeTimer = 3.0f;
-                        } else {
-                            ++subtitleApplyAttempts;
-                        }
-                    }
-                    if (ok || subtitleApplyAttempts >= 3) {
+                        applySubtitle(0);  // Android: best track = first of the sorted list
+                    } else {
                         std::lock_guard<std::mutex> lk(subtitleState->m);
                         subtitleState->applied = true;
+                    }
+                }
+            }
+            if (subDownload) {
+                bool dlDone = false, dlOk = false;
+                std::string dlPath, dlError;
+                {
+                    std::lock_guard<std::mutex> lk(subDownload->m);
+                    dlDone = subDownload->done;
+                    dlOk = subDownload->ok;
+                    dlPath = subDownload->path;
+                    dlError = subDownload->error;
+                }
+                if (dlDone) {
+                    const int index = subtitlePending;
+                    subDownload.reset();
+                    subtitlePending = -2;
+                    const bool appliedOk = dlOk && index >= 0 && applySubtitleFile(index, dlPath);
+                    if (appliedOk) {
+                        hudNotice = "Subtitles: " + subtitleLabel;
+                        hudNoticeTimer = 3.0f;
+                        subtitleApplyAttempts = 0;
+                        if (subtitleState) {
+                            std::lock_guard<std::mutex> lk(subtitleState->m);
+                            subtitleState->applied = true;
+                        }
+                    } else {
+                        subtitleLabel = "Unavailable";
+                        hudNotice = "Subtitles: Unavailable" + (dlError.empty() ? std::string() : " (" + dlError + ")");
+                        hudNoticeTimer = 3.0f;
+                        if (subtitleState && index == 0) {
+                            // Auto-selection: retry up to 3 times, then stop trying.
+                            std::lock_guard<std::mutex> lk(subtitleState->m);
+                            if (!subtitleState->applied) {
+                                ++subtitleApplyAttempts;
+                                if (subtitleApplyAttempts >= 3) subtitleState->applied = true;
+                            }
+                        }
                     }
                 }
             }
