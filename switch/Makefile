@@ -49,7 +49,7 @@ CXXFLAGS =  $(CFLAGS) -std=gnu++17
 ASFLAGS :=  -g $(ARCH)
 LDFLAGS  =  -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS    :=  $(PKG_LIBS) -lwebp -lpthread -lnx -lm
+LIBS    :=  $(PKG_LIBS) -lmbedtls -lmbedx509 -lmbedcrypto -lz -lwebp -lpthread -lnx -lm
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing

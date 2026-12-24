@@ -60,6 +60,13 @@ jobs:
             dkp-pacman -U --noconfirm switch-ffmpeg-7.1-1-any.pkg.tar.zst switch-libmpv-0.36.0-3-any.pkg.tar.zst
           } 2>&1 | tee -a "$log"
 
+      - name: Build libcurl with mbedTLS (no Switch SSL service)
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$GITHUB_WORKSPACE/build.log"
+          bash switch/scripts/build-curl-mbedtls.sh 2>&1 | tee -a "$log"
+
       - name: Build NRO
         shell: bash
         run: |

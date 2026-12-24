@@ -122,6 +122,17 @@ cd switch
 make -j$(nproc)
 ```
 
+### curl with mbedTLS TLS
+
+The Switch build links a libcurl with the mbedTLS TLS backend instead of devkitPro's
+switch-curl, which uses the console ssl service. Emulators can leak one bsd socket
+slot per HTTPS call in that service (Lichii fills its 128-slot socket table). Build
+and install the mbedTLS curl after the packages above, before `make`:
+
+```bash
+bash switch/scripts/build-curl-mbedtls.sh
+```
+
 The result is `switch/vidiio.nro`.
 
 ### GitHub Actions
