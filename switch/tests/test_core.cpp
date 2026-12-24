@@ -122,9 +122,16 @@ static void testBuiltinUrls() {
     CHECK(urls[0].find("hdhub.thevolecitor.qzz.io") != std::string::npos);
     CHECK(urls[0].find("manifest.json") != std::string::npos);
     bool hasTorrentio = false;
-    for (const auto& u : urls)
+    bool hasPlavio = false;
+    bool hasPengu = false;
+    for (const auto& u : urls) {
         if (u.find("torrentio.strem.fun") != std::string::npos) hasTorrentio = true;
+        if (u.find("hd.plavio.site") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPlavio = true;
+        if (u.find("pengu.uk") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPengu = true;
+    }
     CHECK(hasTorrentio);
+    CHECK(hasPlavio);
+    CHECK(hasPengu);
 }
 
 static void testStreamsResponse() {

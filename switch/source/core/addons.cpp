@@ -273,6 +273,10 @@ const std::vector<std::string>& builtinAddonUrls() {
         // Direct-stream addon first: its HTTP links play on the Switch without a torrent client.
         "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9/manifest.json",
         // Same bundled addons as the Android app.
+        // PlavioHD: many direct 4K/HD providers in one list, with proxy headers.
+        "https://hd.plavio.site/u/5zP1MPHJmrtERopyN56FZg/manifest.json",
+        // PenguPlay: token-gated addon (slow fan-out, long timeout in fetchStreams).
+        "https://pengu.uk/%7B%22auth_token%22%3A%22XYZ6u1oopJHXdXPCnOzmFtRPK5Vl1SvTfhbLJTzDa-w%22%7D/manifest.json",
         "https://torrentio.strem.fun/manifest.json",
         "https://knightcrawler.elfhosted.com/manifest.json",
         "https://cyberflix.elfhosted.com/manifest.json",
