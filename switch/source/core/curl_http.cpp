@@ -2,7 +2,11 @@
 // One easy handle per call, so every method is safe to call from any worker thread.
 #include "curl_http.h"
 
+#include "log.h"
+
 #include <curl/curl.h>
+
+#include <chrono>
 
 #include <cctype>
 #include <cstdlib>
@@ -153,7 +157,11 @@ HttpResponse performRequest(const std::string& url,
     if (slist) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
     if (rangeRequest) curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
 
+    const auto started = std::chrono::steady_clock::now();
     const CURLcode res = curl_easy_perform(curl);
+    const long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - started)
+                                    .count();
 
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
@@ -169,7 +177,14 @@ HttpResponse performRequest(const std::string& url,
     out.contentType = hs.contentType;
     out.contentLength = hs.contentLength;
     out.timedOut = (res == CURLE_OPERATION_TIMEDOUT);
-    if (res != CURLE_OK && !truncatedOk) out.error = errText;
+    if (res != CURLE_OK && !truncatedOk) {
+        out.error = errText;
+        applog::warn("http", std::string(rangeRequest ? "probe" : "get") + " " + url + " -> " +
+                                 (out.timedOut ? "timeout" : errText) + " after " +
+                                 std::to_string(elapsedMs) + " ms (curl " +
+                                 std::to_string(static_cast<int>(res)) + ", http " +
+                                 std::to_string(code) + ")");
+    }
 
     curl_easy_cleanup(curl);
     if (slist) curl_slist_free_all(slist);

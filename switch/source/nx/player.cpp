@@ -4,9 +4,12 @@
 
 #include "player.h"
 
+#include "core/log.h"
+
 #include <mpv/client.h>
 #include <mpv/render.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -25,6 +28,12 @@ struct PlayerImpl {
     bool haveFrame = false;
     bool eof = false;
     std::string lastError;
+    // Diagnostics
+    bool logFileInfo = false;
+    bool loggedFirstFrame = false;
+    bool loggedEofStats = false;
+    bool loggedRenderError = false;
+    int lastVolume = -1;
 };
 
 std::mutex g_mutex;
@@ -43,6 +52,7 @@ void setOpt(mpv_handle* mpv, const char* name, const char* value) {
 
 void freeImpl(PlayerImpl* impl) {
     if (!impl) return;
+    if (impl->ctx || impl->mpv) applog::info("player", "shutting down mpv");
     if (impl->ctx) {
         // The render context must be freed before the mpv core is destroyed.
         mpv_render_context_free(impl->ctx);
@@ -55,18 +65,71 @@ void freeImpl(PlayerImpl* impl) {
     delete impl;
 }
 
+std::string getString(mpv_handle* mpv, const char* name) {
+    if (!mpv) return std::string();
+    char* value = mpv_get_property_string(mpv, name);
+    if (!value) return std::string();
+    std::string out = value;
+    mpv_free(value);
+    return out;
+}
+
+long long getInt64(mpv_handle* mpv, const char* name) {
+    if (!mpv) return -1;
+    int64_t v = -1;
+    if (mpv_get_property(mpv, name, MPV_FORMAT_INT64, &v) < 0) return -1;
+    return static_cast<long long>(v);
+}
+
+void logStreamInfo(PlayerImpl* impl) {
+    if (!impl || !impl->mpv) return;
+    impl->logFileInfo = false;
+    applog::info("player", "video: " + getString(impl->mpv, "video-codec") + " " +
+                               getString(impl->mpv, "dwidth") + "x" +
+                               getString(impl->mpv, "dheight") + " | audio: " +
+                               getString(impl->mpv, "audio-codec") + " | ao: " +
+                               getString(impl->mpv, "current-ao") + " | hwdec: " +
+                               getString(impl->mpv, "hwdec-current"));
+}
+
 void drainEvents(PlayerImpl* impl) {
     if (!impl || !impl->mpv) return;
     while (true) {
         mpv_event* ev = mpv_wait_event(impl->mpv, 0);
         if (!ev || ev->event_id == MPV_EVENT_NONE) break;
-        if (ev->event_id == MPV_EVENT_END_FILE && ev->data) {
+        if (ev->event_id == MPV_EVENT_LOG_MESSAGE && ev->data) {
+            const mpv_event_log_message* msg = static_cast<mpv_event_log_message*>(ev->data);
+            std::string text = msg->text ? msg->text : "";
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+            if (text.empty()) continue;
+            const char* prefix = (msg->prefix && msg->prefix[0]) ? msg->prefix : "mpv";
+            const std::string tag = std::string("mpv/") + prefix;
+            if (msg->log_level <= MPV_LOG_LEVEL_ERROR) {
+                applog::error(tag.c_str(), text);
+            } else if (msg->log_level == MPV_LOG_LEVEL_WARN) {
+                applog::warn(tag.c_str(), text);
+            } else {
+                applog::info(tag.c_str(), text);
+            }
+        } else if (ev->event_id == MPV_EVENT_START_FILE) {
+            applog::info("player", "opening stream");
+        } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+            impl->logFileInfo = true;
+            applog::info("player", "file loaded");
+        } else if (ev->event_id == MPV_EVENT_END_FILE && ev->data) {
             mpv_event_end_file* ef = static_cast<mpv_event_end_file*>(ev->data);
             if (ef->reason == MPV_END_FILE_REASON_ERROR) {
                 const char* msg = mpv_error_string(ef->error);
                 impl->lastError = (msg && msg[0]) ? msg : "Playback error";
+                applog::error("player", "playback error: " + impl->lastError + " (code " +
+                                           std::to_string(ef->error) + ")");
             } else if (ef->reason == MPV_END_FILE_REASON_EOF) {
                 impl->eof = true;
+                applog::info("player", "end of file");
+            } else if (ef->reason != MPV_END_FILE_REASON_STOP &&
+                       ef->reason != MPV_END_FILE_REASON_QUIT) {
+                applog::warn("player", "unexpected end of file, reason " +
+                                            std::to_string(static_cast<int>(ef->reason)));
             }
         }
     }
@@ -109,7 +172,10 @@ bool Player::init(int width, int height) {
 
     if (!impl->mpv) {
         impl->mpv = mpv_create();
-        if (!impl->mpv) return false;
+        if (!impl->mpv) {
+            applog::error("player", "mpv_create failed");
+            return false;
+        }
 
         // Output goes through the render API; audio is left to mpv's Switch audio out.
         setOpt(impl->mpv, "vo", "libmpv");
@@ -135,11 +201,19 @@ bool Player::init(int width, int height) {
         setOpt(impl->mpv, "hwdec", "auto-safe");
         setOpt(impl->mpv, "keep-open", "no");
 
-        if (mpv_initialize(impl->mpv) < 0) {
+        // Capture mpv warnings and errors (audio out, decoder, network, TLS) in the log.
+        mpv_request_log_messages(impl->mpv, "info");
+
+        const int initRc = mpv_initialize(impl->mpv);
+        if (initRc < 0) {
+            applog::error("player", std::string("mpv_initialize failed: ") +
+                                       mpv_error_string(initRc) + " (code " +
+                                       std::to_string(initRc) + ")");
             mpv_terminate_destroy(impl->mpv);
             impl->mpv = nullptr;
             return false;
         }
+        applog::info("player", "mpv initialized: vo=libmpv ao=auto hwdec=auto-safe cache=20s");
     }
 
     impl->width = width;
@@ -151,10 +225,16 @@ bool Player::init(int width, int height) {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_SW)},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    if (mpv_render_context_create(&impl->ctx, impl->mpv, params) < 0) {
+    const int renderRc = mpv_render_context_create(&impl->ctx, impl->mpv, params);
+    if (renderRc < 0) {
+        applog::error("player", std::string("render context failed: ") +
+                                   mpv_error_string(renderRc) + " (code " +
+                                   std::to_string(renderRc) + ")");
         impl->ctx = nullptr;
         return false;
     }
+    applog::info("player", "software render context ready: " + std::to_string(width) + "x" +
+                               std::to_string(height));
     return true;
 }
 
@@ -172,30 +252,51 @@ void Player::shutdown() {
 
 bool Player::load(const std::string& url, const std::vector<Header>& headers) {
     PlayerImpl* impl = findImpl(this);
-    if (!impl || !impl->mpv || url.empty()) return false;
+    if (!impl || !impl->mpv || url.empty()) {
+        applog::error("player", "load called before the player was ready");
+        return false;
+    }
 
     impl->lastError.clear();
     impl->eof = false;
     impl->haveFrame = false;
+    impl->logFileInfo = false;
+    impl->loggedFirstFrame = false;
+    impl->loggedEofStats = false;
+    impl->loggedRenderError = false;
 
     std::string fields;
+    std::string headerNames;
     for (const Header& h : headers) {
         if (h.name.empty() || h.value.empty()) continue;
-        if (!fields.empty()) fields += ",";
+        if (!fields.empty()) {
+            fields += ",";
+            headerNames += ",";
+        }
         fields += h.name;
         fields += ": ";
         fields += h.value;
+        headerNames += h.name;
     }
     mpv_set_property_string(impl->mpv, "http-header-fields", fields.empty() ? "" : fields.c_str());
     mpv_set_property_string(impl->mpv, "pause", "no");
 
+    applog::info("player", "load: " + url + " | headers: " +
+                               (headerNames.empty() ? std::string("none") : headerNames));
     const char* cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
-    return mpv_command(impl->mpv, cmd) >= 0;
+    const int rc = mpv_command(impl->mpv, cmd);
+    if (rc < 0) {
+        applog::error("player", std::string("loadfile failed: ") + mpv_error_string(rc) +
+                                   " (code " + std::to_string(rc) + ")");
+        return false;
+    }
+    return true;
 }
 
 void Player::stop() {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return;
+    applog::info("player", "stop requested");
     const char* cmd[] = {"stop", nullptr};
     mpv_command(impl->mpv, cmd);
     impl->eof = false;
@@ -224,9 +325,28 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride) {
             {MPV_RENDER_PARAM_SW_POINTER, pixels},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
-        if (mpv_render_context_render(impl->ctx, params) >= 0) {
+        const int rrc = mpv_render_context_render(impl->ctx, params);
+        if (rrc >= 0) {
             impl->haveFrame = true;
+            if (!impl->loggedFirstFrame) {
+                impl->loggedFirstFrame = true;
+                applog::info("player", "first video frame rendered");
+            }
+        } else if (!impl->loggedRenderError) {
+            impl->loggedRenderError = true;
+            applog::error("player", std::string("frame render failed: ") +
+                                       mpv_error_string(rrc) + " (code " + std::to_string(rrc) + ")");
         }
+    }
+
+    if (impl->logFileInfo && impl->haveFrame) logStreamInfo(impl);
+    if (impl->eof && !impl->loggedEofStats) {
+        impl->loggedEofStats = true;
+        if (impl->logFileInfo) logStreamInfo(impl);
+        applog::info("player", "stats: dropped frames " +
+                                   std::to_string(getInt64(impl->mpv, "frame-drop-count")) +
+                                   ", decoder drops " +
+                                   std::to_string(getInt64(impl->mpv, "decoder-frame-drop-count")));
     }
 
     if (!impl->haveFrame) return false;
@@ -238,7 +358,9 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride) {
 void Player::togglePause() {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return;
-    setPaused(!isPaused());
+    const bool paused = !isPaused();
+    setPaused(paused);
+    applog::info("player", paused ? "paused" : "resumed");
 }
 
 void Player::setPaused(bool paused) {
@@ -255,6 +377,7 @@ void Player::seekRelative(double seconds) {
     std::snprintf(buf, sizeof(buf), "%.2f", seconds);
     const char* cmd[] = {"seek", buf, "relative", nullptr};
     mpv_command(impl->mpv, cmd);
+    applog::info("player", std::string("seek ") + buf + " s");
 }
 
 void Player::setVolume(int volume) {
@@ -264,6 +387,10 @@ void Player::setVolume(int volume) {
     if (volume > 100) volume = 100;
     double v = static_cast<double>(volume);
     mpv_set_property(impl->mpv, "volume", MPV_FORMAT_DOUBLE, &v);
+    if (impl->lastVolume >= 0 && impl->lastVolume != volume) {
+        applog::info("player", "volume " + std::to_string(volume));
+    }
+    impl->lastVolume = volume;
 }
 
 bool Player::isPaused() const {

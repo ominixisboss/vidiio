@@ -1,6 +1,7 @@
 // Source verification and ranking. Port of the Android SourceVerifier rules.
 #include "verifier.h"
 
+#include "log.h"
 #include "strutil.h"
 
 #include <algorithm>
@@ -157,6 +158,7 @@ void verifySources(HttpClient& http,
     std::vector<int> pending;
     pending.reserve(sources.size());
     int immediateDone = 0;
+    int torrentCount = 0;
 
     for (int i = 0; i < total; ++i) {
         StreamSource& s = sources[static_cast<size_t>(i)];
@@ -164,6 +166,7 @@ void verifySources(HttpClient& http,
             s.isTorrent = true;
             s.health = judgeTorrent(s.seeders);
             ++immediateDone;
+            ++torrentCount;
         } else if (isHttpUrl(s.url)) {
             s.health = SourceHealth::checking();
             pending.push_back(i);
@@ -172,6 +175,10 @@ void verifySources(HttpClient& http,
             ++immediateDone;
         }
     }
+
+    applog::info("verify", "checking " + std::to_string(total) + " sources: " +
+                               std::to_string(pending.size()) + " direct, " +
+                               std::to_string(torrentCount) + " torrents");
 
     for (int i = 0; i < immediateDone; ++i) {
         if (progress) progress(i + 1, total);
@@ -188,13 +195,19 @@ void verifySources(HttpClient& http,
             StreamSource& s = sources[static_cast<size_t>(idx)];
 
             SourceHealth result = probeOnce(http, s);
+            bool retried = false;
             if (shouldRetry(result)) {
                 // A slow first byte is not a verdict: a host that took seconds on a cold
                 // connection often answers at once the second time.
                 std::this_thread::sleep_for(std::chrono::milliseconds(kRetryDelayMs));
                 result = probeOnce(http, s);
+                retried = true;
             }
             s.health = result;
+            applog::info("verify", "source: " + s.serverName + " | " + s.sourceName + " | " +
+                                       s.quality + " | " + sourceStatusLabel(result.status) +
+                                       " | " + result.note + (retried ? " | retried" : "") +
+                                       " | host=" + applog::urlHost(s.url));
 
             int d = done.fetch_add(1) + 1;
             if (progress) progress(d, total);

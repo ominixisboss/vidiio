@@ -82,6 +82,20 @@ git show origin/switch-build:vidiio.nro > vidiio.nro
    installed game, and keep holding it until the homebrew menu opens. In applet mode
    (started from the Album icon) the app runs with less RAM, which is tight for libmpv.
 
+## Logs
+
+The app writes `sdmc:/switch/vidiio.log` on every run. It records:
+
+- startup steps: romfs, sockets, SDL, renderer, UI font and controller
+- network errors: failed addon manifests, stream requests, catalogues and curl errors
+- source checks: each direct link with its status, note, latency and host
+- player errors and mpv messages: audio output, decoder, video format, dropped frames
+
+At each start the old log is moved to `sdmc:/switch/vidiio.prev.log`, so the last two runs
+are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed before writing.
+Send `vidiio.log` (and
+`vidiio.prev.log` when the app restarted after the failure) to report a problem.
+
 ## Host unit tests (no Switch needed)
 
 The portable core lives in `switch/source/core` and builds on a PC with MSVC:

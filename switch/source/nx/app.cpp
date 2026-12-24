@@ -9,6 +9,7 @@
 #include "core/addons.h"
 #include "core/cinemeta.h"
 #include "core/curl_http.h"
+#include "core/log.h"
 #include "core/strutil.h"
 #include "core/verifier.h"
 
@@ -107,6 +108,19 @@ std::string fmtTime(double secs) {
     return std::string(buf);
 }
 
+const char* screenName(Screen s) {
+    switch (s) {
+        case Screen::Boot: return "Boot";
+        case Screen::Home: return "Home";
+        case Screen::Search: return "Search";
+        case Screen::Detail: return "Detail";
+        case Screen::Addons: return "Addons";
+        case Screen::Sources: return "Sources";
+        case Screen::Player: return "Player";
+    }
+    return "?";
+}
+
 }  // namespace
 
 struct App::Impl {
@@ -122,6 +136,7 @@ struct App::Impl {
 
     // Controller
     SDL_GameController* pad = nullptr;
+    bool padWarned = false;
     std::array<bool, 32> prevBtn{};
     int lastDirX = 0;
     int lastDirY = 0;
@@ -226,7 +241,11 @@ struct App::Impl {
 
 bool App::Impl::init() {
     if (!renderer) return false;
-    if (!ui.init(renderer)) return false;
+    if (!ui.init(renderer)) {
+        applog::error("ui", "UI init failed: TTF_Init or font load failed");
+        return false;
+    }
+    applog::info("ui", "UI ready (font loaded)");
     openPad();
     screen = Screen::Boot;
     startManifests();
@@ -235,9 +254,14 @@ bool App::Impl::init() {
 
 void App::Impl::handleEvent(const SDL_Event& ev) {
     if (ev.type == SDL_CONTROLLERDEVICEADDED) {
+        applog::info("input", "controller added");
         if (!pad) {
             pad = SDL_GameControllerOpen(ev.cdevice.which);
-            if (pad) prevBtn.fill(false);
+            if (pad) {
+                prevBtn.fill(false);
+                const char* name = SDL_GameControllerName(pad);
+                applog::info("input", std::string("controller opened: ") + (name ? name : "unknown"));
+            }
         }
     } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
         if (pad) {
@@ -246,12 +270,14 @@ void App::Impl::handleEvent(const SDL_Event& ev) {
                 SDL_GameControllerClose(pad);
                 pad = nullptr;
                 prevBtn.fill(false);
+                applog::info("input", "controller removed");
             }
         }
     }
 }
 
 void App::Impl::shutdown() {
+    applog::info("app", "shutting down");
     joinAll();
     if (videoTex) {
         SDL_DestroyTexture(videoTex);
@@ -307,6 +333,8 @@ void App::Impl::startManifests() {
     manifestsState = state;
     launch([this, state]() {
         std::vector<AddonManifest> ms = loadAddonManifests(http, builtinAddonUrls());
+        applog::info("app", "addons loaded: " + std::to_string(ms.size()) + " of " +
+                                 std::to_string(builtinAddonUrls().size()));
         {
             std::lock_guard<std::mutex> lk(state->m);
             state->manifests = std::move(ms);
@@ -325,7 +353,13 @@ void App::Impl::startHomeCatalog(int tab) {
         std::vector<MediaItem> items = fetchCatalog(http, type, "top");
         std::lock_guard<std::mutex> lk(state->m);
         state->items = std::move(items);
-        if (state->items.empty()) state->error = "Could not load this list.";
+        if (state->items.empty()) {
+            state->error = "Could not load this list.";
+            applog::warn("app", "catalog " + type + " failed: no items");
+        } else {
+            applog::info("app", "catalog " + type + ": " + std::to_string(state->items.size()) +
+                                     " items");
+        }
         state->loading = false;
     });
 }
@@ -337,12 +371,17 @@ void App::Impl::startSearch(const std::string& query) {
     searchSel = 0;
     searchScroll = 0;
     launch([this, state, query]() {
+        applog::info("app", "search: \"" + query + "\"");
         std::vector<MediaItem> movies = fetchCatalog(http, "movie", "top", query);
         std::vector<MediaItem> series = fetchCatalog(http, "series", "top", query);
+        const size_t movieCount = movies.size();
+        const size_t seriesCount = series.size();
         movies.insert(movies.end(), series.begin(), series.end());
         std::lock_guard<std::mutex> lk(state->m);
         state->items = std::move(movies);
         if (state->items.empty()) state->error = "No results for \"" + query + "\".";
+        applog::info("app", "search results: " + std::to_string(movieCount) + " movies, " +
+                                 std::to_string(seriesCount) + " series");
         state->loading = false;
     });
 }
@@ -354,7 +393,12 @@ void App::Impl::startEpisodes(const std::string& id) {
         std::vector<Episode> eps = fetchEpisodes(http, id);
         std::lock_guard<std::mutex> lk(state->m);
         state->episodes = std::move(eps);
-        if (state->episodes.empty()) state->error = "No episodes found for this series.";
+        if (state->episodes.empty()) {
+            state->error = "No episodes found for this series.";
+            applog::warn("app", "episodes failed for " + id);
+        } else {
+            applog::info("app", "episodes for " + id + ": " + std::to_string(state->episodes.size()));
+        }
         state->loading = false;
     });
 }
@@ -370,9 +414,16 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     sourcesScroll = 0;
 
     std::vector<AddonManifest> enabled;
+    std::string enabledNames;
     for (const AddonEntry& e : addons) {
-        if (e.enabled) enabled.push_back(e.manifest);
+        if (!e.enabled) continue;
+        enabled.push_back(e.manifest);
+        if (!enabledNames.empty()) enabledNames += ", ";
+        enabledNames += e.manifest.name;
     }
+    applog::info("sources", "request: " + type + " " + id + " \"" + title + "\" | enabled addons (" +
+                                std::to_string(enabled.size()) + "): " +
+                                (enabledNames.empty() ? std::string("none") : enabledNames));
 
     launch([this, state, enabled, type, id]() {
         // Stage 1: ask every enabled addon for streams.
@@ -383,6 +434,8 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
                 state->progressDone = done;
                 state->progressTotal = total;
             });
+        applog::info("sources", "fetched " + std::to_string(streams.size()) + " sources for " + id);
+        if (streams.empty()) applog::warn("sources", "no sources returned by enabled addons");
 
         for (StreamSource& s : streams) s.health = SourceHealth::checking();
         sortSources(streams);
@@ -405,6 +458,27 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
             state->progressTotal = total;
         });
 
+        int working = 0, unverified = 0, dead = 0, torrents = 0;
+        for (const StreamSource& s : verified) {
+            if (s.isTorrent) ++torrents;
+            switch (s.health.status) {
+                case SourceStatus::WORKING: ++working; break;
+                case SourceStatus::UNKNOWN: ++unverified; break;
+                case SourceStatus::DEAD: ++dead; break;
+                default: break;
+            }
+        }
+        std::string top;
+        if (!verified.empty()) {
+            const StreamSource& first = verified.front();
+            top = " | top: " + first.serverName + " (" + sourceStatusLabel(first.health.status) +
+                  (first.health.note.empty() ? "" : " " + first.health.note) + ")";
+        }
+        applog::info("sources", "done: total=" + std::to_string(verified.size()) + " working=" +
+                                    std::to_string(working) + " unverified=" +
+                                    std::to_string(unverified) + " dead=" + std::to_string(dead) +
+                                    " torrents=" + std::to_string(torrents) + top);
+
         std::lock_guard<std::mutex> lk(state->m);
         state->sources = std::move(verified);
         state->stage = SourcesState::Done;
@@ -416,6 +490,7 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
 // ---------------------------------------------------------------------------
 
 void App::Impl::openItem(const MediaItem& item) {
+    applog::info("app", "open " + item.type + " " + item.id + " \"" + item.name + "\"");
     if (item.type == "series") {
         detailReturn = screen;
         detailItem = item;
@@ -431,6 +506,10 @@ void App::Impl::openItem(const MediaItem& item) {
 }
 
 void App::Impl::beginPlay(const StreamSource& src) {
+    applog::info("play", "start: " + src.serverName + " | addon=" + src.sourceName + " | quality=" +
+                             src.quality + " | host=" + applog::urlHost(src.url) +
+                             (src.isM3u8 ? " | HLS" : "") + " | headers=" +
+                             std::to_string(src.headers.size()));
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -438,6 +517,7 @@ void App::Impl::beginPlay(const StreamSource& src) {
     playerError.clear();
     if (!playerReady) {
         playerError = "The player could not be started.";
+        applog::error("play", "player init failed");
         screen = Screen::Player;
         return;
     }
@@ -465,9 +545,15 @@ void App::Impl::openPad() {
             pad = SDL_GameControllerOpen(i);
             if (pad) {
                 prevBtn.fill(false);
+                const char* name = SDL_GameControllerName(pad);
+                applog::info("input", std::string("controller opened: ") + (name ? name : "unknown"));
                 break;
             }
         }
+    }
+    if (!pad && !padWarned) {
+        padWarned = true;
+        applog::warn("input", "no controller found");
     }
 }
 
@@ -541,6 +627,16 @@ void App::Impl::update(float dt) {
     bool y = pressed(SDL_CONTROLLER_BUTTON_Y);
     bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
 
+    if (a || b || x || y || plus) {
+        std::string buttons;
+        if (a) buttons += "A";
+        if (b) buttons += "B";
+        if (x) buttons += "X";
+        if (y) buttons += "Y";
+        if (plus) buttons += "Plus";
+        applog::info("input", std::string("screen=") + screenName(screen) + " button=" + buttons);
+    }
+
     if (plus) {
         SDL_Event q;
         std::memset(&q, 0, sizeof(q));
@@ -551,9 +647,11 @@ void App::Impl::update(float dt) {
 
     int dirY = axisY();
     int stepY = 0;
+    bool freshY = false;
     if (dirY != 0) {
         if (dirY != lastDirY) {
             stepY = dirY;
+            freshY = true;
             holdY = kRepeatDelay;
         } else {
             holdY -= dt;
@@ -567,8 +665,17 @@ void App::Impl::update(float dt) {
 
     int dirX = axisX();
     int stepX = 0;
-    if (dirX != 0 && dirX != lastDirX) stepX = dirX;
+    bool freshX = false;
+    if (dirX != 0 && dirX != lastDirX) {
+        stepX = dirX;
+        freshX = true;
+    }
     lastDirX = dirX;
+    if (freshX || freshY) {
+        applog::info("input", std::string("screen=") + screenName(screen) + " direction x=" +
+                                  std::to_string(freshX ? stepX : 0) + " y=" +
+                                  std::to_string(freshY ? stepY : 0));
+    }
 
     switch (screen) {
         case Screen::Boot: {
@@ -747,7 +854,10 @@ void App::Impl::update(float dt) {
 
         case Screen::Player: {
             std::string err = player.lastError();
-            if (!err.empty() && playerError.empty()) playerError = err;
+            if (!err.empty() && playerError.empty()) {
+                playerError = err;
+                applog::error("play", "playback failed: " + err);
+            }
             if (!playerError.empty()) {
                 if (b) {
                     player.stop();
@@ -773,6 +883,7 @@ void App::Impl::update(float dt) {
             if (player.isEof() && !player.isPaused()) {
                 eofTimer += dt;
                 if (eofTimer > 1.0f) {
+                    applog::info("play", "end of file: back to sources");
                     player.stop();
                     screen = Screen::Sources;
                 }

@@ -1,11 +1,14 @@
 // Host unit tests for the portable core of the Vidiio Switch port.
 // Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include "core/addons.h"
 #include "core/cinemeta.h"
+#include "core/log.h"
 #include "core/strutil.h"
 #include "core/verifier.h"
 #include "mock_http.h"
@@ -483,6 +486,105 @@ static void testFetchStreams() {
     if (progressSeen) CHECK_EQ_INT(lastTotal, 2);
 }
 
+static void testLog() {
+    std::printf("[test] log\n");
+
+    // URL redaction: query strings and fragments are removed, the rest of the text stays.
+    CHECK_EQ_STR(applog::redactUrls("https://cdn.example/a.mkv?token=SECRET&x=1"),
+                 "https://cdn.example/a.mkv?<redacted>");
+    CHECK_EQ_STR(applog::redactUrls("probe https://h.example/p?t=1 failed: timeout"),
+                 "probe https://h.example/p?<redacted> failed: timeout");
+    CHECK_EQ_STR(applog::redactUrls("HTTP://H.EXAMPLE/p#frag"), "HTTP://H.EXAMPLE/p#<redacted>");
+    CHECK_EQ_STR(applog::redactUrls("(see https://h.example/p?t=1)"),
+                 "(see https://h.example/p?<redacted>)");
+    CHECK_EQ_STR(applog::redactUrls("plain text, no urls"), "plain text, no urls");
+    CHECK_EQ_STR(applog::redactUrls("https://h.example/plain.mkv"), "https://h.example/plain.mkv");
+    CHECK_EQ_STR(applog::redactUrls("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
+    CHECK_EQ_STR(applog::redactUrls("https://a.example/x?t=1 and https://b.example/y?s=2 tail"),
+                 "https://a.example/x?<redacted> and https://b.example/y?<redacted> tail");
+
+    // Host extraction.
+    CHECK_EQ_STR(applog::urlHost("https://cdn.example.com:8080/a/b.mkv?x=1"), "cdn.example.com");
+    CHECK_EQ_STR(applog::urlHost("http://host/path"), "host");
+    CHECK_EQ_STR(applog::urlHost("magnet:?xt=urn:btih:abc"), "");
+    CHECK_EQ_STR(applog::urlHost(""), "");
+
+    // Sink: one line per call, level and tag present, secrets redacted, newlines folded.
+    std::vector<std::string> lines;
+    applog::setSink([&lines](const std::string& line) { lines.push_back(line); });
+    CHECK(applog::enabled());
+    applog::info("net", "get https://h.example/a.mkv?token=SECRET");
+    applog::warn("net", "first line\nsecond line");
+    applog::error("play", "boom");
+    applog::setSink(nullptr);
+    CHECK(!applog::enabled());
+    CHECK_EQ_INT(lines.size(), 3);
+    if (lines.size() == 3) {
+        CHECK(lines[0].find("[INFO] net: get https://h.example/a.mkv?<redacted>") != std::string::npos);
+        CHECK(lines[0].find("SECRET") == std::string::npos);
+        CHECK(lines[1].find("[WARN] net: first line second line") != std::string::npos);
+        CHECK(lines[2].find("[ERROR] play: boom") != std::string::npos);
+    }
+
+    // Core call sites emit lines through the same sink, and URLs are redacted there too.
+    {
+        MockHttpClient http;
+        http.onProbe("https://cdn.example/movie.mkv", probeOk());
+        StreamSource s;
+        s.serverName = "HdHub 720p";
+        s.sourceName = "HDHub";
+        s.quality = "720P";
+        s.url = "https://cdn.example/movie.mkv?token=SECRET";
+        std::vector<StreamSource> sources = {s};
+        std::vector<std::string> logLines;
+        applog::setSink([&logLines](const std::string& line) { logLines.push_back(line); });
+        verifySources(http, sources);
+        applog::setSink(nullptr);
+        bool sawStart = false;
+        bool sawSource = false;
+        bool leaked = false;
+        for (const std::string& line : logLines) {
+            if (line.find("checking 1 sources: 1 direct, 0 torrents") != std::string::npos) sawStart = true;
+            if (line.find("source: HdHub 720p | HDHub | 720P | Working") != std::string::npos) sawSource = true;
+            if (line.find("SECRET") != std::string::npos) leaked = true;
+        }
+        CHECK(sawStart);
+        CHECK(sawSource);
+        CHECK(!leaked);
+    }
+
+    // File output with rotation: each open moves the old log to vidiio_test.prev.log.
+    const std::string path = "build_host/vidiio_test.log";
+    const std::string prev = "build_host/vidiio_test.prev.log";
+    std::remove(path.c_str());
+    std::remove(prev.c_str());
+    CHECK(applog::openFile(path));
+    applog::info("test", "first run");
+    applog::close();
+    CHECK(!applog::enabled());
+    CHECK(applog::openFile(path));
+    applog::info("test", "second run");
+    applog::close();
+
+    auto readAll = [](const std::string& p) {
+        std::ifstream in(p.c_str(), std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::string cur = readAll(path);
+    const std::string old = readAll(prev);
+    CHECK(cur.find("second run") != std::string::npos);
+    CHECK(cur.find("first run") == std::string::npos);
+    CHECK(old.find("first run") != std::string::npos);
+    std::remove(path.c_str());
+    std::remove(prev.c_str());
+    CHECK(!applog::enabled());
+
+    // A log path that cannot be opened turns logging off instead of failing.
+    CHECK(!applog::openFile("build_host/no_such_dir/vidiio_test.log"));
+    CHECK(!applog::enabled());
+    applog::info("test", "dropped when no log is open");
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
@@ -492,6 +594,7 @@ int main() {
     testSortSources();
     testVerifySources();
     testFetchStreams();
+    testLog();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

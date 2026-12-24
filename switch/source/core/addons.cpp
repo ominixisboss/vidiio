@@ -1,11 +1,13 @@
 // Stremio addon protocol: manifests, stream lists, and the stream -> StreamSource mapping.
 // Port of the Android AddonManager + StremioStreamMapper rules, without Android or OkHttp.
 #include "addons.h"
+#include "log.h"
 #include "strutil.h"
 #include "json.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <regex>
 #include <thread>
@@ -43,11 +45,6 @@ std::string urlPathLower(const std::string& url) {
     size_t cut = path.find_first_of("?#");
     if (cut != std::string::npos) path = path.substr(0, cut);
     return strutil::toLower(path);
-}
-
-std::string pathBeforeQuery(const std::string& url) {
-    size_t cut = url.find('?');
-    return cut == std::string::npos ? url : url.substr(0, cut);
 }
 
 // The "you must sign in" clip some token-gated addons (PenguPlay) return instead of the film.
@@ -361,12 +358,21 @@ std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
         for (;;) {
             const int i = next.fetch_add(1);
             if (i >= total) break;
-            const HttpResponse r = http.get(urls[static_cast<size_t>(i)], {}, timeoutMs);
-            if (r.code < 200 || r.code >= 300 || r.body.empty()) continue;
+            const std::string& url = urls[static_cast<size_t>(i)];
+            const HttpResponse r = http.get(url, {}, timeoutMs);
+            if (r.code < 200 || r.code >= 300 || r.body.empty()) {
+                const std::string why = (r.code >= 200 && r.code < 300) ? std::string("empty body")
+                                                                       : describeHttp(r);
+                applog::warn("addons", "manifest failed: " + why + " " + url);
+                continue;
+            }
             AddonManifest m;
-            if (parseManifest(r.body, urls[static_cast<size_t>(i)], m)) {
+            if (parseManifest(r.body, url, m)) {
                 results[static_cast<size_t>(i)] = std::move(m);
                 ok[static_cast<size_t>(i)] = 1;
+                applog::info("addons", "manifest ok: " + m.name + " [" + m.id + "] " + url);
+            } else {
+                applog::warn("addons", "manifest failed: invalid JSON or missing id/name " + url);
             }
         }
     };
@@ -429,9 +435,21 @@ std::vector<StreamSource> fetchStreams(HttpClient& http,
             const long timeoutMs = pengu ? 60000 : 25000;
             const std::string url =
                 addon.baseUrl + "stream/" + type + "/" + strutil::urlEncode(id) + ".json";
+            const auto started = std::chrono::steady_clock::now();
             const HttpResponse r = http.get(url, {}, timeoutMs);
+            const long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - started)
+                                            .count();
+            const std::string took = " in " + std::to_string(elapsedMs) + " ms";
             if (r.code >= 200 && r.code < 300 && !r.body.empty()) {
                 results[static_cast<size_t>(k)] = parseStreamsResponse(r.body, addon.name);
+                applog::info("addons", "streams from " + addon.name + ": " +
+                                 std::to_string(results[static_cast<size_t>(k)].size()) + took);
+            } else {
+                const std::string why = (r.code >= 200 && r.code < 300) ? std::string("empty body")
+                                                                       : describeHttp(r);
+                applog::warn("addons", "streams from " + addon.name + " failed: " + why + took +
+                                 " " + url);
             }
             const int finished = done.fetch_add(1) + 1;
             if (progress) progress(finished, total);

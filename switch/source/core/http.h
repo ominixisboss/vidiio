@@ -15,6 +15,17 @@ struct HttpResponse {
     long long contentLength = -1;   // Content-Length header, -1 when absent
 };
 
+// Short text for logs: "HTTP 403" or "network error: <curl text>" (" (timeout)" appended).
+inline std::string describeHttp(const HttpResponse& r) {
+    if (r.code == 0) {
+        std::string s = "network error";
+        if (!r.error.empty()) s += ": " + r.error;
+        if (r.timedOut) s += " (timeout)";
+        return s;
+    }
+    return "HTTP " + std::to_string(r.code);
+}
+
 class HttpClient {
 public:
     virtual ~HttpClient() = default;

@@ -2,6 +2,7 @@
 #include "cinemeta.h"
 
 #include "json.hpp"
+#include "log.h"
 #include "strutil.h"
 
 #include <algorithm>
@@ -93,8 +94,14 @@ std::vector<MediaItem> fetchCatalog(HttpClient& http,
     url += ".json";
 
     HttpResponse r = http.get(url, {}, 8000);
-    if (r.code < 200 || r.code > 299) return {};
-    return parseCatalogResponse(r.body);
+    if (r.code < 200 || r.code > 299) {
+        applog::warn("cinemeta", "catalog " + type + " failed: " + describeHttp(r) + " " + url);
+        return {};
+    }
+    std::vector<MediaItem> items = parseCatalogResponse(r.body);
+    applog::info("cinemeta", "catalog " + type + (q.empty() ? "" : " (search)") + ": " +
+                                 std::to_string(items.size()) + " items");
+    return items;
 }
 
 std::vector<Episode> parseMetaVideos(const std::string& json) {
@@ -147,6 +154,11 @@ std::vector<Episode> parseMetaVideos(const std::string& json) {
 std::vector<Episode> fetchEpisodes(HttpClient& http, const std::string& id) {
     std::string url = std::string(kBase) + "/meta/series/" + strutil::urlEncode(id) + ".json";
     HttpResponse r = http.get(url, {}, 8000);
-    if (r.code < 200 || r.code > 299) return {};
-    return parseMetaVideos(r.body);
+    if (r.code < 200 || r.code > 299) {
+        applog::warn("cinemeta", "episodes of " + id + " failed: " + describeHttp(r) + " " + url);
+        return {};
+    }
+    std::vector<Episode> episodes = parseMetaVideos(r.body);
+    applog::info("cinemeta", "episodes of " + id + ": " + std::to_string(episodes.size()));
+    return episodes;
 }
