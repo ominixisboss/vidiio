@@ -1,15 +1,25 @@
 # Vidiio for Nintendo Switch
 
 A homebrew NRO port of the Vidiio Android app. It keeps the same source pipeline as the
-phone app but uses Stremio's open catalogues and addons directly, so no TMDB API key is
-needed.
+phone app but uses Stremio's open catalogues and addons plus AniList, so no TMDB API key
+is needed.
 
 What it does:
 
-- **Browse and search** films and series with Cinemeta (Stremio's official catalogue addon),
-  with poster thumbnails (JPEG, PNG and WebP images).
-- **Continue Watching**: watch progress is saved on the SD card like the Android app
-  (saved after 30 seconds, removed at 92 %). Open **Continue** on the Home screen to resume.
+- **Menus like the Android app**: the header tab strip has Home, Movies, TV Shows, Anime,
+  Search and Library (Downloads, Addons, Settings). **LB / RB** switch sections.
+- **Home**: Continue Watching, from the watch-progress store on the SD card (saved after
+  30 seconds, completed at 92 %).
+- **Movies and TV Shows**: Cinemeta catalogues with category tabs (Popular, New Releases,
+  2025 and genres). Left / Right switches category.
+- **Anime**: AniList (the same public API the Android anime page uses): Trending, Popular,
+  Top Rated, This Season, Next Season, Airing, plus genre tabs (Action, Romance, Comedy,
+  Fantasy, Drama, Sci-Fi). Opening an anime title matches it to the Cinemeta (IMDb) entry,
+  so sources, episodes, subtitles and Up Next work the same as for other titles. When no
+  match is found, the app searches the title instead.
+- **Search**: a search tab with a search bar. Press **A** or **X** to open the Switch
+  keyboard. It searches movies, TV shows (Cinemeta) and anime (AniList) at the same time.
+  Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links).
 - **Check every source** before you pick it: each direct link is probed for a media
@@ -17,6 +27,19 @@ What it does:
   torrents, then unverified, then dead.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
+  If a stream loads but shows no picture for 12 seconds, the player logs it and retries the
+  same position with software decoding. If there still is no picture, it shows a clear
+  error instead of a black screen.
+- **Downloads**: press **X** on a direct source to download it to
+  `sdmc:/switch/vidiio_downloads/`. Library > Downloads shows progress, pause/resume
+  (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
+  background while you browse, survive restarts, and resume from the partial file. HLS
+  (`.m3u8`) streams and torrents cannot be downloaded.
+- **Torrents**: magnet links from Torrentio (and other addons) stream inside the NRO. The
+  torrent engine connects to HTTP(S) trackers (plaintext peer wire, BEP 9 metadata), picks
+  the largest video file, verifies every piece, and serves it to mpv through a local HTTP
+  Range server on `127.0.0.1`. The player screen shows phase, peers, percent and speed.
+  There is no DHT, no UDP tracker and no uTP.
 - **Subtitles** from the bundled subtitle addons (OpenSubtitles v3, SubSource). The best
   English track is selected automatically; press **X** in the player to open the subtitle
   list and choose Off or any found track.
@@ -26,29 +49,41 @@ What it does:
 
 ## Controls
 
+The app uses the printed Nintendo button labels: **A** (right) selects, **B** (bottom)
+goes back. (SDL swaps the two by position on Switch; the app maps them back. Each press
+also logs `raw joystick button N pressed` so the mapping can be checked in `vidiio.log`.)
+
 | Screen | Button | Action |
 | --- | --- | --- |
-| Home | Left / Right | Switch tabs: Popular Movies, Popular Series, Continue Watching |
-| Home | Up / Down | Move selection |
-| Home | A | Open the selected film / series (or resume an entry) |
-| Home | X | Search (opens the Switch keyboard) |
-| Home | Y | Addons list (turn addons on or off) |
+| Menus | LB / RB | Switch section: Home, Movies, TV Shows, Anime, Search, Library |
+| Menus | A | Select / open / play (also resume a download paused or failed) |
+| Menus | B | Back (from a section: Home; from Home: nothing) |
+| Menus | X | Open Search with the keyboard |
+| Menus | Up / Down | Move selection |
+| Home | A | Resume the selected title or episode |
+| Movies / TV Shows / Anime | Left / Right | Switch category tab |
+| Movies / TV Shows / Anime / Search | A | Open the selected title (movies go to Sources, series to the episode list, anime is matched first) |
+| Movies / TV Shows / Anime | A on an error | Try to load the list again |
+| Search | A / X | Open the keyboard (the search bar) |
+| Search | Left / Right | Filter: All, Movies, TV Shows, Anime |
 | Detail | A | Fetch sources for the selected episode |
-| Sources | A | Play the selected direct link |
+| Sources | A | Play the selected direct link or torrent stream |
+| Sources | X | Download the selected direct link |
 | Sources | Y | Fetch and check sources again |
 | Sources | B | Back |
+| Library | A | Open Downloads, Addons or Settings |
+| Downloads | A | Play (Done) / Pause / Resume |
+| Downloads | X | Cancel and delete the partial file / Delete a finished file |
+| Addons | A | Turn an addon on or off |
 | Player | A | Pause / resume |
-| Player | B | Stop and go back to the source list |
+| Player | B | Stop and go back |
 | Player | X | Open the subtitle list (Off or any found track) |
 | Player | LB | Skip Intro (while the button is shown) |
 | Player | RB | Play the next episode now |
 | Player | Y | Show or hide the controls overlay (dismisses Up Next while shown) |
 | Player | Left / Right | Seek back / forward 10 seconds |
 | Player | Up / Down | Volume up / down |
-| Any | + | Quit the app |
-
-Torrent (magnet) results are listed but marked as not playable: the Switch app has no
-torrent engine. Only direct HTTP(S) and HLS links play.
+| Player | Start (+) | Quit the app (also works on every other screen) |
 
 ## Launch in full mode (important for audio)
 
@@ -111,11 +146,18 @@ The app writes `sdmc:/switch/vidiio.log` on every run. It records:
 
 - startup steps: launch mode, romfs, sockets, SDL, renderer name, GL version, UI font,
   controller
-- network errors: failed addon manifests, stream requests, catalogues and curl errors
+- input: controller buttons by printed label and raw joystick button numbers, plus the
+  keyboard result (`swkbdShow` return code)
+- network errors: failed addon manifests, stream requests, catalogues, AniList and curl
+  errors
+- anime: each AniList section load and title match result
+- downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
+- torrents: tracker results, metadata, selected file, peers, first bytes, errors
 - source checks: each direct link with its status, note, latency and host
 - subtitles: tracks found and the selected track
 - player: mpv options, audio output (ao_hos or null), hwdec state, video and audio codec,
-  first frame and render time, buffer size changes, dropped frames, end of file
+  first frame and render time, buffer size changes, software decode retries, dropped
+  frames, end of file
 
 At each start the old log is moved to `sdmc:/switch/vidiio.prev.log`, so the last two runs
 are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed before writing.
@@ -123,8 +165,9 @@ Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failur
 report a problem.
 
 Files the app writes on the SD card: `sdmc:/switch/vidiio_progress.json` (watch progress),
-`sdmc:/switch/vidiio_poster_*.bin` (poster image cache) and `sdmc:/switch/vidiio_sub_a/b.*`
-(the loaded subtitle file).
+`sdmc:/switch/vidiio_poster_*.bin` (poster image cache), `sdmc:/switch/vidiio_sub_a/b.*`
+(the loaded subtitle file) and `sdmc:/switch/vidiio_downloads/` (downloaded videos and
+`index.json`).
 
 ## Host unit tests (no Switch needed)
 
@@ -135,16 +178,30 @@ switch\tests\run_host_tests.cmd
 ```
 
 The tests cover manifest parsing, the stream-to-source mapping (including HDHub links),
-Cinemeta catalogues/episodes, the source verification rules, sorting and retry behaviour,
-the log, subtitle addon parsing and fan-out, the watch-progress thresholds, next-episode /
-Up Next / Skip Intro logic, and the poster cache helpers.
+Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
+retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
+thresholds, next-episode / Up Next / Skip Intro logic, the poster cache helpers, the
+AniList anime client and Cinemeta matcher, the download helpers and index, and the torrent
+core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
+mapping, HTTP Range helpers).
 
 ## Limitations
 
-- Torrent magnets are listed but cannot be played (no torrent client on Switch).
+- Torrent streaming uses HTTP(S) trackers only (no DHT, no UDP trackers, no uTP, no
+  encrypted peers). A magnet with only UDP trackers will not find peers. The cache is in
+  RAM (48 MB); seeking far outside the downloaded range waits for new pieces.
+- The torrent file picker takes the best video file automatically; there is no file list
+  to choose another file while playing.
+- Multi-file anime torrents with several episodes in one torrent play the largest file.
+- HLS (`.m3u8`) streams and torrents cannot be downloaded (they play directly).
+- Keyboard: the Switch software keyboard works in application mode. In applet mode some
+  firmware versions block it; the log shows the `swkbdShow` return code.
 - The Android app's extra scrapers (non-addon sites) are not ported; streams come from the
   Stremio addons only.
 - Subtitles use mpv's default renderer on the video frame (no subtitle style or delay
   settings yet).
 - Source checks run on the console: a probe uses a 2047-byte ranged request, so slow hosts
   can take a few seconds to settle.
+- Not checked on real Switch hardware yet: sound, speed, hardware decode, downloads, torrent
+  streaming and the button mapping were built and unit-tested, and some flows were checked
+  in the Lichii emulator.

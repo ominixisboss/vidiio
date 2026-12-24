@@ -21,6 +21,17 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         probeRoutes_[prefix] = response;
     }
+    // Route a POST whose URL starts with prefix. Longest prefix wins.
+    void onPost(const std::string& prefix, const HttpResponse& response) {
+        std::lock_guard<std::mutex> lock(mu_);
+        postRoutes_[prefix] = response;
+    }
+    // Last POST body received for routes starting with prefix.
+    std::string lastPostBody(const std::string& prefix) const {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = postBodies_.find(prefix);
+        return it == postBodies_.end() ? std::string() : it->second;
+    }
     // Responses for probe(), consumed in order before probeRoutes_ is consulted.
     void queueProbe(const std::string& prefix, const HttpResponse& response) {
         std::lock_guard<std::mutex> lock(mu_);
@@ -53,6 +64,22 @@ public:
         }
         HttpResponse r = matchLocked(probeRoutes_, url);
         if (r.code == 0 && r.error.empty()) r.error = "no mock probe route for " + url;
+        return r;
+    }
+
+    HttpResponse post(const std::string& url,
+                      const std::string& body,
+                      const std::string&,
+                      const std::vector<Header>&,
+                      long,
+                      size_t) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++postCounts_[url];
+        for (const auto& kv : postRoutes_) {
+            if (url.compare(0, kv.first.size(), kv.first) == 0) postBodies_[kv.first] = body;
+        }
+        HttpResponse r = matchLocked(postRoutes_, url);
+        if (r.code == 0 && r.error.empty()) r.error = "no mock POST route for " + url;
         return r;
     }
 
@@ -99,4 +126,7 @@ private:
     std::map<std::string, std::deque<HttpResponse>> probeQueue_;
     std::map<std::string, int> getCounts_;
     std::map<std::string, int> probeCounts_;
+    std::map<std::string, HttpResponse> postRoutes_;
+    std::map<std::string, std::string> postBodies_;
+    std::map<std::string, int> postCounts_;
 };

@@ -1,0 +1,1735 @@
+// Embedded BitTorrent video streaming for the Switch build (Switch-only, POSIX sockets).
+// See torrentstream.h for the public API. The worker thread runs one poll() loop that
+// handles trackers (HTTP announce through CurlHttpClient), peer sockets, BEP 9 metadata,
+// piece downloads (SHA-1 checked) and the local HTTP Range server that mpv reads from.
+#include "torrentstream.h"
+
+#include "../core/curl_http.h"
+#include "../core/log.h"
+#include "../core/strutil.h"
+#include "../core/torrent.h"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <map>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <set>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+namespace {
+
+constexpr int kDefaultPort = 18765;
+constexpr int kPortTries = 12;
+constexpr int kOurUtMetadataId = 1;
+constexpr int kMaxPeers = 30;
+constexpr int kMaxPendingConnects = 12;
+constexpr int kMaxHttpClients = 8;
+constexpr size_t kPipelineBlocks = 12;
+constexpr long long kConnectTimeoutMs = 6000;
+constexpr long long kPeerIdleMs = 75000;
+constexpr long long kBlockStallMs = 15000;
+constexpr int kReadAheadBytes = 4 * 1024 * 1024;
+constexpr int kMetaPieceBytes = 16384;
+constexpr size_t kMaxMetadataBytes = 8 * 1024 * 1024;
+constexpr long long kCacheCapBytes = 48LL * 1024 * 1024;
+constexpr long long kAnnounceEveryMs = 15000;
+constexpr int kTrackerTimeoutMs = 3500;
+constexpr long long kMetaRequestTimeoutMs = 12000;
+constexpr long long kStallMs = 12000;
+
+long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void setNonBlocking(int fd) {
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+void closeFd(int& fd) {
+    if (fd >= 0) {
+        close(fd);
+        fd = -1;
+    }
+}
+
+bool parseIpv4(const std::string& ip, uint32_t& hostOrderOut) {
+    int parts[4] = {0, 0, 0, 0};
+    int idx = 0;
+    int cur = 0;
+    bool any = false;
+    for (char c : ip) {
+        if (c >= '0' && c <= '9') {
+            cur = cur * 10 + (c - '0');
+            if (cur > 255) return false;
+            any = true;
+        } else if (c == '.') {
+            if (!any || idx >= 3) return false;
+            parts[idx++] = cur;
+            cur = 0;
+            any = false;
+        } else {
+            return false;
+        }
+    }
+    if (!any || idx != 3) return false;
+    parts[3] = cur;
+    hostOrderOut = (static_cast<uint32_t>(parts[0]) << 24) | (static_cast<uint32_t>(parts[1]) << 16) |
+                   (static_cast<uint32_t>(parts[2]) << 8) | static_cast<uint32_t>(parts[3]);
+    return true;
+}
+
+std::string peerKey(const std::string& ip, int port) {
+    return ip + ":" + std::to_string(port);
+}
+
+long long readU32(const std::string& s, size_t off) {
+    return (static_cast<long long>(static_cast<unsigned char>(s[off])) << 24) |
+           (static_cast<long long>(static_cast<unsigned char>(s[off + 1])) << 16) |
+           (static_cast<long long>(static_cast<unsigned char>(s[off + 2])) << 8) |
+           static_cast<long long>(static_cast<unsigned char>(s[off + 3]));
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Impl
+// ---------------------------------------------------------------------------
+
+struct TorrentStream::Impl {
+    struct Peer {
+        int fd = -1;
+        std::string addr;
+        int port = 0;
+        long long connectStartMs = 0;
+        long long lastRecvMs = 0;
+        long long lastBlockMs = 0;
+        bool handshaked = false;
+        bool supportsExt = false;
+        bool choking = true;
+        bool isSeed = false;
+        int theirUtMetadataId = 0;
+        int pendingMeta = -1;
+        std::set<int> metaRejected;
+        std::string inBuf;
+        std::string outBuf;
+        int curPiece = -1;
+        std::vector<unsigned char> curBuf;
+        std::set<int> pendingBlocks;
+        int nextBlock = 0;
+        int blocksTotal = 0;
+        int badPieces = 0;
+    };
+
+    struct PendingConnect {
+        int fd = -1;
+        std::string addr;
+        int port = 0;
+        long long startedMs = 0;
+    };
+
+    struct HttpClientState {
+        int fd = -1;
+        long long openedMs = 0;
+        std::string req;
+        std::string out;
+        size_t outSent = 0;
+        bool parsed = false;
+        bool headersDone = false;
+        bool headOnly = false;
+        bool streaming = false;
+        bool closeAfterHeaders = false;
+        long long start = 0;
+        long long end = -1;
+        long long next = 0;
+        long long bytesSent = 0;
+    };
+
+    struct CachedPiece {
+        std::vector<unsigned char> data;
+        long long lastUse = 0;
+    };
+
+    // Shared with the UI thread, guarded by mu.
+    mutable std::mutex mu;
+    Status shared;
+    std::vector<FileEntry> sharedFiles;
+    std::string sharedUrl;
+    int pendingSelectFile = -1;
+    bool selectRequested = false;
+
+    std::atomic<bool> stopFlag{false};
+    std::atomic<bool> activeFlag{false};
+    std::thread worker;
+
+    // Worker-only state.
+    TorrentInfo info;
+    std::string peerId;
+    int listenFd = -1;
+    int localPort = 0;
+    CurlHttpClient http;
+
+    std::vector<std::string> trackers;  // http(s) only
+    std::vector<std::pair<std::string, int>> candidates;
+    std::map<std::string, long long> triedAt;
+    long long lastAnnounceMs = 0;
+    std::map<std::string, long long> announceLoggedAt;
+
+    std::vector<Peer> peers;
+    std::vector<PendingConnect> connecting;
+    std::vector<HttpClientState> clients;
+
+    // Metadata (BEP 9).
+    bool metaDone = false;
+    bool metaInitFailed = false;
+    int metaSize = 0;
+    int metaPieceCount = 0;
+    std::vector<unsigned char> metaBuf;
+    std::vector<unsigned char> metaHave;
+    std::set<int> metaRequested;
+    std::map<int, long long> metaRequestedAt;
+
+    // Selected file and piece cache.
+    int fileIndex = -1;
+    long long fileSize = 0;
+    long long fileOffset = 0;
+    int firstPiece = 0;
+    int lastPiece = 0;
+    long long totalPiecesInFile = 0;
+    long long havePieces = 0;
+    std::vector<unsigned char> pieceHave;
+    std::vector<unsigned char> pieceReq;
+    std::map<int, CachedPiece> cache;
+    long long cacheBytes = 0;
+    long long fallbackCursor = 0;
+    std::vector<int> wantList;
+
+    // Stats.
+    long long lastProgressMs = 0;
+    long long bytesWindow = 0;
+    long long speedWindowStartMs = 0;
+    double speedKBps = 0.0;
+    long long lastStatusPushMs = 0;
+    std::string lastPhase;
+    std::string curPhase = "Starting";
+    int curPeers = 0;
+    int curSeeds = 0;
+    std::string fatalError;
+
+    Impl() { shared.phase = "Stopped"; }
+
+    ~Impl() {
+        stopFlag = true;
+        if (worker.joinable()) worker.join();
+    }
+
+    void resetSession();
+    void run(const std::string& input);
+    bool setupServer();
+    void closeServer();
+    bool loadSource(const std::string& raw, std::string& err);
+    void announceTrackers();
+    void addPeers(const std::vector<std::pair<std::string, int>>& list);
+    int livePeerCount() const;
+    void startConnects();
+    void sweepConnecting();
+    void openPeer(int fd, const std::string& addr, int port);
+    void dropPeer(Peer& p, const std::string& why);
+    void sweepPeers();
+    void closeClient(HttpClientState& c);
+    void sweepClients();
+    void handlePeerReadable(Peer& p, long long now);
+    void processPeerMessage(Peer& p, const PeerMessage& m, long long now);
+    void sendPeerWrites(Peer& p);
+    void acceptClients(long long now);
+    void handleClientReadable(HttpClientState& c, long long now);
+    void parseClientRequest(HttpClientState& c, long long now);
+    void sendClient(HttpClientState& c, long long now);
+    void initMeta(int size);
+    void scheduleMetadataRequests(long long now);
+    void expireMetaRequests(long long now);
+    bool checkMetadataReady();
+    bool setupSelectedFile(int idx);
+    std::vector<int> computeWantedPieces() const;
+    int findPieceForPeer() const;
+    void schedulePeers(long long now);
+    void requestMoreBlocks(Peer& p);
+    void releaseCurrentPiece(Peer& p);
+    bool pieceNeededNow(int piece) const;
+    bool commitPiece(int idx, std::vector<unsigned char>&& data);
+    void fail(const std::string& msg);
+    void cleanup();
+    void updatePhase(long long now);
+    void pushStatus(long long now);
+};
+
+void TorrentStream::Impl::resetSession() {
+    info = TorrentInfo();
+    peerId.clear();
+    trackers.clear();
+    candidates.clear();
+    triedAt.clear();
+    announceLoggedAt.clear();
+    lastAnnounceMs = 0;
+    peers.clear();
+    connecting.clear();
+    clients.clear();
+    metaDone = false;
+    metaInitFailed = false;
+    metaSize = 0;
+    metaPieceCount = 0;
+    metaBuf.clear();
+    metaHave.clear();
+    metaRequested.clear();
+    metaRequestedAt.clear();
+    fileIndex = -1;
+    fileSize = 0;
+    fileOffset = 0;
+    firstPiece = 0;
+    lastPiece = 0;
+    totalPiecesInFile = 0;
+    havePieces = 0;
+    pieceHave.clear();
+    pieceReq.clear();
+    cache.clear();
+    cacheBytes = 0;
+    fallbackCursor = 0;
+    wantList.clear();
+    lastProgressMs = 0;
+    bytesWindow = 0;
+    speedKBps = 0.0;
+    speedWindowStartMs = 0;
+    lastStatusPushMs = 0;
+    lastPhase.clear();
+    curPhase = "Starting";
+    curPeers = 0;
+    curSeeds = 0;
+    fatalError.clear();
+    listenFd = -1;
+    localPort = 0;
+}
+
+bool TorrentStream::Impl::setupServer() {
+    for (int i = 0; i < kPortTries; ++i) {
+        const int port = kDefaultPort + i;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) continue;
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        setNonBlocking(fd);
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<unsigned short>(port));
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            listen(fd, 8) == 0) {
+            listenFd = fd;
+            localPort = port;
+            applog::info("torrent", "local server listening on 127.0.0.1:" + std::to_string(port));
+            return true;
+        }
+        closeFd(fd);
+    }
+    return false;
+}
+
+void TorrentStream::Impl::closeServer() {
+    closeFd(listenFd);
+}
+
+bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
+    const std::string input = strutil::trim(raw);
+    const std::string lower = strutil::toLower(input);
+
+    if (lower.compare(0, 7, "magnet:") == 0) {
+        info = torrentFromMagnet(input);
+        if (!info.ok) {
+            err = info.error.empty() ? std::string("Bad magnet link") : info.error;
+            return false;
+        }
+    } else if (lower.compare(0, 7, "http://") == 0 || lower.compare(0, 8, "https://") == 0) {
+        applog::info("torrent", "fetching .torrent from " + applog::urlHost(input));
+        const HttpResponse r = http.get(input, {}, 15000, 20 * 1024 * 1024);
+        if (r.code != 200) {
+            err = "Torrent file download failed: " + describeHttp(r);
+            return false;
+        }
+        info = torrentFromTorrentBytes(r.body);
+        if (!info.ok) {
+            err = "Bad torrent file: " + (info.error.empty() ? std::string("parse error") : info.error);
+            return false;
+        }
+    } else {
+        std::string hex;
+        hex.reserve(input.size());
+        for (char c : input) hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        std::string bytes;
+        if (hex.size() != 40 || !hexToBytes(hex, bytes) || bytes.size() != 20) {
+            err = "Unsupported torrent link";
+            return false;
+        }
+        info = torrentFromMagnet("magnet:?xt=urn:btih:" + hex);
+        if (!info.ok) {
+            err = "Bad torrent link";
+            return false;
+        }
+    }
+
+    // Only plain HTTP(S) trackers are used (the Switch engine has no UDP tracker client).
+    for (const std::string& t : info.trackers) {
+        const std::string tl = strutil::toLower(strutil::trim(t));
+        if (tl.compare(0, 7, "http://") == 0 || tl.compare(0, 8, "https://") == 0) {
+            const std::string trimmed = strutil::trim(t);
+            if (std::find(trackers.begin(), trackers.end(), trimmed) == trackers.end()) {
+                trackers.push_back(trimmed);
+            }
+        }
+    }
+    if (trackers.empty()) {
+        trackers.push_back("http://tracker.openbittorrent.com:80/announce");
+        trackers.push_back("http://tracker.opentrackr.org:1337/announce");
+        applog::info("torrent", "no http(s) trackers in link; using fallback trackers");
+    }
+
+    // Peer id: "-VD0001-" + 12 random alphanumeric characters (20 bytes total).
+    static const char kChars[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    unsigned long long seed = static_cast<unsigned long long>(nowMs()) ^ 0x9E3779B97F4A7C15ULL;
+    peerId = "-VD0001-";
+    for (int i = 0; i < 12; ++i) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        peerId.push_back(kChars[(seed >> 33) % 36]);
+    }
+
+    applog::info("torrent", "source: " + (info.name.empty() ? std::string("(magnet)") : info.name) +
+                                ", hash " + info.infoHash.substr(0, 12) + "...");
+    return true;
+}
+
+void TorrentStream::Impl::announceTrackers() {
+    if (trackers.empty()) return;
+    const long long now = nowMs();
+    long long left = 16384;
+    if (info.totalLength > 0) {
+        left = info.totalLength - havePieces * info.pieceLength;
+        if (left < 0) left = 0;
+    }
+
+    int tried = 0;
+    for (const std::string& tr : trackers) {
+        if (stopFlag) break;
+        if (tried >= 4) break;
+        ++tried;
+        const std::string url = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, left);
+        if (url.empty()) continue;
+        const std::string host = applog::urlHost(tr);
+        const HttpResponse r = http.get(url, {}, kTrackerTimeoutMs, 2 * 1024 * 1024);
+
+        auto shouldLog = [&](bool important) {
+            auto it = announceLoggedAt.find(host);
+            if (it == announceLoggedAt.end() || now - it->second > 60000) {
+                announceLoggedAt[host] = now;
+                return true;
+            }
+            (void)important;
+            return false;
+        };
+
+        if (r.code != 200) {
+            if (shouldLog(true)) applog::warn("torrent", "tracker " + host + " -> " + describeHttp(r));
+            continue;
+        }
+        const AnnounceResult ar = parseTrackerResponse(r.body);
+        if (!ar.ok) {
+            if (shouldLog(true)) {
+                applog::warn("torrent", "tracker " + host + " -> " +
+                                          (ar.error.empty() ? std::string("bad response") : ar.error));
+            }
+            continue;
+        }
+        addPeers(ar.peers);
+        if (shouldLog(false)) {
+            std::string msg = "tracker " + host + ": " + std::to_string(ar.peers.size()) + " peers";
+            if (ar.seeders > 0) msg += ", " + std::to_string(ar.seeders) + " seeds";
+            msg += ", interval " + std::to_string(ar.intervalSec) + "s";
+            applog::info("torrent", msg);
+        }
+    }
+}
+
+int TorrentStream::Impl::livePeerCount() const {
+    int live = 0;
+    for (const Peer& p : peers) {
+        if (p.fd >= 0) ++live;
+    }
+    return live;
+}
+
+void TorrentStream::Impl::addPeers(const std::vector<std::pair<std::string, int>>& list) {
+    const long long now = nowMs();
+    for (const auto& pr : list) {
+        if (candidates.size() >= 150) break;
+        uint32_t host = 0;
+        if (!parseIpv4(pr.first, host) || pr.second <= 0 || pr.second > 65535) continue;
+        const std::string key = peerKey(pr.first, pr.second);
+        auto tit = triedAt.find(key);
+        if (tit != triedAt.end() && now - tit->second < 45000) continue;
+        bool dup = false;
+        for (const auto& c : candidates) {
+            if (c.first == pr.first && c.second == pr.second) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            for (const Peer& p : peers) {
+                if (p.fd >= 0 && p.addr == pr.first && p.port == pr.second) {
+                    dup = true;
+                    break;
+                }
+            }
+        }
+        if (!dup) {
+            for (const PendingConnect& pc : connecting) {
+                if (pc.fd >= 0 && pc.addr == pr.first && pc.port == pr.second) {
+                    dup = true;
+                    break;
+                }
+            }
+        }
+        if (!dup) candidates.push_back(pr);
+    }
+}
+
+void TorrentStream::Impl::startConnects() {
+    while (!stopFlag && !candidates.empty()) {
+        int live = 0;
+        for (const Peer& p : peers) {
+            if (p.fd >= 0) ++live;
+        }
+        if (live + static_cast<int>(connecting.size()) >= kMaxPeers) break;
+        if (static_cast<int>(connecting.size()) >= kMaxPendingConnects) break;
+
+        const auto pr = candidates.back();
+        candidates.pop_back();
+        const std::string key = peerKey(pr.first, pr.second);
+        triedAt[key] = nowMs();
+
+        uint32_t host = 0;
+        if (!parseIpv4(pr.first, host)) continue;
+
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) continue;
+        setNonBlocking(fd);
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<unsigned short>(pr.second));
+        addr.sin_addr.s_addr = htonl(host);
+
+        const int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+        if (rc == 0) {
+            openPeer(fd, pr.first, pr.second);
+            continue;
+        }
+        if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
+            PendingConnect pc;
+            pc.fd = fd;
+            pc.addr = pr.first;
+            pc.port = pr.second;
+            pc.startedMs = nowMs();
+            connecting.push_back(pc);
+            continue;
+        }
+        int tmp = fd;
+        closeFd(tmp);
+    }
+}
+
+void TorrentStream::Impl::sweepConnecting() {
+    const long long now = nowMs();
+    for (PendingConnect& pc : connecting) {
+        if (pc.fd >= 0 && now - pc.startedMs > 8000) closeFd(pc.fd);
+    }
+    connecting.erase(std::remove_if(connecting.begin(), connecting.end(),
+                                    [](const PendingConnect& pc) { return pc.fd < 0; }),
+                     connecting.end());
+}
+
+void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    Peer p;
+    p.fd = fd;
+    p.addr = addr;
+    p.port = port;
+    p.connectStartMs = nowMs();
+    p.lastRecvMs = p.connectStartMs;
+    p.lastBlockMs = p.connectStartMs;
+    p.outBuf = buildHandshake(info, peerId);
+    peers.push_back(std::move(p));
+}
+
+void TorrentStream::Impl::releaseCurrentPiece(Peer& p) {
+    if (p.curPiece >= 0) {
+        if (p.curPiece < static_cast<int>(pieceReq.size())) pieceReq[static_cast<size_t>(p.curPiece)] = 0;
+        p.curPiece = -1;
+    }
+    p.curBuf.clear();
+    p.pendingBlocks.clear();
+    p.nextBlock = 0;
+    p.blocksTotal = 0;
+}
+
+void TorrentStream::Impl::dropPeer(Peer& p, const std::string& why) {
+    if (p.fd < 0) return;
+    if (!why.empty() && p.handshaked) {
+        applog::warn("torrent", "peer " + p.addr + ":" + std::to_string(p.port) + " dropped: " + why);
+    }
+    closeFd(p.fd);
+    if (p.pendingMeta >= 0) {
+        metaRequested.erase(p.pendingMeta);
+        metaRequestedAt.erase(p.pendingMeta);
+        p.pendingMeta = -1;
+    }
+    releaseCurrentPiece(p);
+}
+
+void TorrentStream::Impl::sweepPeers() {
+    peers.erase(std::remove_if(peers.begin(), peers.end(), [](const Peer& p) { return p.fd < 0; }),
+                peers.end());
+}
+
+void TorrentStream::Impl::closeClient(HttpClientState& c) {
+    closeFd(c.fd);
+}
+
+void TorrentStream::Impl::sweepClients() {
+    clients.erase(std::remove_if(clients.begin(), clients.end(),
+                                 [](const HttpClientState& c) { return c.fd < 0; }),
+                  clients.end());
+}
+
+void TorrentStream::Impl::initMeta(int size) {
+    if (metaInitFailed) return;
+    if (size <= 0 || static_cast<size_t>(size) > kMaxMetadataBytes) {
+        metaInitFailed = true;
+        fail("Torrent metadata too large (" + std::to_string(size) + " bytes)");
+        return;
+    }
+    if (metaSize > 0) return;
+    metaSize = size;
+    metaPieceCount = (size + kMetaPieceBytes - 1) / kMetaPieceBytes;
+    metaBuf.assign(static_cast<size_t>(size), 0);
+    metaHave.assign(static_cast<size_t>(metaPieceCount), 0);
+    metaRequested.clear();
+    metaRequestedAt.clear();
+    applog::info("torrent", "metadata size " + std::to_string(size) + " bytes (" +
+                                std::to_string(metaPieceCount) + " pieces)");
+}
+
+void TorrentStream::Impl::scheduleMetadataRequests(long long now) {
+    if (metaPieceCount <= 0) return;
+    for (Peer& p : peers) {
+        if (p.fd < 0 || !p.handshaked || p.pendingMeta >= 0 || p.theirUtMetadataId <= 0) continue;
+        if (p.outBuf.size() > 256 * 1024) continue;
+        for (int i = 0; i < metaPieceCount; ++i) {
+            if (metaHave[static_cast<size_t>(i)]) continue;
+            if (metaRequested.count(i)) continue;
+            if (p.metaRejected.count(i)) continue;
+            p.outBuf += buildExtendedMsg(p.theirUtMetadataId, buildMetadataRequest(kOurUtMetadataId, i));
+            metaRequested.insert(i);
+            metaRequestedAt[i] = now;
+            p.pendingMeta = i;
+            break;
+        }
+    }
+}
+
+void TorrentStream::Impl::expireMetaRequests(long long now) {
+    for (auto it = metaRequestedAt.begin(); it != metaRequestedAt.end();) {
+        if (now - it->second > kMetaRequestTimeoutMs) {
+            const int piece = it->first;
+            it = metaRequestedAt.erase(it);
+            metaRequested.erase(piece);
+            for (Peer& p : peers) {
+                if (p.pendingMeta == piece) p.pendingMeta = -1;
+            }
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool TorrentStream::Impl::checkMetadataReady() {
+    if (metaPieceCount <= 0 || metaSize <= 0) return false;
+    for (int i = 0; i < metaPieceCount; ++i) {
+        if (!metaHave[static_cast<size_t>(i)]) return false;
+    }
+    const std::string raw(reinterpret_cast<const char*>(metaBuf.data()), metaBuf.size());
+    if (!applyMetadata(info, raw)) {
+        fail("Bad torrent metadata: " + (info.error.empty() ? std::string("parse error") : info.error));
+        return false;
+    }
+    applog::info("torrent", "metadata ok: " + info.name + ", " + std::to_string(info.totalLength) +
+                                " bytes, " + std::to_string(info.files.size()) + " files" +
+                                (info.hashVerified ? "" : " (HASH MISMATCH)"));
+    metaBuf.clear();
+    metaBuf.shrink_to_fit();
+    metaHave.clear();
+    metaRequested.clear();
+    metaRequestedAt.clear();
+    lastAnnounceMs = 0;  // announce again now that left/progress is known
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        shared.name = info.name;
+        shared.fileCount = static_cast<int>(info.files.size());
+    }
+    return true;
+}
+
+bool TorrentStream::Impl::setupSelectedFile(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(info.files.size()) || info.files[static_cast<size_t>(idx)].length <= 0) {
+        return false;
+    }
+    const long long fp = filePieceStart(info, idx);
+    const long long lp = filePieceEnd(info, idx);
+    if (fp < 0 || lp <= fp) return false;
+
+    fileIndex = idx;
+    fileSize = info.files[static_cast<size_t>(idx)].length;
+    fileOffset = info.files[static_cast<size_t>(idx)].offset;
+    firstPiece = static_cast<int>(fp);
+    lastPiece = static_cast<int>(lp);
+    totalPiecesInFile = lastPiece - firstPiece;
+    pieceHave.assign(static_cast<size_t>(info.pieceCount()), 0);
+    pieceReq.assign(static_cast<size_t>(info.pieceCount()), 0);
+    cache.clear();
+    cacheBytes = 0;
+    havePieces = 0;
+    fallbackCursor = 0;
+    wantList.clear();
+
+    for (Peer& p : peers) releaseCurrentPiece(p);
+    for (HttpClientState& c : clients) closeClient(c);
+
+    std::vector<FileEntry> list;
+    list.reserve(info.files.size());
+    for (int i = 0; i < static_cast<int>(info.files.size()); ++i) {
+        FileEntry fe;
+        fe.index = i;
+        fe.path = info.files[static_cast<size_t>(i)].path;
+        fe.size = info.files[static_cast<size_t>(i)].length;
+        fe.isVideo = guessVideoContentType(fe.path) != "application/octet-stream";
+        list.push_back(fe);
+    }
+
+    const long long now = nowMs();
+    lastProgressMs = now;
+    speedWindowStartMs = now;
+    bytesWindow = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        sharedFiles = list;
+        shared.fileIndex = fileIndex;
+        shared.fileCount = static_cast<int>(info.files.size());
+        shared.totalBytes = fileSize;
+        shared.progressPct = 0;
+        shared.downloadedBytes = 0;
+        sharedUrl = "http://127.0.0.1:" + std::to_string(localPort) + "/stream";
+    }
+    applog::info("torrent", "streaming file " + std::to_string(idx) + ": " +
+                                info.files[static_cast<size_t>(idx)].path + " (" +
+                                std::to_string(fileSize) + " bytes, pieces " +
+                                std::to_string(firstPiece) + "-" + std::to_string(lastPiece - 1) + ")");
+    return true;
+}
+
+std::vector<int> TorrentStream::Impl::computeWantedPieces() const {
+    std::vector<int> out;
+    if (fileIndex < 0 || info.pieceLength <= 0) return out;
+    int ahead = static_cast<int>((kReadAheadBytes + info.pieceLength - 1) / info.pieceLength) + 1;
+    if (ahead < 3) ahead = 3;
+    if (ahead > 64) ahead = 64;
+
+    std::set<int> seen;
+    auto addFrom = [&](long long cursor) {
+        if (cursor < 0 || cursor >= fileSize) cursor = 0;
+        const int p0 = static_cast<int>((fileOffset + cursor) / info.pieceLength);
+        for (int j = 0; j < ahead; ++j) {
+            int p = p0 + j;
+            if (p < firstPiece) p = firstPiece;
+            if (p >= lastPiece) break;
+            if (seen.insert(p).second) out.push_back(p);
+        }
+    };
+
+    std::vector<long long> cursors;
+    for (const HttpClientState& c : clients) {
+        if (c.fd >= 0 && c.streaming && c.next <= c.end) cursors.push_back(c.next);
+    }
+    if (cursors.empty()) {
+        addFrom(fallbackCursor);
+    } else {
+        std::sort(cursors.begin(), cursors.end());
+        for (long long cur : cursors) addFrom(cur);
+    }
+    return out;
+}
+
+int TorrentStream::Impl::findPieceForPeer() const {
+    for (int p : wantList) {
+        if (p >= firstPiece && p < lastPiece && !pieceHave[static_cast<size_t>(p)] &&
+            !pieceReq[static_cast<size_t>(p)]) {
+            return p;
+        }
+    }
+    if (lastPiece <= firstPiece) return -1;
+    int anchor = wantList.empty() ? firstPiece : wantList.back() + 1;
+    if (anchor > lastPiece) anchor = firstPiece;
+    for (int pass = 0; pass < 2; ++pass) {
+        const int from = pass == 0 ? anchor : firstPiece;
+        const int to = pass == 0 ? lastPiece : anchor;
+        for (int p = from; p < to; ++p) {
+            if (!pieceHave[static_cast<size_t>(p)] && !pieceReq[static_cast<size_t>(p)]) return p;
+        }
+    }
+    return -1;
+}
+
+void TorrentStream::Impl::requestMoreBlocks(Peer& p) {
+    if (p.curPiece < 0) return;
+    const int plen = pieceLengthAt(info, p.curPiece);
+    while (static_cast<int>(p.pendingBlocks.size()) < static_cast<int>(kPipelineBlocks) &&
+           p.nextBlock < p.blocksTotal) {
+        const int begin = p.nextBlock * kTorrentBlockSize;
+        int len = plen - begin;
+        if (len > kTorrentBlockSize) len = kTorrentBlockSize;
+        if (len > 0) {
+            p.outBuf += buildRequestMsg(p.curPiece, begin, len);
+            p.pendingBlocks.insert(p.nextBlock);
+        }
+        ++p.nextBlock;
+    }
+}
+
+void TorrentStream::Impl::schedulePeers(long long now) {
+    if (fileIndex < 0 || info.pieceLength <= 0) return;
+    for (Peer& p : peers) {
+        if (p.fd < 0 || !p.handshaked || p.choking || p.curPiece >= 0) continue;
+        if (p.outBuf.size() > 512 * 1024) continue;
+        const int piece = findPieceForPeer();
+        if (piece < 0) break;  // every piece of the file is cached or already assigned
+        const int plen = pieceLengthAt(info, piece);
+        if (plen <= 0) {
+            pieceHave[static_cast<size_t>(piece)] = 1;
+            continue;
+        }
+        pieceReq[static_cast<size_t>(piece)] = 1;
+        p.curPiece = piece;
+        p.curBuf.assign(static_cast<size_t>(plen), 0);
+        p.pendingBlocks.clear();
+        p.nextBlock = 0;
+        p.blocksTotal = (plen + kTorrentBlockSize - 1) / kTorrentBlockSize;
+        p.lastBlockMs = now;
+        requestMoreBlocks(p);
+    }
+}
+
+bool TorrentStream::Impl::pieceNeededNow(int piece) const {
+    if (info.pieceLength <= 0 || fileIndex < 0) return false;
+    auto protect = [&](long long cursor) {
+        if (cursor < 0 || cursor >= fileSize) return false;
+        const int p0 = static_cast<int>((fileOffset + cursor) / info.pieceLength);
+        return piece >= p0 && piece <= p0 + 2;
+    };
+    bool anyClient = false;
+    for (const HttpClientState& c : clients) {
+        if (c.fd >= 0 && c.streaming && c.next <= c.end) {
+            anyClient = true;
+            if (protect(c.next)) return true;
+        }
+    }
+    if (!anyClient && protect(fallbackCursor)) return true;
+    return false;
+}
+
+bool TorrentStream::Impl::commitPiece(int idx, std::vector<unsigned char>&& data) {
+    if (idx < 0 || idx >= static_cast<int>(pieceHave.size())) return false;
+    auto old = cache.find(idx);
+    if (old != cache.end()) {
+        cacheBytes -= static_cast<long long>(old->second.data.size());
+        if (pieceHave[static_cast<size_t>(idx)] && idx >= firstPiece && idx < lastPiece) --havePieces;
+        cache.erase(old);
+    }
+    const long long now = nowMs();
+    const long long pieceBytes = static_cast<long long>(data.size());
+    CachedPiece cp;
+    cp.data = std::move(data);
+    cp.lastUse = now;
+    cache.emplace(idx, std::move(cp));
+    cacheBytes += pieceBytes;
+    pieceHave[static_cast<size_t>(idx)] = 1;
+    if (idx >= firstPiece && idx < lastPiece) ++havePieces;
+    bytesWindow += pieceBytes;
+    lastProgressMs = now;
+
+    // Evict least recently used pieces that no active reader needs right now.
+    while (cacheBytes > kCacheCapBytes) {
+        int victim = -1;
+        long long oldest = 0;
+        for (const auto& kv : cache) {
+            if (kv.first == idx) continue;
+            if (pieceNeededNow(kv.first)) continue;
+            if (victim < 0 || kv.second.lastUse < oldest) {
+                victim = kv.first;
+                oldest = kv.second.lastUse;
+            }
+        }
+        if (victim < 0) break;
+        auto vit = cache.find(victim);
+        cacheBytes -= static_cast<long long>(vit->second.data.size());
+        if (pieceHave[static_cast<size_t>(victim)] && victim >= firstPiece && victim < lastPiece) {
+            --havePieces;
+        }
+        pieceHave[static_cast<size_t>(victim)] = 0;
+        cache.erase(vit);
+    }
+    return true;
+}
+
+void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
+    char buf[16384];
+    for (;;) {
+        const ssize_t n = recv(p.fd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            p.inBuf.append(buf, static_cast<size_t>(n));
+            p.lastRecvMs = now;
+            if (p.inBuf.size() > 2 * 1024 * 1024) {
+                dropPeer(p, "buffer overflow");
+                return;
+            }
+            continue;
+        }
+        if (n == 0) {
+            dropPeer(p, "closed");
+            return;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        if (errno == EINTR) continue;
+        dropPeer(p, "recv error");
+        return;
+    }
+
+    if (!p.handshaked) {
+        if (p.inBuf.size() < 68) return;
+        const std::string hs = p.inBuf.substr(0, 68);
+        if (!parseHandshake(hs, info.infoHash)) {
+            dropPeer(p, "bad handshake");
+            return;
+        }
+        p.supportsExt = handshakeSupportsExtended(hs);
+        p.inBuf.erase(0, 68);
+        p.handshaked = true;
+        p.lastBlockMs = now;
+        if (p.supportsExt) {
+            p.outBuf += buildExtendedMsg(0, buildExtHandshake(kOurUtMetadataId, metaSize > 0 ? metaSize : -1));
+        }
+        p.outBuf += buildInterestedMsg();
+        int live = 0;
+        for (const Peer& q : peers) {
+            if (q.fd >= 0 && q.handshaked) ++live;
+        }
+        applog::info("torrent", "peer ready " + p.addr + ":" + std::to_string(p.port) + " (" +
+                                    std::to_string(live) + " connected" +
+                                    (p.supportsExt ? ", ext" : "") + ")");
+    }
+
+    while (p.fd >= 0) {
+        PeerMessage m;
+        const size_t consumed = tryParsePeerMessage(p.inBuf, m);
+        if (consumed == 0) break;
+        if (m.id == -2) {
+            dropPeer(p, "bad message length");
+            return;
+        }
+        p.inBuf.erase(0, consumed);
+        processPeerMessage(p, m, now);
+        if (p.fd < 0) return;
+    }
+}
+
+void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long long now) {
+    switch (m.id) {
+        case 0:  // choke
+            p.choking = true;
+            releaseCurrentPiece(p);
+            break;
+        case 1:  // unchoke
+            p.choking = false;
+            p.lastBlockMs = now;
+            break;
+        case 4:  // have: we do not track per-peer bitfields
+            break;
+        case 5: {  // bitfield: only used to count seeds
+            if (metaDone && info.pieceCount() > 0 && !p.isSeed) {
+                bool all = static_cast<int>(m.payload.size()) * 8 >= info.pieceCount();
+                for (int i = 0; all && i < info.pieceCount(); ++i) {
+                    if (!(static_cast<unsigned char>(m.payload[static_cast<size_t>(i) / 8]) &
+                          (0x80u >> (i % 8)))) {
+                        all = false;
+                    }
+                }
+                p.isSeed = all;
+            }
+            break;
+        }
+        case 6:  // request from the peer: we never upload
+            break;
+        case 7: {  // piece data
+            if (m.payload.size() < 8) break;
+            const long long index = readU32(m.payload, 0);
+            const long long begin = readU32(m.payload, 4);
+            if (p.curPiece < 0 || index != p.curPiece) break;
+            if (begin < 0 || begin % kTorrentBlockSize != 0 ||
+                begin >= static_cast<long long>(p.curBuf.size())) {
+                break;
+            }
+            const int blockIdx = static_cast<int>(begin / kTorrentBlockSize);
+            if (!p.pendingBlocks.count(blockIdx)) break;
+            const size_t off = static_cast<size_t>(begin);
+            size_t len = m.payload.size() - 8;
+            if (off + len > p.curBuf.size()) len = p.curBuf.size() - off;
+            if (len > 0) memcpy(p.curBuf.data() + off, m.payload.data() + 8, len);
+            p.pendingBlocks.erase(blockIdx);
+            p.lastBlockMs = now;
+
+            if (p.nextBlock >= p.blocksTotal && p.pendingBlocks.empty()) {
+                const int piece = p.curPiece;
+                std::string data(reinterpret_cast<const char*>(p.curBuf.data()), p.curBuf.size());
+                std::vector<unsigned char> pieceData = std::move(p.curBuf);
+                p.curPiece = -1;
+                p.pendingBlocks.clear();
+                p.curBuf.clear();
+                p.nextBlock = 0;
+                p.blocksTotal = 0;
+                if (piece >= 0 && piece < static_cast<int>(pieceReq.size())) {
+                    pieceReq[static_cast<size_t>(piece)] = 0;
+                }
+                if (verifyPiece(info, piece, data)) {
+                    p.badPieces = 0;
+                    commitPiece(piece, std::move(pieceData));
+                } else {
+                    ++p.badPieces;
+                    applog::warn("torrent", "piece " + std::to_string(piece) +
+                                                " failed SHA-1 from " + p.addr + ":" + std::to_string(p.port));
+                    if (p.badPieces >= 2) dropPeer(p, "bad pieces");
+                }
+            } else {
+                requestMoreBlocks(p);
+            }
+            break;
+        }
+        case 20: {  // extended protocol (BEP 10)
+            if (m.payload.empty()) break;
+            const int extId = static_cast<unsigned char>(m.payload[0]);
+            const std::string sub = m.payload.substr(1);
+            if (extId == 0) {
+                int theirId = 0;
+                int theirSize = 0;
+                bool has = false;
+                if (parseExtHandshakeBytes(sub, theirId, theirSize, has)) {
+                    p.supportsExt = true;
+                    p.theirUtMetadataId = has ? theirId : 0;
+                    if (theirSize > 0 && !metaDone && metaSize == 0) initMeta(theirSize);
+                }
+            } else if (extId == kOurUtMetadataId && !metaDone) {
+                const MetadataPiece mp = parseMetadataMessage(sub);
+                if (!mp.ok) break;
+                if (mp.msgType == 1) {
+                    if (metaSize == 0 && mp.totalSize > 0) initMeta(mp.totalSize);
+                    if (metaSize > 0 && mp.piece >= 0 && mp.piece < metaPieceCount) {
+                        const size_t off = static_cast<size_t>(mp.piece) * kMetaPieceBytes;
+                        if (off < static_cast<size_t>(metaSize)) {
+                            size_t len = mp.data.size();
+                            if (off + len > static_cast<size_t>(metaSize)) {
+                                len = static_cast<size_t>(metaSize) - off;
+                            }
+                            if (len > 0) memcpy(metaBuf.data() + off, mp.data.data(), len);
+                            metaHave[static_cast<size_t>(mp.piece)] = 1;
+                            lastProgressMs = now;
+                            metaRequested.erase(mp.piece);
+                            metaRequestedAt.erase(mp.piece);
+                            if (p.pendingMeta == mp.piece) p.pendingMeta = -1;
+                        }
+                    }
+                } else if (mp.msgType == 2) {
+                    if (p.pendingMeta >= 0) {
+                        const int rejected = p.pendingMeta;
+                        p.metaRejected.insert(rejected);
+                        metaRequested.erase(rejected);
+                        metaRequestedAt.erase(rejected);
+                        p.pendingMeta = -1;
+                    }
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void TorrentStream::Impl::sendPeerWrites(Peer& p) {
+    while (p.fd >= 0 && !p.outBuf.empty()) {
+        const ssize_t n = send(p.fd, p.outBuf.data(), p.outBuf.size(), 0);
+        if (n > 0) {
+            p.outBuf.erase(0, static_cast<size_t>(n));
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        if (n < 0 && errno == EINTR) continue;
+        dropPeer(p, "send error");
+        return;
+    }
+}
+
+void TorrentStream::Impl::acceptClients(long long now) {
+    for (int i = 0; i < 4; ++i) {
+        struct sockaddr_in addr;
+        socklen_t alen = sizeof(addr);
+        const int fd = accept(listenFd, reinterpret_cast<struct sockaddr*>(&addr), &alen);
+        if (fd < 0) break;
+        int live = 0;
+        for (const HttpClientState& c : clients) {
+            if (c.fd >= 0) ++live;
+        }
+        if (live >= kMaxHttpClients) {
+            int tmp = fd;
+            closeFd(tmp);
+            continue;
+        }
+        setNonBlocking(fd);
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        HttpClientState c;
+        c.fd = fd;
+        c.openedMs = now;
+        clients.push_back(std::move(c));
+    }
+}
+
+void TorrentStream::Impl::handleClientReadable(HttpClientState& c, long long now) {
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = recv(c.fd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            c.req.append(buf, static_cast<size_t>(n));
+            if (c.req.find("\r\n\r\n") != std::string::npos || c.req.size() > 16384) {
+                parseClientRequest(c, now);
+                return;
+            }
+            continue;
+        }
+        if (n == 0) {
+            closeClient(c);
+            return;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+        if (errno == EINTR) continue;
+        closeClient(c);
+        return;
+    }
+}
+
+void TorrentStream::Impl::parseClientRequest(HttpClientState& c, long long now) {
+    const size_t lineEnd = c.req.find("\r\n");
+    const std::string line = c.req.substr(0, lineEnd == std::string::npos ? c.req.size() : lineEnd);
+    c.parsed = true;
+    c.outSent = 0;
+
+    const size_t sp1 = line.find(' ');
+    if (sp1 == std::string::npos) {
+        c.out = buildHttpErrorResponse(400, "Bad Request", "");
+        c.closeAfterHeaders = true;
+        return;
+    }
+    const std::string method = line.substr(0, sp1);
+    const size_t sp2 = line.find(' ', sp1 + 1);
+    const std::string path = line.substr(sp1 + 1, sp2 == std::string::npos ? std::string::npos : sp2 - sp1 - 1);
+    c.headOnly = (method == "HEAD");
+    if (method != "GET" && method != "HEAD") {
+        c.out = buildHttpErrorResponse(405, "Method Not Allowed", "");
+        c.closeAfterHeaders = true;
+        return;
+    }
+    const std::string pathOnly = path.substr(0, path.find('?'));
+    if (pathOnly != "/stream" && pathOnly != "/") {
+        c.out = buildHttpErrorResponse(404, "Not Found", "");
+        c.closeAfterHeaders = true;
+        return;
+    }
+
+    std::string rangeHeader;
+    size_t pos = (lineEnd == std::string::npos) ? c.req.size() : lineEnd + 2;
+    while (pos < c.req.size()) {
+        const size_t e = c.req.find("\r\n", pos);
+        if (e == std::string::npos || e == pos) break;
+        const std::string hline = c.req.substr(pos, e - pos);
+        const size_t colon = hline.find(':');
+        if (colon != std::string::npos) {
+            const std::string name = strutil::toLower(strutil::trim(hline.substr(0, colon)));
+            if (name == "range") rangeHeader = strutil::trim(hline.substr(colon + 1));
+        }
+        pos = e + 2;
+    }
+    c.req.clear();
+
+    if (fileIndex < 0 || fileSize <= 0 || fileIndex >= static_cast<int>(info.files.size())) {
+        c.out = buildHttpErrorResponse(503, "Service Unavailable", "Metadata not ready");
+        c.closeAfterHeaders = true;
+        return;
+    }
+    const std::string ct = guessVideoContentType(info.files[static_cast<size_t>(fileIndex)].path);
+    if (c.headOnly) {
+        c.out = buildHttpFullResponseHeaders(fileSize, ct);
+        c.closeAfterHeaders = true;
+        return;
+    }
+    if (!rangeHeader.empty()) {
+        const ByteRange br = parseHttpRange(rangeHeader, fileSize);
+        if (!br.valid) {
+            c.out = buildHttpErrorResponse(416, "Range Not Satisfiable", "");
+            c.closeAfterHeaders = true;
+            return;
+        }
+        c.start = br.start;
+        c.end = br.end;
+        c.next = br.start;
+        c.streaming = true;
+        c.out = buildHttpRangeResponseHeaders(br.start, br.end, fileSize, ct);
+        applog::info("torrent", "http stream range " + std::to_string(br.start) + "-" +
+                                    std::to_string(br.end) + " of " + std::to_string(fileSize));
+    } else {
+        c.start = 0;
+        c.end = fileSize - 1;
+        c.next = 0;
+        c.streaming = true;
+        c.out = buildHttpFullResponseHeaders(fileSize, ct);
+        applog::info("torrent", "http stream full " + std::to_string(fileSize) + " bytes");
+    }
+    lastProgressMs = now;  // the stall clock starts with each request
+}
+
+void TorrentStream::Impl::sendClient(HttpClientState& c, long long now) {
+    if (!c.headersDone) {
+        while (c.outSent < c.out.size()) {
+            const ssize_t n = send(c.fd, c.out.data() + c.outSent, c.out.size() - c.outSent, 0);
+            if (n > 0) {
+                c.outSent += static_cast<size_t>(n);
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+            if (n < 0 && errno == EINTR) continue;
+            closeClient(c);
+            return;
+        }
+        c.headersDone = true;
+        c.out.clear();
+        if (c.closeAfterHeaders || !c.streaming) {
+            closeClient(c);
+            return;
+        }
+    }
+    if (!c.streaming) return;
+
+    const int pieceLen = static_cast<int>(info.pieceLength);
+    if (pieceLen <= 0) return;
+    while (c.next <= c.end) {
+        const long long g = fileOffset + c.next;
+        const int piece = static_cast<int>(g / pieceLen);
+        const size_t off = static_cast<size_t>(g % pieceLen);
+        auto it = cache.find(piece);
+        if (it == cache.end() || off >= it->second.data.size()) break;  // wait for this piece
+
+        long long remaining = c.end - c.next + 1;
+        size_t chunk = it->second.data.size() - off;
+        if (static_cast<long long>(chunk) > remaining) chunk = static_cast<size_t>(remaining);
+        if (chunk > 32768) chunk = 32768;
+
+        const ssize_t n = send(c.fd, it->second.data.data() + off, chunk, 0);
+        if (n > 0) {
+            c.next += n;
+            c.bytesSent += n;
+            it->second.lastUse = now;
+            fallbackCursor = c.next;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        if (n < 0 && errno == EINTR) continue;
+        closeClient(c);
+        return;
+    }
+    if (c.next > c.end) closeClient(c);
+}
+
+void TorrentStream::Impl::fail(const std::string& msg) {
+    if (!fatalError.empty()) return;
+    fatalError = msg;
+    applog::error("torrent", msg);
+    std::lock_guard<std::mutex> lock(mu);
+    shared.phase = "Error";
+    shared.error = msg;
+}
+
+void TorrentStream::Impl::cleanup() {
+    closeServer();
+    for (Peer& p : peers) {
+        if (p.fd >= 0) closeFd(p.fd);
+    }
+    peers.clear();
+    for (PendingConnect& pc : connecting) {
+        if (pc.fd >= 0) closeFd(pc.fd);
+    }
+    connecting.clear();
+    for (HttpClientState& c : clients) {
+        if (c.fd >= 0) closeFd(c.fd);
+    }
+    clients.clear();
+    cache.clear();
+    cacheBytes = 0;
+    pieceHave.clear();
+    pieceReq.clear();
+    candidates.clear();
+    metaBuf.clear();
+    metaHave.clear();
+    metaRequested.clear();
+    metaRequestedAt.clear();
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        sharedUrl.clear();
+    }
+    applog::info("torrent", "stopped");
+}
+
+void TorrentStream::Impl::updatePhase(long long now) {
+    if (now - speedWindowStartMs >= 1000) {
+        speedKBps = static_cast<double>(bytesWindow) * 1000.0 /
+                    static_cast<double>(now - speedWindowStartMs) / 1024.0;
+        bytesWindow = 0;
+        speedWindowStartMs = now;
+    }
+
+    bool anyClient = false;
+    bool waiting = false;
+    bool sentAny = false;
+    for (const HttpClientState& c : clients) {
+        if (c.fd < 0 || !c.parsed || !c.streaming || c.closeAfterHeaders) continue;
+        if (!c.headersDone) continue;
+        anyClient = true;
+        if (c.bytesSent > 0) sentAny = true;
+        if (c.next <= c.end) {
+            const long long g = fileOffset + c.next;
+            const long long piece = g / info.pieceLength;
+            if (piece < 0 || piece >= static_cast<long long>(pieceHave.size()) ||
+                !pieceHave[static_cast<size_t>(piece)]) {
+                waiting = true;
+            }
+        }
+    }
+
+    int livePeers = 0;
+    int seedCount = 0;
+    for (const Peer& p : peers) {
+        if (p.fd >= 0 && p.handshaked) {
+            ++livePeers;
+            if (p.isSeed) ++seedCount;
+        }
+    }
+
+    std::string phase;
+    if (!fatalError.empty()) {
+        phase = "Error";
+    } else if (!metaDone || fileIndex < 0) {
+        phase = (now - lastProgressMs > 25000 && livePeers == 0) ? "Stalled" : "Fetching metadata";
+    } else if (waiting && now - lastProgressMs > kStallMs) {
+        phase = "Stalled";
+    } else if (anyClient) {
+        phase = sentAny ? "Streaming" : "Buffering";
+    } else if (livePeers == 0) {
+        phase = "Connecting peers";
+    } else {
+        phase = "Buffering";
+    }
+
+    curPhase = phase;
+    curPeers = livePeers;
+    curSeeds = seedCount;
+
+    if (phase != lastPhase) {
+        lastPhase = phase;
+        if (phase != "Error" && phase != "Stopped") {
+            applog::info("torrent", "phase: " + phase + " (peers " + std::to_string(livePeers) +
+                                        ", speed " + std::to_string(static_cast<int>(speedKBps)) +
+                                        " KB/s, " + std::to_string(havePieces) + "/" +
+                                        std::to_string(totalPiecesInFile) + " pieces)");
+        }
+    }
+}
+
+void TorrentStream::Impl::pushStatus(long long now) {
+    if (now - lastStatusPushMs < 250) return;
+    lastStatusPushMs = now;
+    int pct = 0;
+    long long dl = 0;
+    if (totalPiecesInFile > 0) {
+        pct = static_cast<int>((havePieces * 100 + totalPiecesInFile / 2) / totalPiecesInFile);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        dl = havePieces * info.pieceLength;
+        if (dl > fileSize) dl = fileSize;
+    }
+    std::lock_guard<std::mutex> lock(mu);
+    if (!fatalError.empty()) {
+        shared.phase = "Error";
+    } else {
+        shared.phase = curPhase;
+    }
+    shared.peers = curPeers;
+    shared.seeds = curSeeds;
+    shared.progressPct = pct;
+    shared.speedKBps = speedKBps;
+    shared.downloadedBytes = dl;
+    shared.totalBytes = fileSize;
+    shared.fileIndex = fileIndex;
+    shared.fileCount = static_cast<int>(info.files.size());
+}
+
+void TorrentStream::Impl::run(const std::string& input) {
+    resetSession();
+    if (!setupServer()) {
+        fail("Local server failed to start (port " + std::to_string(kDefaultPort) + ")");
+        cleanup();
+        activeFlag = false;
+        return;
+    }
+    std::string err;
+    if (!loadSource(input, err)) {
+        fail(err);
+        cleanup();
+        activeFlag = false;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        shared.name = info.name;
+        shared.fileCount = static_cast<int>(info.files.size());
+    }
+
+    metaDone = (info.pieceLength > 0);
+    if (metaDone) {
+        const int pick = info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
+        if (!setupSelectedFile(pick)) {
+            fail("No playable file in torrent");
+            cleanup();
+            activeFlag = false;
+            return;
+        }
+    }
+
+    lastProgressMs = nowMs();
+    speedWindowStartMs = lastProgressMs;
+
+    while (!stopFlag && fatalError.empty()) {
+        const long long now = nowMs();
+
+        // A file switch asked for by the UI thread.
+        int sel = -1;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (selectRequested) {
+                sel = pendingSelectFile;
+                selectRequested = false;
+            }
+        }
+        if (sel >= 0 && sel != fileIndex && metaDone) {
+            if (sel < static_cast<int>(info.files.size()) && setupSelectedFile(sel)) {
+                applog::info("torrent", "switched to file " + std::to_string(sel) + ": " +
+                                            info.files[static_cast<size_t>(sel)].path);
+            }
+        }
+
+        if (lastAnnounceMs == 0 || now - lastAnnounceMs >= kAnnounceEveryMs) {
+            announceTrackers();
+            lastAnnounceMs = nowMs();
+        }
+        startConnects();
+
+        // One poll() pass over everything this thread owns.
+        struct Ref {
+            int kind;  // 0 listen, 1 peer, 2 connect, 3 client
+            int idx;
+        };
+        std::vector<struct pollfd> fds;
+        std::vector<Ref> refs;
+        fds.reserve(2 + peers.size() + connecting.size() + clients.size());
+        refs.reserve(fds.capacity());
+        if (listenFd >= 0) {
+            struct pollfd pfd;
+            pfd.fd = listenFd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            fds.push_back(pfd);
+            refs.push_back({0, 0});
+        }
+        for (int i = 0; i < static_cast<int>(connecting.size()); ++i) {
+            if (connecting[static_cast<size_t>(i)].fd < 0) continue;
+            struct pollfd pfd;
+            pfd.fd = connecting[static_cast<size_t>(i)].fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            fds.push_back(pfd);
+            refs.push_back({2, i});
+        }
+        for (int i = 0; i < static_cast<int>(peers.size()); ++i) {
+            if (peers[static_cast<size_t>(i)].fd < 0) continue;
+            struct pollfd pfd;
+            pfd.fd = peers[static_cast<size_t>(i)].fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            fds.push_back(pfd);
+            refs.push_back({1, i});
+        }
+        for (int i = 0; i < static_cast<int>(clients.size()); ++i) {
+            if (clients[static_cast<size_t>(i)].fd < 0 || clients[static_cast<size_t>(i)].parsed) continue;
+            struct pollfd pfd;
+            pfd.fd = clients[static_cast<size_t>(i)].fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            fds.push_back(pfd);
+            refs.push_back({3, i});
+        }
+
+        const int pr = poll(fds.data(), static_cast<nfds_t>(fds.size()), 20);
+        if (pr > 0) {
+            for (size_t k = 0; k < fds.size() && !stopFlag; ++k) {
+                const short re = fds[k].revents;
+                if (re == 0) continue;
+                const Ref r = refs[k];
+                if (r.kind == 0) {
+                    if ((re & POLLIN) && listenFd >= 0) acceptClients(now);
+                } else if (r.kind == 2) {
+                    if (r.idx >= static_cast<int>(connecting.size())) continue;
+                    PendingConnect& pc = connecting[static_cast<size_t>(r.idx)];
+                    if (pc.fd < 0) continue;
+                    int soErr = 0;
+                    socklen_t len = sizeof(soErr);
+                    if (getsockopt(pc.fd, SOL_SOCKET, SO_ERROR, &soErr, &len) < 0) soErr = errno;
+                    if (soErr == 0) {
+                        const int fd = pc.fd;
+                        pc.fd = -1;
+                        openPeer(fd, pc.addr, pc.port);
+                    } else {
+                        closeFd(pc.fd);
+                    }
+                } else if (r.kind == 1) {
+                    if (r.idx >= static_cast<int>(peers.size())) continue;
+                    Peer& p = peers[static_cast<size_t>(r.idx)];
+                    if (p.fd < 0) continue;
+                    if (re & (POLLERR | POLLHUP | POLLNVAL)) {
+                        if (re & POLLIN) handlePeerReadable(p, now);
+                        else dropPeer(p, "connection closed");
+                    } else if (re & POLLIN) {
+                        handlePeerReadable(p, now);
+                    }
+                } else {
+                    if (r.idx >= static_cast<int>(clients.size())) continue;
+                    HttpClientState& c = clients[static_cast<size_t>(r.idx)];
+                    if (c.fd < 0) continue;
+                    if (re & (POLLERR | POLLHUP | POLLNVAL)) {
+                        if (re & POLLIN) handleClientReadable(c, now);
+                        else closeClient(c);
+                    } else if (re & POLLIN) {
+                        handleClientReadable(c, now);
+                    }
+                }
+            }
+        }
+
+        // Flush outgoing peer data (handshakes, requests).
+        for (Peer& p : peers) {
+            if (p.fd >= 0) sendPeerWrites(p);
+        }
+        // Serve HTTP clients from the piece cache.
+        for (HttpClientState& c : clients) {
+            if (c.fd >= 0 && c.parsed) sendClient(c, now);
+        }
+
+        // Timeouts.
+        for (Peer& p : peers) {
+            if (p.fd < 0) continue;
+            if (!p.handshaked && now - p.connectStartMs > kConnectTimeoutMs) {
+                dropPeer(p, "handshake timeout");
+                continue;
+            }
+            if (p.handshaked && !p.pendingBlocks.empty() && now - p.lastBlockMs > kBlockStallMs) {
+                dropPeer(p, "block timeout");
+                continue;
+            }
+            if (p.handshaked && p.curPiece < 0 && p.pendingMeta < 0 && now - p.lastRecvMs > kPeerIdleMs) {
+                dropPeer(p, "idle");
+                continue;
+            }
+        }
+        for (HttpClientState& c : clients) {
+            if (c.fd >= 0 && !c.parsed && now - c.openedMs > 10000) closeClient(c);
+        }
+
+        if (!metaDone) {
+            scheduleMetadataRequests(now);
+            expireMetaRequests(now);
+            if (checkMetadataReady()) {
+                metaDone = true;
+                const int pick = info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
+                if (!setupSelectedFile(pick)) {
+                    fail("No playable file in torrent");
+                    break;
+                }
+            }
+        } else if (fileIndex >= 0 && fatalError.empty()) {
+            wantList = computeWantedPieces();
+            schedulePeers(now);
+        }
+
+        sweepPeers();
+        sweepClients();
+        sweepConnecting();
+
+        updatePhase(now);
+        pushStatus(now);
+    }
+
+    cleanup();
+    if (fatalError.empty()) {
+        std::lock_guard<std::mutex> lock(mu);
+        shared.phase = "Stopped";
+        shared.peers = 0;
+        shared.speedKBps = 0.0;
+    }
+    activeFlag = false;
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+TorrentStream& TorrentStream::instance() {
+    static TorrentStream instance;
+    return instance;
+}
+
+TorrentStream::TorrentStream() : impl_(new Impl()) {}
+
+TorrentStream::~TorrentStream() {
+    stop();
+}
+
+bool TorrentStream::start(const std::string& magnetOrTorrentUrl, std::string& err) {
+    stop();
+    const std::string input = strutil::trim(magnetOrTorrentUrl);
+    if (input.empty()) {
+        err = "Empty torrent link";
+        return false;
+    }
+    const std::string lower = strutil::toLower(input);
+    const bool isMagnet = lower.compare(0, 7, "magnet:") == 0;
+    const bool isUrl = lower.compare(0, 7, "http://") == 0 || lower.compare(0, 8, "https://") == 0;
+    bool isHash = input.size() == 40;
+    if (isHash) {
+        std::string bytes;
+        if (!hexToBytes(input, bytes) || bytes.size() != 20) isHash = false;
+    }
+    if (!isMagnet && !isUrl && !isHash) {
+        err = "Unsupported torrent link";
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->mu);
+        impl_->shared = Status();
+        impl_->shared.phase = "Starting";
+        impl_->sharedFiles.clear();
+        impl_->sharedUrl.clear();
+        impl_->pendingSelectFile = -1;
+        impl_->selectRequested = false;
+    }
+    impl_->stopFlag = false;
+    impl_->activeFlag = true;
+    impl_->worker = std::thread([this, input]() { impl_->run(input); });
+    return true;
+}
+
+void TorrentStream::stop() {
+    if (!impl_) return;
+    impl_->stopFlag = true;
+    if (impl_->worker.joinable()) impl_->worker.join();
+    impl_->activeFlag = false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->sharedUrl.clear();
+    if (impl_->shared.phase != "Error" && impl_->shared.phase != "Stopped") {
+        impl_->shared.phase = "Stopped";
+    }
+    impl_->shared.peers = 0;
+    impl_->shared.speedKBps = 0.0;
+}
+
+bool TorrentStream::active() const {
+    return impl_ && impl_->activeFlag.load();
+}
+
+std::string TorrentStream::streamUrl() const {
+    if (!impl_) return "";
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->sharedUrl;
+}
+
+TorrentStream::Status TorrentStream::status() const {
+    if (!impl_) return Status();
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->shared;
+}
+
+std::vector<TorrentStream::FileEntry> TorrentStream::files() const {
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->sharedFiles;
+}
+
+bool TorrentStream::selectFile(int index) {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (index < 0 || index >= static_cast<int>(impl_->sharedFiles.size())) return false;
+    if (impl_->sharedFiles[static_cast<size_t>(index)].size <= 0) return false;
+    if (!impl_->activeFlag.load()) return false;
+    impl_->pendingSelectFile = index;
+    impl_->selectRequested = true;
+    return true;
+}

@@ -23,4 +23,11 @@ public:
                        const std::vector<Header>& headers = {},
                        long timeoutMs = 12000,
                        size_t maxBytes = 2047) override;
+
+    HttpResponse post(const std::string& url,
+                      const std::string& body,
+                      const std::string& contentType = "application/json",
+                      const std::vector<Header>& headers = {},
+                      long timeoutMs = 15000,
+                      size_t maxBytes = 8 * 1024 * 1024) override;
 };

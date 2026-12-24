@@ -44,3 +44,6 @@ local.properties
 /.idea/AndroidProjectSystem.xml
 /.idea/misc.xml
 *.apk
+
+# Switch host test build outputs
+switch/tests/build_*/

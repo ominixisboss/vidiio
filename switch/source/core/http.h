@@ -42,4 +42,18 @@ public:
                                const std::vector<Header>& headers = {},
                                long timeoutMs = 12000,
                                size_t maxBytes = 2047) = 0;
+
+    // POST a body (JSON by default) and return the whole response body (capped at maxBytes).
+    // The default implementation reports "POST not supported" so old mocks still compile.
+    virtual HttpResponse post(const std::string& url,
+                              const std::string& body,
+                              const std::string& contentType = "application/json",
+                              const std::vector<Header>& headers = {},
+                              long timeoutMs = 15000,
+                              size_t maxBytes = 8 * 1024 * 1024) {
+        (void)url; (void)body; (void)contentType; (void)headers; (void)timeoutMs; (void)maxBytes;
+        HttpResponse r;
+        r.error = "POST not supported";
+        return r;
+    }
 };

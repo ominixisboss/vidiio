@@ -104,6 +104,26 @@ std::vector<MediaItem> fetchCatalog(HttpClient& http,
     return items;
 }
 
+std::vector<MediaItem> fetchCatalogGenre(HttpClient& http,
+                                         const std::string& type,
+                                         const std::string& catalogId,
+                                         const std::string& genre) {
+    const std::string g = strutil::trim(genre);
+    std::string url = std::string(kBase) + "/catalog/" + type + "/" + catalogId;
+    if (!g.empty()) url += "/genre=" + strutil::urlEncode(g);
+    url += ".json";
+
+    HttpResponse r = http.get(url, {}, 8000);
+    if (r.code < 200 || r.code > 299) {
+        applog::warn("cinemeta", "catalog " + type + " failed: " + describeHttp(r) + " " + url);
+        return {};
+    }
+    std::vector<MediaItem> items = parseCatalogResponse(r.body);
+    applog::info("cinemeta", "catalog " + type + " (" + g + "): " + std::to_string(items.size()) +
+                                 " items");
+    return items;
+}
+
 std::vector<Episode> parseMetaVideos(const std::string& json) {
     std::vector<Episode> out;
     if (json.empty()) return out;

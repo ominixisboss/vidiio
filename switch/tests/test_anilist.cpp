@@ -1,0 +1,669 @@
+// Host unit tests for the AniList anime module (switch/source/core/anilist.cpp).
+// Built with MSVC via run_anilist_test.cmd. No SDL, no libnx, no libcurl.
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <string>
+#include <vector>
+
+#include "core/anilist.h"
+#include "core/cinemeta.h"
+#include "core/json.hpp"
+#include "core/log.h"
+#include "core/strutil.h"
+#include "mock_http.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_STR(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const std::string a_ = (actual);                                         \
+        const std::string e_ = (expected);                                       \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got:      [%s]\n    expected: [%s]\n", \
+                        __FILE__, __LINE__, #actual, a_.c_str(), e_.c_str());    \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_INT(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const long long a_ = (long long)(actual);                                \
+        const long long e_ = (long long)(expected);                              \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got: %lld, expected: %lld\n",       \
+                        __FILE__, __LINE__, #actual, a_, e_);                    \
+        }                                                                        \
+    } while (0)
+
+static const char* const kEndpoint = "https://graphql.anilist.co";
+static const char* const kCinemetaBase = "https://v3-cinemeta.strem.io";
+
+static HttpResponse okResponse(const std::string& body) {
+    HttpResponse r;
+    r.code = 200;
+    r.contentType = "application/json";
+    r.body = body;
+    return r;
+}
+
+static nlohmann::json parseJson(const std::string& text) {
+    return nlohmann::json::parse(text, nullptr, false);
+}
+
+static std::string searchUrl(const std::string& type, const std::string& query) {
+    return std::string(kCinemetaBase) + "/catalog/" + type + "/top/search=" +
+           strutil::urlEncode(query) + ".json";
+}
+
+// Local noon on a date, so the unix value lands in the same month in every time zone.
+static long long localNoon(int year, int month0, int day) {
+    struct tm t {};
+    t.tm_year = year - 1900;
+    t.tm_mon = month0;
+    t.tm_mday = day;
+    t.tm_hour = 12;
+    t.tm_min = 0;
+    t.tm_sec = 0;
+    t.tm_isdst = -1;
+    return static_cast<long long>(std::mktime(&t));
+}
+
+static const char* const kSamplePage = R"JSON({
+  "data": {"Page": {"media": [
+    {"id": 1, "idMal": 21, "isAdult": false, "format": "TV",
+     "title": {"romaji": "One Piece", "english": "One Piece", "native": "ワンピース"},
+     "coverImage": {"extraLarge": "https://img/xl.jpg", "large": "https://img/l.jpg"},
+     "bannerImage": "https://img/banner.jpg",
+     "description": "<p>Monkey <b>D. Luffy</b><br>searches &amp; finds &quot;treasure&quot;.</p>",
+     "status": "RELEASING", "episodes": 1100, "duration": 24, "seasonYear": 1999,
+     "averageScore": 88, "genres": ["Action", "Adventure"],
+     "nextAiringEpisode": {"episode": 1140, "airingAt": 1766000000}},
+    {"id": 2, "idMal": null, "isAdult": false, "format": "MOVIE",
+     "title": {"romaji": "Koe no Katachi", "english": null},
+     "coverImage": {"extraLarge": null, "large": "https://img/l2.jpg"},
+     "description": null,
+     "status": "FINISHED", "episodes": null, "duration": 130,
+     "startDate": {"year": 2016}, "seasonYear": null,
+     "averageScore": 0, "genres": []},
+    {"id": 3, "isAdult": true, "format": "TV", "title": {"romaji": "Adult"}},
+    {"id": 4, "isAdult": false, "format": "MANGA", "title": {"romaji": "Manga"}},
+    {"id": 0, "isAdult": false, "format": "TV", "title": {"romaji": "No id"}},
+    {"id": 5, "isAdult": false, "format": null,
+     "title": {"romaji": null, "english": "  ", "native": "ノラガミ"}},
+    "not an object"
+  ]}}
+})JSON";
+
+static const char* const kOneMedia = R"JSON({
+  "data": {"Page": {"media": [
+    {"id": 10, "isAdult": false, "format": "TV",
+     "title": {"romaji": "Sample", "english": "Sample Show"},
+     "coverImage": {"extraLarge": "https://img/s.jpg"},
+     "episodes": 12, "seasonYear": 2024, "averageScore": 80}
+  ]}}
+})JSON";
+
+static void testParse() {
+    // Invalid input and error responses.
+    CHECK(parseAnimeResponse("").empty());
+    CHECK(parseAnimeResponse("not json").empty());
+    CHECK(parseAnimeResponse("[]").empty());
+    CHECK(parseAnimeResponse(R"({"errors":[{"message":"boom"}]})").empty());
+    CHECK(parseAnimeResponse(R"({"errors":[],"data":null})").empty());
+    CHECK(parseAnimeResponse(R"({"data":{"Page":{"media":null}}})").empty());
+    CHECK(parseAnimeResponse(R"({"data":{"Page":{}}})").empty());
+
+    std::vector<AnimeItem> items = parseAnimeResponse(kSamplePage);
+    CHECK_EQ_INT(items.size(), 3);  // adult, MANGA, id 0 and the string are dropped
+    if (items.size() != 3) return;
+
+    const AnimeItem& a = items[0];
+    CHECK_EQ_INT(a.id, 1);
+    CHECK_EQ_INT(a.idMal, 21);
+    CHECK_EQ_STR(a.title, "One Piece");
+    CHECK_EQ_STR(a.romaji, "One Piece");
+    CHECK_EQ_STR(a.poster, "https://img/xl.jpg");
+    CHECK_EQ_STR(a.banner, "https://img/banner.jpg");
+    CHECK_EQ_STR(a.description, "Monkey D. Luffy searches & finds \"treasure\".");
+    CHECK_EQ_STR(a.format, "TV");
+    CHECK_EQ_STR(a.status, "RELEASING");
+    CHECK_EQ_INT(a.episodes, 1100);
+    CHECK_EQ_INT(a.duration, 24);
+    CHECK_EQ_INT(a.year, 1999);
+    CHECK(std::fabs(a.score - 8.8) < 0.001);
+    CHECK_EQ_STR(a.genres, "Action, Adventure");
+    CHECK(!a.isMovie);
+    CHECK_EQ_INT(a.nextEpisode, 1140);
+    CHECK_EQ_INT(a.nextAiringAt, 1766000000LL);
+
+    const AnimeItem& b = items[1];
+    CHECK_EQ_INT(b.id, 2);
+    CHECK_EQ_INT(b.idMal, 0);
+    CHECK_EQ_STR(b.title, "Koe no Katachi");  // English is null -> romaji
+    CHECK_EQ_STR(b.poster, "https://img/l2.jpg");  // extraLarge null -> large
+    CHECK(b.description.empty());
+    CHECK(b.isMovie);
+    CHECK_EQ_INT(b.episodes, 0);
+    CHECK_EQ_INT(b.duration, 130);
+    CHECK_EQ_INT(b.year, 2016);  // seasonYear null -> startDate.year
+    CHECK(b.score == 0.0);
+    CHECK(b.genres.empty());
+    CHECK_EQ_INT(b.nextEpisode, 0);
+    CHECK_EQ_INT(b.nextAiringAt, 0LL);
+
+    const AnimeItem& c = items[2];
+    CHECK_EQ_INT(c.id, 5);
+    CHECK_EQ_STR(c.title, "ノラガミ");  // blank English, null romaji -> native
+    CHECK(c.format.empty());            // null format is allowed
+    CHECK(c.poster.empty());
+    CHECK_EQ_INT(c.year, 0);
+}
+
+static void testSeasons() {
+    int year = 0;
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 0, 15), year), "WINTER");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 2, 30), year), "WINTER");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 3, 1), year), "SPRING");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 5, 30), year), "SPRING");
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 6, 1), year), "SUMMER");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 8, 30), year), "SUMMER");
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 9, 1), year), "FALL");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeSeasonAt(localNoon(2025, 11, 31), year), "FALL");
+    CHECK_EQ_INT(year, 2025);
+
+    CHECK_EQ_STR(animeNextSeasonAt(localNoon(2025, 0, 15), year), "SPRING");
+    CHECK_EQ_INT(year, 2025);
+    CHECK_EQ_STR(animeNextSeasonAt(localNoon(2025, 3, 15), year), "SUMMER");
+    CHECK_EQ_STR(animeNextSeasonAt(localNoon(2025, 6, 15), year), "FALL");
+    CHECK_EQ_STR(animeNextSeasonAt(localNoon(2025, 9, 15), year), "WINTER");
+    CHECK_EQ_INT(year, 2026);
+
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::Trending), "Trending");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::Popular), "Popular");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::TopRated), "Top Rated");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::ThisSeason), "This Season");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::NextSeason), "Next Season");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::Airing), "Airing Now");
+    CHECK_EQ_STR(animeSectionLabel(AnimeSection::Count), "");
+}
+
+static void testFetchList() {
+    MockHttpClient http;
+    http.onPost(kEndpoint, okResponse(kOneMedia));
+    nlohmann::json body;
+    nlohmann::json vars;
+
+    // --- Trending ---
+    std::vector<AnimeItem> items = fetchAnimeList(http, AnimeSection::Trending, 2, 10);
+    CHECK_EQ_INT(items.size(), 1);
+    CHECK_EQ_STR(items[0].title, "Sample Show");
+    body = parseJson(http.lastPostBody(kEndpoint));
+    CHECK(body.is_object());
+    vars = body["variables"];
+    CHECK(vars["sort"].is_array());
+    CHECK_EQ_INT(vars["sort"].size(), 1);
+    CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "TRENDING_DESC");
+    CHECK_EQ_INT(vars["page"], 2);
+    CHECK_EQ_INT(vars["perPage"], 10);
+    CHECK(vars.find("season") == vars.end());
+    CHECK(vars.find("seasonYear") == vars.end());
+    CHECK(vars.find("status") == vars.end());
+    CHECK(vars.find("genre") == vars.end());
+    CHECK(vars.find("minPopularity") == vars.end());
+    const std::string queryText = body["query"].get<std::string>();
+    CHECK(queryText.find("type: ANIME") != std::string::npos);
+    CHECK(queryText.find("isAdult: false") != std::string::npos);
+    CHECK(queryText.find("format_in: [TV, TV_SHORT, MOVIE, ONA]") != std::string::npos);
+    CHECK(queryText.find("__MEDIA_FIELDS__") == std::string::npos);
+    CHECK(queryText.find("coverImage { extraLarge large color }") != std::string::npos);
+
+    // --- Popular ---
+    fetchAnimeList(http, AnimeSection::Popular);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "POPULARITY_DESC");
+    CHECK_EQ_INT(vars["page"], 1);
+    CHECK_EQ_INT(vars["perPage"], 20);
+    CHECK(vars.find("status") == vars.end());
+    CHECK(vars.find("season") == vars.end());
+
+    // --- Top Rated ---
+    fetchAnimeList(http, AnimeSection::TopRated);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "SCORE_DESC");
+    CHECK_EQ_INT(vars["minPopularity"], 60000);
+
+    // --- This Season across all four seasons ---
+    struct SeasonCase {
+        int month;
+        const char* season;
+    };
+    const SeasonCase seasonCases[] = {
+        {0, "WINTER"}, {3, "SPRING"}, {6, "SUMMER"}, {9, "FALL"}, {11, "FALL"}};
+    for (const SeasonCase& sc : seasonCases) {
+        fetchAnimeList(http, AnimeSection::ThisSeason, 1, 24, localNoon(2025, sc.month, 15));
+        vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+        CHECK_EQ_STR(vars["season"].get<std::string>(), sc.season);
+        CHECK_EQ_INT(vars["seasonYear"], 2025);
+        CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "POPULARITY_DESC");
+        CHECK_EQ_INT(vars["perPage"], 24);
+    }
+
+    // --- Next Season rolls the year from FALL to WINTER ---
+    fetchAnimeList(http, AnimeSection::NextSeason, 1, 20, localNoon(2025, 10, 15));
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["season"].get<std::string>(), "WINTER");
+    CHECK_EQ_INT(vars["seasonYear"], 2026);
+    fetchAnimeList(http, AnimeSection::NextSeason, 1, 20, localNoon(2025, 4, 15));
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["season"].get<std::string>(), "SUMMER");
+    CHECK_EQ_INT(vars["seasonYear"], 2025);
+
+    // --- Airing Now: RELEASING plus the next-episode filter ---
+    http.onPost(kEndpoint, okResponse(R"JSON({"data":{"Page":{"media":[
+      {"id": 11, "isAdult": false, "format": "TV", "title": {"romaji": "Airing"},
+       "nextAiringEpisode": {"episode": 5, "airingAt": 1766000100}},
+      {"id": 12, "isAdult": false, "format": "TV", "title": {"romaji": "Finished"}}
+    ]}}})JSON"));
+    items = fetchAnimeList(http, AnimeSection::Airing);
+    CHECK_EQ_INT(items.size(), 1);
+    if (!items.empty()) CHECK_EQ_INT(items[0].id, 11);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["status"].get<std::string>(), "RELEASING");
+    CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "POPULARITY_DESC");
+
+    // --- Loose (non RELEASING) without nextAiringEpisode is dropped ---
+    http.onPost(kEndpoint, okResponse(R"JSON({"data":{"Page":{"media":[
+      {"id": 13, "isAdult": false, "format": "TV", "title": {"romaji": "Old"}}
+    ]}}})JSON"));
+    CHECK(fetchAnimeList(http, AnimeSection::Airing).empty());
+
+    // --- Clamping ---
+    http.onPost(kEndpoint, okResponse(kOneMedia));
+    fetchAnimeList(http, AnimeSection::Popular, 0, 0);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_INT(vars["page"], 1);
+    CHECK_EQ_INT(vars["perPage"], 1);
+    fetchAnimeList(http, AnimeSection::Popular, -7, 999);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_INT(vars["page"], 1);
+    CHECK_EQ_INT(vars["perPage"], 50);
+
+    // --- HTTP error and GraphQL errors give empty lists ---
+    HttpResponse fail;
+    fail.code = 500;
+    http.onPost(kEndpoint, fail);
+    CHECK(fetchAnimeList(http, AnimeSection::Trending).empty());
+    http.onPost(kEndpoint, okResponse(R"({"errors":[{"message":"rate limited"}],"data":null})"));
+    CHECK(fetchAnimeList(http, AnimeSection::Trending).empty());
+
+    // --- Count is not a real section: no request ---
+    http.onPost(kEndpoint, okResponse(kOneMedia));
+    fetchAnimeList(http, AnimeSection::Popular);
+    const std::string before = http.lastPostBody(kEndpoint);
+    CHECK(fetchAnimeList(http, AnimeSection::Count).empty());
+    CHECK_EQ_STR(http.lastPostBody(kEndpoint), before);
+}
+
+static void testGenreAndSearch() {
+    MockHttpClient http;
+    http.onPost(kEndpoint, okResponse(kOneMedia));
+
+    // Empty input makes no request at all (lastPostBody is still empty here).
+    CHECK(fetchAnimeGenre(http, "   ").empty());
+    CHECK(searchAnime(http, "").empty());
+    CHECK(searchAnime(http, "   ").empty());
+    CHECK_EQ_STR(http.lastPostBody(kEndpoint), "");
+
+    // --- Genre ---
+    std::vector<AnimeItem> items = fetchAnimeGenre(http, "  Action  ");
+    CHECK_EQ_INT(items.size(), 1);
+    nlohmann::json body = parseJson(http.lastPostBody(kEndpoint));
+    nlohmann::json vars = body["variables"];
+    CHECK_EQ_STR(vars["genre"].get<std::string>(), "Action");
+    CHECK_EQ_STR(vars["sort"][0].get<std::string>(), "POPULARITY_DESC");
+    CHECK_EQ_INT(vars["minPopularity"], 15000);
+    CHECK_EQ_INT(vars["page"], 1);
+    CHECK_EQ_INT(vars["perPage"], 20);
+    CHECK(vars.find("season") == vars.end());
+
+    fetchAnimeGenre(http, "Comedy", 3, 12);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_STR(vars["genre"].get<std::string>(), "Comedy");
+    CHECK_EQ_INT(vars["page"], 3);
+    CHECK_EQ_INT(vars["perPage"], 12);
+
+    // --- Search ---
+    items = searchAnime(http, "  frieren  ");
+    CHECK_EQ_INT(items.size(), 1);
+    body = parseJson(http.lastPostBody(kEndpoint));
+    vars = body["variables"];
+    CHECK_EQ_STR(vars["search"].get<std::string>(), "frieren");
+    CHECK_EQ_INT(vars["page"], 1);
+    CHECK_EQ_INT(vars["perPage"], 20);
+    CHECK(vars.find("sort") == vars.end());  // SEARCH_MATCH is in the query text
+    const std::string queryText = body["query"].get<std::string>();
+    CHECK(queryText.find("search: $search") != std::string::npos);
+    CHECK(queryText.find("sort: [SEARCH_MATCH]") != std::string::npos);
+    CHECK(queryText.find("format_in: [TV, TV_SHORT, MOVIE, ONA, SPECIAL]") != std::string::npos);
+
+    searchAnime(http, "one piece", 500);
+    vars = parseJson(http.lastPostBody(kEndpoint))["variables"];
+    CHECK_EQ_INT(vars["perPage"], 50);
+
+    // Search error -> empty.
+    HttpResponse fail;
+    fail.code = 429;
+    http.onPost(kEndpoint, fail);
+    CHECK(searchAnime(http, "bleach").empty());
+    CHECK(fetchAnimeGenre(http, "Action").empty());
+}
+
+static void testDisplayMeta() {
+    AnimeItem a;
+    a.year = 2024;
+    a.episodes = 12;
+    a.score = 8.4;
+    CHECK_EQ_STR(anilistDisplayMeta(a), "2024 \xC2\xB7 12 eps \xC2\xB7 8.4");
+
+    AnimeItem b;
+    b.format = "MOVIE";
+    CHECK_EQ_STR(anilistDisplayMeta(b), "MOVIE");
+
+    AnimeItem c;
+    c.year = 2020;
+    c.format = "TV";
+    CHECK_EQ_STR(anilistDisplayMeta(c), "2020");
+
+    AnimeItem d;
+    d.episodes = 1;
+    d.score = 9.0;
+    CHECK_EQ_STR(anilistDisplayMeta(d), "1 eps \xC2\xB7 9.0");
+}
+
+static void testMatchingHelpers() {
+    CHECK_EQ_STR(normalizeAnimeTitle("  Bleach: Thousand-Year Blood War!  "),
+                 "bleach thousand year blood war");
+    CHECK_EQ_STR(normalizeAnimeTitle("Re:ZERO -Starting Life-"), "re zero starting life");
+    CHECK_EQ_STR(normalizeAnimeTitle("!!!"), "");
+
+    // Title variants.
+    AnimeItem bleach;
+    bleach.title = "Bleach: Thousand-Year Blood War";
+    bleach.romaji = "BLEACH: Sennen Kessen-hen";
+    bleach.year = 2022;
+    // No dash or season suffix: only the two full titles, like the Android queryVariants().
+    std::vector<std::string> v = animeQueryVariants(bleach);
+    CHECK_EQ_INT(v.size(), 2);
+    if (v.size() == 2) {
+        CHECK_EQ_STR(v[0], "Bleach: Thousand-Year Blood War");
+        CHECK_EQ_STR(v[1], "BLEACH: Sennen Kessen-hen");
+    }
+    CHECK(v.size() <= 5);
+
+    AnimeItem aot;
+    aot.title = "Attack on Titan Season 2";
+    aot.romaji = "Shingeki no Kyojin Season 2";
+    v = animeQueryVariants(aot);
+    bool hasAot = false, hasSnk = false;
+    for (const auto& s : v) {
+        if (s == "Attack on Titan") hasAot = true;
+        if (s == "Shingeki no Kyojin") hasSnk = true;
+    }
+    CHECK(hasAot);
+    CHECK(hasSnk);
+    CHECK_EQ_INT(v.size(), 4);
+
+    AnimeItem arc;
+    arc.title = "Some Show - The Calamity";
+    v = animeQueryVariants(arc);
+    CHECK_EQ_INT(v.size(), 2);
+    if (v.size() == 2) {
+        CHECK_EQ_STR(v[0], "Some Show - The Calamity");
+        CHECK_EQ_STR(v[1], "Some Show");
+    }
+
+    AnimeItem untitled;
+    untitled.title = "Untitled";
+    CHECK(animeQueryVariants(untitled).empty());
+
+    // Partial / part suffixes.
+    AnimeItem part;
+    part.title = "Show Name Part 2";
+    v = animeQueryVariants(part);
+    CHECK_EQ_INT(v.size(), 2);
+    if (v.size() == 2) CHECK_EQ_STR(v[1], "Show Name");
+
+    // Scores.
+    CHECK_EQ_INT(animeMatchScore("Bleach: Thousand-Year Blood War", 0,
+                                 {"Bleach: Thousand-Year Blood War"}, 2022),
+                 100);
+    CHECK_EQ_INT(animeMatchScore("BLEACH", 0, {"bleach"}, 0), 100);
+    CHECK_EQ_INT(animeMatchScore("Bleach", 0, {"Bleach: Thousand-Year Blood War"}, 0), 58);
+    CHECK_EQ_INT(animeMatchScore("Bleach", 2004, {"Bleach: Thousand-Year Blood War"}, 2022), 58);
+    CHECK_EQ_INT(animeMatchScore("Bleach", 2021, {"Bleach: Thousand-Year Blood War"}, 2022), 73);
+    CHECK_EQ_INT(animeMatchScore("Jujutsu Kaisen", 0, {"The Jujutsu Kaisen Movie"}, 0), 55);
+    CHECK_EQ_INT(animeMatchScore("Naruto", 2002, {"Bleach"}, 2002), 0);
+    CHECK_EQ_INT(animeMatchScore("", 2020, {"Bleach"}, 2020), 0);
+    CHECK_EQ_INT(animeMatchScore("Bleach", 2020, {"Bleach"}, 0), 100);  // missing item year
+    CHECK_EQ_INT(animeMatchScore("Bleach", 0, {"Bleach"}, 2020), 100);  // missing candidate year
+    CHECK_EQ_INT(animeMatchScore("Bleach", 2019, {"Bleach"}, 2020), 115);
+    CHECK_EQ_INT(animeMatchScore("Bleach", 2018, {"Bleach"}, 2020), 100);
+}
+
+static void testResolve() {
+    // --- Exact match, single request ---
+    {
+        MockHttpClient http;
+        http.onGet(kCinemetaBase, okResponse(R"({"metas":[]})"));
+        http.onGet(searchUrl("series", "Frieren: Beyond Journey's End"),
+                   okResponse(R"({"metas":[{"id":"tt22248376","type":"series",
+                       "name":"Frieren: Beyond Journey's End","poster":"https://p/f.jpg",
+                       "releaseInfo":"2023–","imdbRating":"9.0","description":"Elf mage."}]})"));
+
+        AnimeItem item;
+        item.title = "Frieren: Beyond Journey's End";
+        item.romaji = "Sousou no Frieren";
+        item.year = 2023;
+        item.format = "TV";
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt22248376");
+        CHECK_EQ_STR(out.type, "series");
+        CHECK_EQ_STR(out.name, "Frieren: Beyond Journey's End");
+        CHECK_EQ_STR(out.poster, "https://p/f.jpg");
+        CHECK_EQ_STR(out.releaseInfo, "2023–");
+        CHECK_EQ_STR(out.imdbRating, "9.0");
+        CHECK_EQ_STR(out.description, "Elf mage.");
+        CHECK_EQ_INT(http.getCount(searchUrl("series", "Frieren: Beyond Journey's End")), 1);
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kCinemetaBase) + "/catalog/series/top"), 1);
+    }
+
+    // --- Exact match beats a longer prefix match returned by the same search ---
+    {
+        MockHttpClient http;
+        http.onGet(searchUrl("series", "Bleach: Thousand-Year Blood War"),
+                   okResponse(R"({"metas":[
+                       {"id":"tt0409591","type":"series","name":"Bleach",
+                        "poster":"https://p/b.jpg","releaseInfo":"2004–2012"},
+                       {"id":"tt14986444","type":"series","name":"Bleach: Thousand-Year Blood War",
+                        "poster":"https://p/tybw.jpg","releaseInfo":"2022–"}]})"));
+
+        AnimeItem item;
+        item.title = "Bleach: Thousand-Year Blood War";
+        item.romaji = "BLEACH: Sennen Kessen-hen";
+        item.year = 2022;
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt14986444");
+        CHECK_EQ_STR(out.type, "series");
+        CHECK_EQ_INT(http.getCount(searchUrl("series", "Bleach: Thousand-Year Blood War")), 1);
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kCinemetaBase) + "/catalog/series/top"), 1);
+    }
+
+    // --- Falls through the variants (dash and season-suffix stripping) ---
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kCinemetaBase) + "/catalog/series/top/search=",
+                   okResponse(R"({"metas":[]})"));
+        http.onGet(searchUrl("series", "Some Show"),
+                   okResponse(R"({"metas":[{"id":"tt777","type":"series","name":"Some Show",
+                       "poster":"https://p/s.jpg","releaseInfo":"2021–"}]})"));
+
+        AnimeItem item;
+        item.title = "Some Show - The Calamity Season 2";
+        item.romaji = "Some Show Romaji Season 2";
+        item.year = 2020;
+        std::vector<std::string> v = animeQueryVariants(item);
+        CHECK_EQ_INT(v.size(), 5);
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt777");
+        CHECK_EQ_STR(out.type, "series");
+        CHECK_EQ_INT(http.getCount(searchUrl("series", "Some Show")), 1);
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kCinemetaBase) + "/catalog/series/top"), 3);
+    }
+
+    // --- Prefix-only candidate is accepted when it is the only hit ---
+    {
+        MockHttpClient http;
+        http.onGet(searchUrl("series", "Bleach: Thousand-Year Blood War"),
+                   okResponse(R"({"metas":[{"id":"tt0409591","type":"series","name":"Bleach",
+                       "poster":"https://p/b.jpg","releaseInfo":"2004"}]})"));
+
+        AnimeItem item;
+        item.title = "Bleach: Thousand-Year Blood War";
+        item.romaji = "BLEACH: Sennen Kessen-hen";
+        item.year = 2022;
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt0409591");
+    }
+
+    // --- Year bonus breaks a tie between two equal title scores ---
+    {
+        MockHttpClient http;
+        http.onGet(searchUrl("series", "Full Metal Panic"),
+                   okResponse(R"({"metas":[
+                       {"id":"tt1999","type":"series","name":"Full Metal Panic",
+                        "poster":"https://p/old.jpg","releaseInfo":"1999"},
+                       {"id":"tt2002","type":"series","name":"Full Metal Panic!",
+                        "poster":"https://p/new.jpg","releaseInfo":"2002"}]})"));
+
+        AnimeItem item;
+        item.title = "Full Metal Panic";
+        item.year = 2002;
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt2002");
+    }
+
+    // --- Movie uses the movie catalogue, never series ---
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kCinemetaBase) + "/catalog/series/top/search=",
+                   okResponse(R"({"metas":[]})"));
+        http.onGet(searchUrl("movie", "A Silent Voice"),
+                   okResponse(R"({"metas":[{"id":"tt5323662","type":"movie",
+                       "name":"A Silent Voice","poster":"https://p/a.jpg","releaseInfo":"2016"}]})"));
+
+        AnimeItem item;
+        item.title = "A Silent Voice";
+        item.format = "MOVIE";
+        item.isMovie = true;
+        item.year = 2016;
+        MediaItem out;
+        CHECK(resolveAnime(http, item, out));
+        CHECK_EQ_STR(out.id, "tt5323662");
+        CHECK_EQ_STR(out.type, "movie");
+        CHECK_EQ_INT(http.getCount(searchUrl("movie", "A Silent Voice")), 1);
+        CHECK_EQ_INT(http.getCount(searchUrl("series", "A Silent Voice")), 0);
+    }
+
+    // --- No match / posterless / missing year are rejected ---
+    {
+        MockHttpClient http;
+        http.onGet(kCinemetaBase, okResponse(R"({"metas":"garbage"})"));
+        AnimeItem item;
+        item.title = "Completely Unknown Show";
+        MediaItem out;
+        CHECK(!resolveAnime(http, item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(kCinemetaBase), 1);
+    }
+    {
+        MockHttpClient http;
+        http.onGet(searchUrl("series", "Exact Show"),
+                   okResponse(R"({"metas":[{"id":"tt1","type":"series","name":"Exact Show",
+                       "poster":"","releaseInfo":"2021"}]})"));
+        AnimeItem item;
+        item.title = "Exact Show";
+        item.year = 2021;
+        MediaItem out;
+        CHECK(!resolveAnime(http, item, out));
+    }
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kCinemetaBase) + "/catalog/series/top/search=",
+                   okResponse(R"({"metas":[{"id":"tt2","type":"series","name":"Something Else",
+                       "poster":"https://p/x.jpg","releaseInfo":"2020"}]})"));
+        AnimeItem item;
+        item.title = "Completely Different";
+        MediaItem out;
+        CHECK(!resolveAnime(http, item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kCinemetaBase) + "/catalog/series/top"), 1);
+    }
+    {
+        // No usable titles at all: no request.
+        MockHttpClient http;
+        AnimeItem item;
+        item.title = "Untitled";
+        MediaItem out;
+        CHECK(!resolveAnime(http, item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(kCinemetaBase), 0);
+    }
+
+    // --- The variant list is capped at 5, so no more than 5 Cinemeta requests happen ---
+    {
+        MockHttpClient http;
+        http.onGet(kCinemetaBase, okResponse(R"({"metas":[]})"));
+        AnimeItem item;
+        item.title = "Alpha - Beta Season 2";
+        item.romaji = "Gamma Season 2";
+        std::vector<std::string> v = animeQueryVariants(item);
+        CHECK_EQ_INT(v.size(), 5);
+        MediaItem out;
+        CHECK(!resolveAnime(http, item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(kCinemetaBase), 5);
+    }
+}
+
+int main() {
+    testParse();
+    testSeasons();
+    testFetchList();
+    testGenreAndSearch();
+    testDisplayMeta();
+    testMatchingHelpers();
+    testResolve();
+
+    std::printf("test_anilist: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

@@ -19,6 +19,13 @@ std::vector<MediaItem> fetchCatalog(HttpClient& http,
                                     const std::string& catalogId,
                                     const std::string& searchQuery = "");
 
+// Fetch one catalogue filtered by genre (or year for the "year" catalogue), e.g.
+// /catalog/movie/year/genre=2025.json or /catalog/movie/top/genre=Action.json.
+std::vector<MediaItem> fetchCatalogGenre(HttpClient& http,
+                                         const std::string& type,
+                                         const std::string& catalogId,
+                                         const std::string& genre);
+
 // Parse meta.videos into episodes (season >= 0, episode > 0), sorted by season then episode.
 std::vector<Episode> parseMetaVideos(const std::string& json);
 

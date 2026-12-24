@@ -44,6 +44,13 @@ struct PlayerImpl {
     int lastVolume = -1;
     int externalSubId = -1;  // mpv track id of the external subtitle we added
     double pendingSeekOnLoad = -1.0;  // resume seek if mpv rejected the "start" option
+    // Stall watchdog: a stream can load with a video track and still show no frame (for
+    // example a codec the NVTEGRA decoder cannot output). Retry once with hwdec=no.
+    std::string loadUrl;
+    std::vector<Header> loadHeaders;
+    bool hasLoad = false;
+    std::chrono::steady_clock::time_point loadedAt{};
+    int stallRetries = 0;
 };
 
 std::mutex g_mutex;
@@ -103,6 +110,36 @@ double getDouble(mpv_handle* mpv, const char* name) {
     double v = 0.0;
     if (mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &v) < 0) return 0.0;
     return v;
+}
+
+// True when the loaded file has a real video track (cover art pictures do not count).
+bool hasVideoTrack(mpv_handle* mpv) {
+    if (!mpv) return false;
+    mpv_node node;
+    std::memset(&node, 0, sizeof(node));
+    if (mpv_get_property(mpv, "track-list", MPV_FORMAT_NODE, &node) < 0) return false;
+    bool found = false;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num && !found; ++i) {
+            const mpv_node& item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
+            bool isVideo = false;
+            bool isAlbumArt = false;
+            for (int k = 0; k < item.u.list->num; ++k) {
+                const char* key = item.u.list->keys[k];
+                const mpv_node& val = item.u.list->values[k];
+                if (!key) continue;
+                if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    isVideo = std::strcmp(val.u.string, "video") == 0;
+                } else if (std::strcmp(key, "albumart") == 0 && val.format == MPV_FORMAT_FLAG) {
+                    isAlbumArt = val.u.flag != 0;
+                }
+            }
+            if (isVideo && !isAlbumArt) found = true;
+        }
+    }
+    mpv_free_node_contents(&node);
+    return found;
 }
 
 void logStreamInfo(PlayerImpl* impl) {
@@ -394,6 +431,15 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     // Resume: mpv's file-local "start" option applies to the next loaded file. If mpv
     // rejects it, seek right after the file is loaded instead (pendingSeekOnLoad).
     impl->pendingSeekOnLoad = -1.0;
+    // A new URL starts with hardware decoding again; a retry of the same URL keeps its mode.
+    if (!impl->hasLoad || impl->loadUrl != url) {
+        impl->stallRetries = 0;
+        mpv_set_property_string(impl->mpv, "hwdec", "auto");
+    }
+    impl->loadUrl = url;
+    impl->loadHeaders = headers;
+    impl->hasLoad = true;
+    impl->loadedAt = std::chrono::steady_clock::now();
     char startBuf[32];
     const bool wantResume = startSeconds > 0.0 && startSeconds == startSeconds;
     if (wantResume) {
@@ -436,6 +482,9 @@ void Player::stop() {
     impl->lastError.clear();
     impl->externalSubId = -1;
     impl->pendingSeekOnLoad = -1.0;
+    impl->hasLoad = false;
+    impl->loadUrl.clear();
+    impl->stallRetries = 0;
     drainEvents(impl);
 }
 
@@ -524,6 +573,34 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
             impl->loggedRenderError = true;
             applog::error("player", std::string("frame render failed: ") +
                                        mpv_error_string(rrc) + " (code " + std::to_string(rrc) + ")");
+        }
+    }
+
+    // Stall watchdog: file loaded with a video track, but still no frame drawn.
+    if (!impl->haveFrame && impl->lastError.empty() && !impl->eof && !paused && impl->hasLoad) {
+        const double waited =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - impl->loadedAt).count();
+        if (waited > 12.0 && (impl->logFileInfo || getDouble(impl->mpv, "duration") > 0.0)) {
+            if (impl->stallRetries < 1 && hasVideoTrack(impl->mpv)) {
+                const std::string hw = getString(impl->mpv, "hwdec-current");
+                char msg[200];
+                std::snprintf(msg, sizeof(msg),
+                              "no video frame after %.0f s (hwdec %s): retrying with software decode",
+                              waited, hw.empty() ? "none" : hw.c_str());
+                applog::warn("player", msg);
+                const double pos = getDouble(impl->mpv, "time-pos");
+                const std::string url = impl->loadUrl;
+                const std::vector<Header> headers = impl->loadHeaders;
+                mpv_set_property_string(impl->mpv, "hwdec", "no");
+                ++impl->stallRetries;
+                if (url.empty() || !load(url, headers, pos > 0.0 ? pos : 0.0)) {
+                    impl->lastError = "Could not restart the stream in software decode mode.";
+                }
+            } else if (impl->stallRetries >= 1 && hasVideoTrack(impl->mpv)) {
+                impl->lastError = "No video could be decoded. The codec may be unsupported.";
+                applog::error("player", "no video frame after software decode retry: giving up (" +
+                                           getString(impl->mpv, "video-codec") + ")");
+            }
         }
     }
 

@@ -103,7 +103,9 @@ HttpResponse performRequest(const std::string& url,
                             const std::vector<Header>& headers,
                             long timeoutMs,
                             size_t maxBytes,
-                            bool rangeRequest) {
+                            bool rangeRequest,
+                            const std::string* postBody = nullptr,
+                            const std::string& contentType = "") {
     HttpResponse out;
 
     CURL* curl = curl_easy_init();
@@ -120,6 +122,11 @@ HttpResponse performRequest(const std::string& url,
         std::string line = h.name + ": " + h.value;
         struct curl_slist* next = curl_slist_append(slist, line.c_str());
         if (next) slist = next;  // on failure keep the list built so far
+    }
+    if (postBody && !contentType.empty()) {
+        const std::string ct = "Content-Type: " + contentType;
+        struct curl_slist* next = curl_slist_append(slist, ct.c_str());
+        if (next) slist = next;
     }
 
     WriteState ws;
@@ -156,6 +163,11 @@ HttpResponse performRequest(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     if (slist) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
     if (rangeRequest) curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
+    if (postBody) {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, postBody->data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(postBody->size()));
+    }
 
     const auto started = std::chrono::steady_clock::now();
     const CURLcode res = curl_easy_perform(curl);
@@ -179,7 +191,7 @@ HttpResponse performRequest(const std::string& url,
     out.timedOut = (res == CURLE_OPERATION_TIMEDOUT);
     if (res != CURLE_OK && !truncatedOk) {
         out.error = errText;
-        applog::warn("http", std::string(rangeRequest ? "probe" : "get") + " " + url + " -> " +
+        applog::warn("http", std::string(rangeRequest ? "probe" : (postBody ? "post" : "get")) + " " + url + " -> " +
                                  (out.timedOut ? "timeout" : errText) + " after " +
                                  std::to_string(elapsedMs) + " ms (curl " +
                                  std::to_string(static_cast<int>(res)) + ", http " +
@@ -214,4 +226,14 @@ HttpResponse CurlHttpClient::probe(const std::string& url,
                                    size_t maxBytes) {
     globalInitOnce();
     return performRequest(url, headers, timeoutMs, maxBytes, true);
+}
+
+HttpResponse CurlHttpClient::post(const std::string& url,
+                                  const std::string& body,
+                                  const std::string& contentType,
+                                  const std::vector<Header>& headers,
+                                  long timeoutMs,
+                                  size_t maxBytes) {
+    globalInitOnce();
+    return performRequest(url, headers, timeoutMs, maxBytes, false, &body, contentType);
 }

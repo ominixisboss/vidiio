@@ -1,0 +1,922 @@
+// Host unit tests for the portable torrent core (core/torrent.{h,cpp}).
+// Built with MSVC via run_torrent_test.cmd. No sockets, no libcurl, no SDL.
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "core/torrent.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_STR(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const std::string a_ = (actual);                                         \
+        const std::string e_ = (expected);                                       \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got:      [%s]\n    expected: [%s]\n", \
+                        __FILE__, __LINE__, #actual, a_.c_str(), e_.c_str());    \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_INT(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const long long a_ = (long long)(actual);                                \
+        const long long e_ = (long long)(expected);                              \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got:      %lld\n    expected: %lld\n", \
+                        __FILE__, __LINE__, #actual, a_, e_);                    \
+        }                                                                        \
+    } while (0)
+
+// ---------------------------------------------------------------------------
+// Tiny bencode builders for test fixtures (keys must be written sorted by hand)
+// ---------------------------------------------------------------------------
+
+static std::string beInt(long long v) {
+    return "i" + std::to_string(v) + "e";
+}
+
+static std::string beStr(const std::string& s) {
+    return std::to_string(s.size()) + ":" + s;
+}
+
+static std::string beList(const std::vector<std::string>& items) {
+    std::string out = "l";
+    for (const std::string& item : items) out += item;
+    return out + "e";
+}
+
+static std::string singleFileInfo(const std::string& name, long long length, long long pieceLen,
+                                  const std::string& pieces) {
+    // keys sorted: length, name, piece length, pieces
+    return "d6:length" + beInt(length) + "4:name" + beStr(name) + "12:piece length" +
+           beInt(pieceLen) + "6:pieces" + beStr(pieces) + "e";
+}
+
+static std::string multiFileInfo(const std::string& name, long long pieceLen,
+                                 const std::string& pieces,
+                                 const std::vector<std::pair<std::string, long long>>& files) {
+    std::string list = "l";
+    for (const auto& f : files) {
+        // keys sorted: length, path
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (start <= f.first.size()) {
+            size_t slash = f.first.find('/', start);
+            if (slash == std::string::npos) {
+                parts.push_back(beStr(f.first.substr(start)));
+                break;
+            }
+            parts.push_back(beStr(f.first.substr(start, slash - start)));
+            start = slash + 1;
+        }
+        list += "d6:length" + beInt(f.second) + "4:path" + beList(parts) + "e";
+    }
+    list += "e";
+    // keys sorted: files, name, piece length, pieces
+    return "d5:files" + list + "4:name" + beStr(name) + "12:piece length" + beInt(pieceLen) +
+           "6:pieces" + beStr(pieces) + "e";
+}
+
+static std::string fakePieces(int count, unsigned seed) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        for (int j = 0; j < 20; ++j) {
+            out.push_back(static_cast<char>((seed + static_cast<unsigned>(i) * 31u +
+                                             static_cast<unsigned>(j) * 7u) & 0xFF));
+        }
+    }
+    return out;
+}
+
+static std::string makeData(size_t size, unsigned seed) {
+    std::string out;
+    out.resize(size);
+    for (size_t i = 0; i < size; ++i) {
+        out[i] = static_cast<char>((seed + i * 13u + (i >> 5)) & 0xFF);
+    }
+    return out;
+}
+
+static std::string hashesFor(const std::string& data, long long pieceLen) {
+    std::string out;
+    for (size_t off = 0; off < data.size(); off += static_cast<size_t>(pieceLen)) {
+        out += sha1Bytes(data.substr(off, static_cast<size_t>(pieceLen)));
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Bencode + SHA-1
+// ---------------------------------------------------------------------------
+
+static void testBencode() {
+    BValue v;
+    CHECK(bdecode("i42e", v));
+    CHECK(v.type == BValue::Type::Int);
+    CHECK_EQ_INT(v.i, 42);
+
+    CHECK(bdecode("i-7e", v));
+    CHECK_EQ_INT(v.i, -7);
+    CHECK(bdecode("i0e", v));
+    CHECK_EQ_INT(v.i, 0);
+
+    CHECK(!bdecode("i-0e", v));
+    CHECK(!bdecode("i03e", v));
+    CHECK(!bdecode("ie", v));
+    CHECK(!bdecode("i12x", v));
+    CHECK(!bdecode("i123", v));
+    CHECK(!bdecode("", v));
+    CHECK(!bdecode("3:ab", v));
+    CHECK(!bdecode("5:abc", v));
+    CHECK(!bdecode("3:abcd", v));
+    CHECK(!bdecode("i1ei2e", v));
+    CHECK(!bdecode("x", v));
+
+    CHECK(bdecode("3:abc", v));
+    CHECK(v.type == BValue::Type::String);
+    CHECK_EQ_STR(v.s, "abc");
+    CHECK_EQ_INT(v.rawStart, 0);
+    CHECK_EQ_INT(v.rawEnd, 5);
+
+    CHECK(bdecode(std::string("4:a\0b\xff", 6), v));
+    CHECK(v.type == BValue::Type::String);
+    CHECK_EQ_INT(v.s.size(), 4);
+
+    CHECK(bdecode("le", v));
+    CHECK(v.type == BValue::Type::List);
+    CHECK(v.list.empty());
+
+    CHECK(bdecode("de", v));
+    CHECK(v.type == BValue::Type::Dict);
+    CHECK(v.dict.empty());
+
+    CHECK(bdecode("d1:ai1e1:bl1:xee", v));
+    CHECK(v.type == BValue::Type::Dict);
+    CHECK(v.dict.size() == 2);
+    CHECK(v.get("a") != nullptr && v.get("a")->i == 1);
+    const BValue* b = v.get("b");
+    CHECK(b != nullptr && b->type == BValue::Type::List && b->list.size() == 1);
+    CHECK(b != nullptr && b->list[0].s == "x");
+
+    // Prefix decoding stops after the first value and reports where it ended.
+    size_t pos = 0;
+    CHECK(bdecodePrefix("i7e3:xyz", pos, v));
+    CHECK_EQ_INT(pos, 3);
+    CHECK_EQ_INT(v.i, 7);
+    CHECK(bdecodePrefix("i7e3:xyz", pos, v));
+    CHECK_EQ_INT(pos, 8);
+    CHECK_EQ_STR(v.s, "xyz");
+    CHECK(!bdecodePrefix("i7e3:xyz", pos, v));
+
+    // Depth guard: 40 nested lists must not blow the stack.
+    std::string deep(40, 'l');
+    CHECK(!bdecode(deep, v));
+
+    // Encoding sorts dictionary keys and round-trips.
+    BValue d = BValue::makeDict();
+    d.dict["zeta"] = BValue::makeInt(5);
+    d.dict["alpha"] = BValue::makeString("hi");
+    BValue inner = BValue::makeDict();
+    inner.dict["b"] = BValue::makeList();
+    inner.dict["b"].list.push_back(BValue::makeInt(1));
+    inner.dict["b"].list.push_back(BValue::makeString("two"));
+    inner.dict["a"] = BValue::makeInt(-3);
+    d.dict["mid"] = inner;
+    const std::string enc = bencode(d);
+    CHECK_EQ_STR(enc, "d5:alpha2:hi3:midd1:ai-3e1:bli1e3:twoee4:zetai5ee");
+    BValue back;
+    CHECK(bdecode(enc, back));
+    CHECK_EQ_STR(bencode(back), enc);
+
+    // SHA-1 known vectors.
+    CHECK_EQ_STR(sha1Hex(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    CHECK_EQ_STR(sha1Hex("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK_EQ_STR(sha1Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+                 "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+    CHECK_EQ_INT(sha1Bytes("abc").size(), 20);
+
+    // Hex helpers.
+    std::string raw;
+    CHECK(hexToBytes("00ffABcd", raw));
+    CHECK_EQ_STR(bytesToHex(raw), "00ffabcd");
+    CHECK(!hexToBytes("abc", raw));
+    CHECK(!hexToBytes("zz", raw));
+    CHECK_EQ_STR(base32ToHex("MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"), "6162636465666768696a6b6c6d6e6f7071727374");
+    CHECK_EQ_STR(base32ToHex("mfrggzdfmztwq2lknnwg23tpobyxe43u"), "6162636465666768696a6b6c6d6e6f7071727374");
+    CHECK_EQ_STR(base32ToHex("MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43"), "");  // 31 chars
+    CHECK_EQ_STR(base32ToHex("MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43!"), "");  // bad char
+    CHECK_EQ_STR(base32ToHex(""), "");
+}
+
+// ---------------------------------------------------------------------------
+// .torrent parsing
+// ---------------------------------------------------------------------------
+
+static void testTorrentFile() {
+    // Single-file torrent: 40,000 bytes in 16,384-byte pieces (3 pieces).
+    const std::string data = makeData(40000, 3);
+    const long long pieceLen = 16384;
+    const std::string pieces = hashesFor(data, pieceLen);
+    const std::string info = singleFileInfo("Big Movie (2024).mp4", 40000, pieceLen, pieces);
+    const std::string top = "d8:announce" + beStr("http://tracker.example/announce") +
+                            "13:announce-list" +
+                            beList({beList({beStr("http://t1.example/announce")}),
+                                    beList({beStr("udp://t2.example:80/announce"),
+                                            beStr("http://tracker.example/announce")})}) +
+                            "4:info" + info + "e";
+
+    TorrentInfo t = torrentFromTorrentBytes(top);
+    CHECK(t.ok);
+    CHECK_EQ_STR(t.error, "");
+    CHECK(t.singleFile);
+    CHECK_EQ_STR(t.name, "Big Movie (2024).mp4");
+    CHECK_EQ_INT(t.pieceLength, pieceLen);
+    CHECK_EQ_INT(t.totalLength, 40000);
+    CHECK_EQ_INT(t.pieceCount(), 3);
+    CHECK_EQ_STR(t.infoHash, sha1Hex(info));
+    CHECK(t.hashVerified);
+    CHECK_EQ_INT(t.files.size(), 1);
+    CHECK_EQ_STR(t.files[0].path, "Big Movie (2024).mp4");
+    CHECK_EQ_INT(t.files[0].offset, 0);
+    CHECK_EQ_INT(t.files[0].length, 40000);
+    CHECK_EQ_INT(t.videoFileIndex, 0);
+    CHECK_EQ_INT(t.trackers.size(), 3);
+    CHECK_EQ_STR(t.trackers[0], "http://tracker.example/announce");
+    CHECK_EQ_STR(t.trackers[1], "http://t1.example/announce");
+    CHECK_EQ_STR(t.trackers[2], "udp://t2.example:80/announce");
+
+    // Re-built info dict is byte-identical to the original slice.
+    CHECK_EQ_STR(sha1Hex(info), t.infoHash);
+
+    // Broken inputs.
+    CHECK(!torrentFromTorrentBytes("").ok);
+    CHECK(!torrentFromTorrentBytes("garbage").ok);
+    CHECK(!torrentFromTorrentBytes(top.substr(0, top.size() - 1)).ok);
+    CHECK(!torrentFromTorrentBytes(top + "x").ok);
+
+    const std::string noInfo = "d8:announce" + beStr("http://t.example/a") + "e";
+    CHECK(!torrentFromTorrentBytes(noInfo).ok);
+
+    // Wrong piece count (2 hashes for 3 pieces of data).
+    const std::string badPieces = singleFileInfo("x.mp4", 40000, pieceLen,
+                                                 hashesFor(data.substr(0, 32768), pieceLen));
+    const std::string badTop = "d4:info" + badPieces + "e";
+    TorrentInfo bad = torrentFromTorrentBytes(badTop);
+    CHECK(!bad.ok);
+    CHECK(!bad.error.empty());
+
+    // Zero piece length is rejected.
+    const std::string zeroLen = "d4:info" + singleFileInfo("x.mp4", 10, 0, "") + "e";
+    CHECK(!torrentFromTorrentBytes(zeroLen).ok);
+
+    // Single-file torrent with no announce still parses.
+    const std::string bare = "d4:info" + info + "e";
+    TorrentInfo bareInfo = torrentFromTorrentBytes(bare);
+    CHECK(bareInfo.ok);
+    CHECK(bareInfo.trackers.empty());
+    CHECK_EQ_STR(bareInfo.infoHash, sha1Hex(info));
+}
+
+static void testMultiFileAndPicker() {
+    // 32 KiB pieces: sample 30 MB, movie mkv 60 MB, movie mp4 40 MB, readme 100 bytes.
+    const long long pieceLen = 32768;
+    const std::vector<std::pair<std::string, long long>> files = {
+        {"Sample/Movie.2024.sample.mkv", 30000000LL},
+        {"Movie.2024.1080p.mkv", 60000000LL},
+        {"Movie.2024.1080p.mp4", 40000000LL},
+        {"readme.txt", 100},
+    };
+    long long total = 0;
+    for (const auto& f : files) total += f.second;
+    const int pieceCount = static_cast<int>((total + pieceLen - 1) / pieceLen);
+    const std::string pieces = fakePieces(pieceCount, 11);
+    const std::string info = multiFileInfo("Movie.2024.Pack", pieceLen, pieces, files);
+    const std::string top = "d8:announce" + beStr("http://tracker.example/announce") + "4:info" + info + "e";
+
+    TorrentInfo t = torrentFromTorrentBytes(top);
+    CHECK(t.ok);
+    CHECK(!t.singleFile);
+    CHECK_EQ_STR(t.name, "Movie.2024.Pack");
+    CHECK_EQ_INT(t.totalLength, total);
+    CHECK_EQ_INT(t.files.size(), 4);
+    CHECK_EQ_INT(t.pieceCount(), pieceCount);
+    CHECK_EQ_STR(t.files[0].path, "Sample/Movie.2024.sample.mkv");
+    CHECK_EQ_INT(t.files[0].offset, 0);
+    CHECK_EQ_STR(t.files[1].path, "Movie.2024.1080p.mkv");
+    CHECK_EQ_INT(t.files[1].offset, 30000000);
+    CHECK_EQ_STR(t.files[2].path, "Movie.2024.1080p.mp4");
+    CHECK_EQ_INT(t.files[2].offset, 90000000);
+    CHECK_EQ_STR(t.files[3].path, "readme.txt");
+    CHECK_EQ_INT(t.files[3].offset, 130000000);
+    CHECK_EQ_INT(t.videoFileIndex, 2);  // mp4 at 40 MB >= 60% of the 60 MB mkv
+
+    // Picker rules.
+    auto mk = [](const std::string& p, long long len) {
+        TorrentInfo::File f;
+        f.path = p;
+        f.length = len;
+        return f;
+    };
+    CHECK_EQ_INT(pickVideoFile({}), -1);
+    // Only an mkv barely larger than an mp4: the mp4 wins at >= 60%.
+    std::vector<TorrentInfo::File> a = {mk("film.mkv", 10000000), mk("film.mp4", 6000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("film.mkv", 10000000), mk("film.mp4", 5999999)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    // Junk files lose even when bigger.
+    a = {mk("Film.2024.Trailer.mp4", 50000000), mk("Film.2024.mkv", 40000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("Movie.sample.mkv", 90000000), mk("Movie.webm", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    // Extras / featurettes / bonus / interview names count as junk.
+    a = {mk("Movie featurette.mp4", 8000000), mk("Movie.mkv", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("Movie.bonus.mp4", 8000000), mk("Movie.mkv", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("Movie.interview.mp4", 8000000), mk("Movie.mkv", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("behind the scenes.mp4", 8000000), mk("Movie.mkv", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    // Tiny video files are skipped while a big one exists.
+    a = {mk("intros/intro.mp4", 500000), mk("main movie.mkv", 10000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    // Only junk video: the largest junk video is still better than nothing.
+    a = {mk("Movie.sample.mkv", 9000000), mk("Movie.trailer.mkv", 3000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    // No video files at all: largest file.
+    a = {mk("disc1.bin", 80000000), mk("disc2.bin", 90000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    // AV1/HEVC mkv beats a smaller webm below 60%.
+    a = {mk("Show.S01E01.mkv", 2000000000LL), mk("Show.S01E01.webm", 1000000000LL)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    // Case-insensitive extension.
+    a = {mk("MOVIE.MKV", 5000000), mk("other.txt", 9)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+
+    // Mapping: selected file is #2 (mp4, offset 90,000,000, length 40,000,000).
+    long long start = filePieceStart(t, 2);
+    long long end = filePieceEnd(t, 2);
+    CHECK_EQ_INT(start, 90000000LL / 32768);  // 2746
+    CHECK_EQ_INT(start, 2746);
+    CHECK_EQ_INT(end, (90000000LL + 40000000LL - 1) / 32768 + 1);
+    CHECK_EQ_INT(end, 3968);
+    // Piece 2745 ends before the file; piece 2746 contains the first 15,488 bytes only.
+    CHECK(!fileOverlapsPiece(t, 2, 2745));
+    CHECK(fileOverlapsPiece(t, 2, 2746));
+    CHECK_EQ_INT(pieceFileOffset(t, 2746, 2), 0);
+    // 2746 * 32768 = 89,980,928, so the file starts 19,072 bytes into piece 2746.
+    const long long piece2746Start = 2746LL * 32768;
+    CHECK_EQ_INT(piece2746Start, 89980928);
+    CHECK_EQ_INT(piece2746Start + 32768 - 90000000LL, 13696);
+    CHECK_EQ_INT(pieceFileOffset(t, 2747, 2), 32768LL - (90000000LL - piece2746Start));
+    CHECK_EQ_INT(pieceFileOffset(t, 2747, 2), 32768 - 19072);
+    CHECK_EQ_INT(pieceFileOffset(t, 2747, 2), 13696);
+    CHECK(!fileOverlapsPiece(t, 2, static_cast<int>(end)));
+    CHECK_EQ_INT(pieceFileOffset(t, 2, static_cast<int>(end)), -1);
+    CHECK_EQ_INT(pieceFileOffset(t, 2, -1), -1);
+    CHECK_EQ_INT(filePieceStart(t, 9), -1);
+    CHECK_EQ_INT(filePieceEnd(t, -1), -1);
+
+    // Piece lengths.
+    CHECK_EQ_INT(pieceLengthAt(t, 0), 32768);
+    CHECK_EQ_INT(pieceLengthAt(t, pieceCount - 1), total - (pieceCount - 1LL) * 32768);
+    CHECK_EQ_INT(pieceLengthAt(t, -1), 0);
+    CHECK_EQ_INT(pieceLengthAt(t, pieceCount), 0);
+
+    // Range mapping across a piece boundary: 40,000 bytes from the file start.
+    std::vector<PieceSpan> spans;
+    CHECK(mapFileRangeToPieces(t, 2, 0, 40000, spans));
+    CHECK_EQ_INT(spans.size(), 2);
+    CHECK_EQ_INT(spans[0].piece, 2746);
+    CHECK_EQ_INT(spans[0].pieceOffset, 19072);
+    CHECK_EQ_INT(spans[0].length, 13696);
+    CHECK_EQ_INT(spans[1].piece, 2747);
+    CHECK_EQ_INT(spans[1].pieceOffset, 0);
+    CHECK_EQ_INT(spans[1].length, 40000 - 13696);
+    CHECK_EQ_INT(spans[0].length + spans[1].length, 40000);
+
+    // Range is clamped to the end of the file.
+    CHECK(mapFileRangeToPieces(t, 2, 39999000, 5000, spans));
+    CHECK_EQ_INT(spans.back().piece, end - 1);
+    CHECK_EQ_INT(spans.back().length, 1000);
+    // Bad inputs.
+    CHECK(!mapFileRangeToPieces(t, 2, 40000000, 10, spans));
+    CHECK(!mapFileRangeToPieces(t, 2, -1, 10, spans));
+    CHECK(!mapFileRangeToPieces(t, 2, 0, 0, spans));
+    CHECK(!mapFileRangeToPieces(t, 7, 0, 10, spans));
+    CHECK(spans.empty());
+
+    // Single-piece spanning multiple files: 2 files x 5 bytes with 8-byte pieces.
+    const std::string twoData = "abcdefghij";
+    const std::string twoInfo = multiFileInfo("pair", 8, hashesFor(twoData, 8),
+                                              {{"a.bin", 5}, {"b.mp4", 5}});
+    TorrentInfo two = torrentFromTorrentBytes("d4:info" + twoInfo + "e");
+    CHECK(two.ok);
+    CHECK_EQ_INT(two.pieceCount(), 2);
+    CHECK_EQ_INT(two.videoFileIndex, 1);
+    CHECK_EQ_INT(filePieceStart(two, 1), 0);
+    CHECK_EQ_INT(filePieceEnd(two, 1), 2);
+    CHECK(fileOverlapsPiece(two, 1, 0));
+    CHECK_EQ_INT(pieceFileOffset(two, 0, 1), 0);
+    CHECK_EQ_INT(pieceFileOffset(two, 1, 1), 3);
+    CHECK(mapFileRangeToPieces(two, 1, 0, 5, spans));
+    CHECK_EQ_INT(spans.size(), 2);
+    CHECK_EQ_INT(spans[0].piece, 0);
+    CHECK_EQ_INT(spans[0].pieceOffset, 5);
+    CHECK_EQ_INT(spans[0].length, 3);
+    CHECK_EQ_INT(spans[1].piece, 1);
+    CHECK_EQ_INT(spans[1].pieceOffset, 0);
+    CHECK_EQ_INT(spans[1].length, 2);
+
+    // verifyPiece checks SHA-1 and length.
+    CHECK(verifyPiece(two, 0, "abcdefgh"));
+    CHECK(verifyPiece(two, 1, "ij"));
+    CHECK(!verifyPiece(two, 1, "ik"));
+    CHECK(!verifyPiece(two, 1, "ij "));
+    CHECK(!verifyPiece(two, 2, "ij"));
+    CHECK(!verifyPiece(two, -1, ""));
+}
+
+// ---------------------------------------------------------------------------
+// Magnet + metadata
+// ---------------------------------------------------------------------------
+
+static void testMagnetAndMetadata() {
+    TorrentInfo m = torrentFromMagnet(
+        "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"
+        "&dn=My%20Movie%2B1%20Part+2&tr=http%3A%2F%2Fa.example%2Fannounce"
+        "&tr=udp%3A%2F%2Fb.example%3A80&tr=http%3A%2F%2Fa.example%2Fannounce#frag");
+    CHECK(m.ok);
+    CHECK_EQ_STR(m.infoHash, "0123456789abcdef0123456789abcdef01234567");
+    CHECK_EQ_STR(m.name, "My Movie+1 Part 2");
+    CHECK_EQ_INT(m.trackers.size(), 2);
+    CHECK_EQ_STR(m.trackers[0], "http://a.example/announce");
+    CHECK_EQ_STR(m.trackers[1], "udp://b.example:80");
+    CHECK_EQ_INT(m.pieceCount(), 0);
+    CHECK_EQ_INT(m.pieceLength, 0);
+
+    std::string nameOut = "x";
+    std::vector<std::string> trOut;
+    TorrentInfo m2 = torrentFromMagnet(
+        "magnet:?tr=http%3A%2F%2Ft.example%2Fannounce&xt=urn%3Abtih%3A"
+        "0123456789abcdef0123456789abcdef01234567&dn=Lower",
+        &nameOut, &trOut);
+    CHECK(m2.ok);
+    CHECK_EQ_STR(m2.infoHash, "0123456789abcdef0123456789abcdef01234567");
+    CHECK_EQ_STR(nameOut, "Lower");
+    CHECK_EQ_INT(trOut.size(), 1);
+    CHECK_EQ_STR(trOut[0], "http://t.example/announce");
+
+    // Base32 infohash magnets.
+    const std::string b32 = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U";
+    TorrentInfo m3 = torrentFromMagnet("magnet:?xt=urn:btih:" + b32);
+    CHECK(m3.ok);
+    CHECK_EQ_STR(m3.infoHash, "6162636465666768696a6b6c6d6e6f7071727374");
+    CHECK_EQ_STR(m3.name, "");
+
+    // Invalid magnets.
+    TorrentInfo bad = torrentFromMagnet("http://example.com/a.torrent");
+    CHECK(!bad.ok);
+    CHECK(!bad.error.empty());
+    CHECK(!torrentFromMagnet("magnet:?").ok);
+    CHECK(!torrentFromMagnet("magnet:?dn=NoHash").ok);
+    CHECK(!torrentFromMagnet("magnet:?xt=urn:btih:1234").ok);
+    CHECK(!torrentFromMagnet("magnet:?xt=urn:btih:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").ok);
+    CHECK(!torrentFromMagnet("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef0123456").ok);
+
+    // applyMetadata: matching hash.
+    const std::string data = makeData(40000, 9);
+    const std::string info = singleFileInfo("Anime Episode 01.mp4", 40000, 16384,
+                                            hashesFor(data, 16384));
+    const std::string hash = sha1Hex(info);
+    TorrentInfo target = torrentFromMagnet("magnet:?xt=urn:btih:" + hash +
+                                           "&dn=Magnet%20Name&tr=http%3A%2F%2Fm.example%2Fa");
+    CHECK(target.ok);
+    CHECK(applyMetadata(target, info));
+    CHECK(target.ok);
+    CHECK(target.hashVerified);
+    CHECK_EQ_STR(target.infoHash, hash);
+    CHECK_EQ_STR(target.name, "Anime Episode 01.mp4");
+    CHECK_EQ_INT(target.pieceCount(), 3);
+    CHECK_EQ_INT(target.totalLength, 40000);
+    CHECK_EQ_INT(target.files.size(), 1);
+    CHECK(target.singleFile);
+    CHECK_EQ_INT(target.videoFileIndex, 0);
+    CHECK_EQ_INT(target.trackers.size(), 1);
+    CHECK_EQ_STR(target.trackers[0], "http://m.example/a");
+
+    // applyMetadata: mismatching hash keeps the original hash and flags it.
+    TorrentInfo wrong = torrentFromMagnet(
+        "magnet:?xt=urn:btih:0000000000000000000000000000000000000000");
+    CHECK(applyMetadata(wrong, info));
+    CHECK(!wrong.hashVerified);
+    CHECK_EQ_STR(wrong.infoHash, "0000000000000000000000000000000000000000");
+    CHECK_EQ_INT(wrong.pieceCount(), 3);
+    CHECK_EQ_INT(wrong.totalLength, 40000);
+    CHECK(wrong.ok);
+
+    // applyMetadata on an info with no hash fills it in.
+    TorrentInfo empty;
+    CHECK(applyMetadata(empty, info));
+    CHECK(empty.hashVerified);
+    CHECK_EQ_STR(empty.infoHash, hash);
+
+    // Long display name is kept when the metadata name is present.
+    // Bad metadata.
+    TorrentInfo keep;
+    CHECK(!applyMetadata(keep, "not bencoded"));
+    CHECK(!keep.ok);
+    CHECK(!keep.error.empty());
+    CHECK(!applyMetadata(keep, "li1ee"));
+    CHECK(!applyMetadata(keep, singleFileInfo("x.mp4", 40000, 16384, fakePieces(2, 1))));
+}
+
+// ---------------------------------------------------------------------------
+// Tracker helpers
+// ---------------------------------------------------------------------------
+
+static void testTrackers() {
+    std::string compact;
+    compact.push_back(1); compact.push_back(2); compact.push_back(3); compact.push_back(4);
+    compact.push_back(static_cast<char>(0x1A)); compact.push_back(static_cast<char>(0xE1));  // 6881
+    compact.push_back(static_cast<char>(192)); compact.push_back(static_cast<char>(168));
+    compact.push_back(1); compact.push_back(9);
+    compact.push_back(0); compact.push_back(80);  // 80
+    compact.push_back(5); compact.push_back(6); compact.push_back(7); compact.push_back(8);
+    compact.push_back(0); compact.push_back(0);  // port 0 -> skipped
+    compact += "xyz";  // trailing partial entry ignored
+
+    auto peers = parseCompactPeers(compact);
+    CHECK_EQ_INT(peers.size(), 2);
+    CHECK_EQ_STR(peers[0].first, "1.2.3.4");
+    CHECK_EQ_INT(peers[0].second, 6881);
+    CHECK_EQ_STR(peers[1].first, "192.168.1.9");
+    CHECK_EQ_INT(peers[1].second, 80);
+    CHECK(parseCompactPeers("").empty());
+    CHECK(parseCompactPeers("12345").empty());
+
+    // Compact response: keys sorted (complete, incomplete, interval, peers).
+    const std::string body = "d8:completei5e10:incompletei3e8:intervali900e5:peers" +
+                             beStr(compact.substr(0, 6)) + "e";
+    AnnounceResult ar = parseTrackerResponse(body);
+    CHECK(ar.ok);
+    CHECK_EQ_INT(ar.seeders, 5);
+    CHECK_EQ_INT(ar.leechers, 3);
+    CHECK_EQ_INT(ar.intervalSec, 900);
+    CHECK_EQ_INT(ar.peers.size(), 1);
+    CHECK_EQ_STR(ar.peers[0].first, "1.2.3.4");
+    CHECK_EQ_INT(ar.peers[0].second, 6881);
+
+    // Interval is clamped.
+    CHECK_EQ_INT(parseTrackerResponse("d8:intervali5ee").intervalSec, 60);
+    CHECK_EQ_INT(parseTrackerResponse("d8:intervali9999999ee").intervalSec, 86400);
+    CHECK_EQ_INT(parseTrackerResponse("de").intervalSec, 1800);
+    CHECK(parseTrackerResponse("de").ok);
+
+    // Dictionary peers: keys sorted (ip, port).
+    const std::string dictBody = "d5:peersl" +
+                                 std::string("d2:ip9:127.0.0.14:porti6881ee") +
+                                 std::string("d2:ip8:10.0.0.54:porti99ee") +
+                                 std::string("d2:ip0:4:porti1234ee") + "ee";
+    AnnounceResult dr = parseTrackerResponse(dictBody);
+    CHECK(dr.ok);
+    CHECK_EQ_INT(dr.peers.size(), 2);
+    if (dr.peers.size() == 2) {
+        CHECK_EQ_STR(dr.peers[0].first, "127.0.0.1");
+        CHECK_EQ_INT(dr.peers[0].second, 6881);
+        CHECK_EQ_STR(dr.peers[1].first, "10.0.0.5");
+        CHECK_EQ_INT(dr.peers[1].second, 99);
+    }
+
+    // Failure reason.
+    const std::string failBody = "d14:failure reason12:unregistered" + std::string("e");
+    AnnounceResult fr = parseTrackerResponse(failBody);
+    CHECK(!fr.ok);
+    CHECK_EQ_STR(fr.error, "unregistered");
+    CHECK(fr.peers.empty());
+
+    // Garbage.
+    AnnounceResult gr = parseTrackerResponse("not bencode");
+    CHECK(!gr.ok);
+    CHECK(!gr.error.empty());
+    CHECK(!parseTrackerResponse("").ok);
+
+    // Announce URL.
+    const std::string hashHex = "0123456789abcdef0123456789abcdef01234567";
+    const std::string peerId = "-VD0001-abcdefghijkl";
+    const std::string url = buildAnnounceUrl("http://t.example/announce", hashHex, peerId, 18765, 5000);
+    CHECK(url.find("http://t.example/announce?info_hash=") == 0);
+    CHECK(url.find("info_hash=%01%23%45%67%89%AB%CD%EF") != std::string::npos);
+    CHECK(url.find("&peer_id=-VD0001-abcdefghijkl") != std::string::npos);
+    CHECK(url.find("&port=18765") != std::string::npos);
+    CHECK(url.find("&uploaded=0&downloaded=0&left=5000") != std::string::npos);
+    CHECK(url.find("&compact=1&numwant=50&event=started") != std::string::npos);
+    CHECK(url.find(' ') == std::string::npos);
+
+    // Existing query string is kept, negative left becomes 0, bad port falls back to 6881.
+    const std::string url2 = buildAnnounceUrl(" https://t.example/announce?passkey=abc ",
+                                              hashHex, peerId, 0, -5);
+    CHECK(url2.find("https://t.example/announce?passkey=abc&info_hash=%01%23") == 0);
+    CHECK(url2.find("&port=6881&") != std::string::npos);
+    CHECK(url2.find("&left=0&") != std::string::npos);
+    CHECK_EQ_STR(buildAnnounceUrl("", hashHex, peerId, 1, 1), "");
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Range helpers
+// ---------------------------------------------------------------------------
+
+static void testHttpHelpers() {
+    ByteRange r = parseHttpRange("bytes=0-", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 0);
+    CHECK_EQ_INT(r.end, 999);
+
+    r = parseHttpRange("bytes=100-199", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 100);
+    CHECK_EQ_INT(r.end, 199);
+
+    r = parseHttpRange("bytes=-500", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 500);
+    CHECK_EQ_INT(r.end, 999);
+
+    r = parseHttpRange("bytes=-5000", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 0);
+    CHECK_EQ_INT(r.end, 999);
+
+    r = parseHttpRange("bytes=900-5000", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 900);
+    CHECK_EQ_INT(r.end, 999);
+
+    r = parseHttpRange("bytes=0-0", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 0);
+    CHECK_EQ_INT(r.end, 0);
+
+    r = parseHttpRange("Bytes= 10 - 20 ", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 10);
+    CHECK_EQ_INT(r.end, 20);
+
+    r = parseHttpRange("bytes=0-10, 20-30", 1000);
+    CHECK(r.valid);
+    CHECK_EQ_INT(r.start, 0);
+    CHECK_EQ_INT(r.end, 10);
+
+    CHECK(!parseHttpRange("bytes=1000-", 1000).valid);
+    CHECK(!parseHttpRange("bytes=200-100", 1000).valid);
+    CHECK(!parseHttpRange("bytes=abc-", 1000).valid);
+    CHECK(!parseHttpRange("bytes=-0", 1000).valid);
+    CHECK(!parseHttpRange("bytes=-", 1000).valid);
+    CHECK(!parseHttpRange("items=0-5", 1000).valid);
+    CHECK(!parseHttpRange("bytes=0-5", 0).valid);
+    CHECK(!parseHttpRange("", 1000).valid);
+    CHECK(!parseHttpRange("bytes=99999999999999999999-", 1000).valid);
+
+    const std::string h = buildHttpRangeResponseHeaders(0, 99, 1000, "video/mp4");
+    CHECK(h.find("HTTP/1.1 206 Partial Content\r\n") == 0);
+    CHECK(h.find("Content-Type: video/mp4\r\n") != std::string::npos);
+    CHECK(h.find("Accept-Ranges: bytes\r\n") != std::string::npos);
+    CHECK(h.find("Content-Range: bytes 0-99/1000\r\n") != std::string::npos);
+    CHECK(h.find("Content-Length: 100\r\n") != std::string::npos);
+    CHECK(h.find("Connection: close\r\n\r\n") != std::string::npos);
+    CHECK(h.size() >= 4 && h.substr(h.size() - 4) == "\r\n\r\n");
+
+    const std::string hk = buildHttpRangeResponseHeaders(10, 10, 11, "video/webm", true);
+    CHECK(hk.find("Content-Range: bytes 10-10/11\r\n") != std::string::npos);
+    CHECK(hk.find("Content-Length: 1\r\n") != std::string::npos);
+    CHECK(hk.find("Connection: keep-alive\r\n") != std::string::npos);
+
+    const std::string full = buildHttpFullResponseHeaders(1000, "video/mp4");
+    CHECK(full.find("HTTP/1.1 200 OK\r\n") == 0);
+    CHECK(full.find("Content-Length: 1000\r\n") != std::string::npos);
+    CHECK(full.find("Accept-Ranges: bytes\r\n") != std::string::npos);
+    CHECK(full.find("Connection: close\r\n") != std::string::npos);
+
+    const std::string err = buildHttpErrorResponse(416, "Range Not Satisfiable", "nope");
+    CHECK(err.find("HTTP/1.1 416 Range Not Satisfiable\r\n") == 0);
+    CHECK(err.find("Content-Length: 4\r\n") != std::string::npos);
+    CHECK(err.size() >= 4 && err.substr(err.size() - 4) == "nope");
+
+    CHECK_EQ_STR(guessVideoContentType("a/b/Movie.MP4?token=1"), "video/mp4");
+    CHECK_EQ_STR(guessVideoContentType("episode.m4v"), "video/mp4");
+    CHECK_EQ_STR(guessVideoContentType("episode.webm"), "video/webm");
+    CHECK_EQ_STR(guessVideoContentType("episode.MKV"), "video/x-matroska");
+    CHECK_EQ_STR(guessVideoContentType("episode.mov"), "video/quicktime");
+    CHECK_EQ_STR(guessVideoContentType("episode.avi"), "video/x-msvideo");
+    CHECK_EQ_STR(guessVideoContentType("episode.ts"), "video/mp2t");
+    CHECK_EQ_STR(guessVideoContentType("notes.txt"), "application/octet-stream");
+    CHECK_EQ_STR(guessVideoContentType(""), "application/octet-stream");
+}
+
+// ---------------------------------------------------------------------------
+// BEP 9 / BEP 10
+// ---------------------------------------------------------------------------
+
+static void testBep9() {
+    int utId = 0, metaSize = 0;
+    bool has = false;
+
+    BValue hs;
+    CHECK(bdecode(buildExtHandshake(1), hs));
+    CHECK(parseExtHandshake(hs, utId, metaSize, has));
+    CHECK(has);
+    CHECK_EQ_INT(utId, 1);
+    CHECK_EQ_INT(metaSize, 0);
+    CHECK_EQ_STR(bencode(hs), buildExtHandshake(1));
+
+    CHECK(parseExtHandshakeBytes(buildExtHandshake(7, 123456), utId, metaSize, has));
+    CHECK(has);
+    CHECK_EQ_INT(utId, 7);
+    CHECK_EQ_INT(metaSize, 123456);
+
+    // A handshake without m / ut_metadata / metadata_size.
+    BValue plain;
+    CHECK(bdecode("d1:pi6881e1:v4:teste", plain));
+    CHECK(parseExtHandshake(plain, utId, metaSize, has));
+    CHECK(!has);
+    CHECK_EQ_INT(utId, 0);
+    CHECK_EQ_INT(metaSize, 0);
+
+    BValue badId;
+    CHECK(bdecode("d1:md11:ut_metadatai0eee", badId));
+    CHECK(parseExtHandshake(badId, utId, metaSize, has));
+    CHECK(!has);
+    CHECK(bdecode("d1:md11:ut_metadatai300eee", badId));
+    CHECK(parseExtHandshake(badId, utId, metaSize, has));
+    CHECK(!has);
+    CHECK(!parseExtHandshakeBytes("garbage", utId, metaSize, has));
+    CHECK(!parseExtHandshakeBytes("", utId, metaSize, has));
+    BValue list;
+    CHECK(bdecode("le", list));
+    CHECK(!parseExtHandshake(list, utId, metaSize, has));
+
+    // Metadata requests / replies.
+    BValue req;
+    CHECK(bdecode(buildMetadataRequest(1, 3), req));
+    CHECK_EQ_INT(req.get("msg_type")->i, 0);
+    CHECK_EQ_INT(req.get("piece")->i, 3);
+    MetadataPiece mp = parseMetadataMessage(buildMetadataRequest(1, 3));
+    CHECK(mp.ok);
+    CHECK_EQ_INT(mp.msgType, 0);
+    CHECK_EQ_INT(mp.piece, 3);
+    CHECK(mp.data.empty());
+
+    BValue dataMsg = BValue::makeDict();
+    dataMsg.dict["msg_type"] = BValue::makeInt(1);
+    dataMsg.dict["piece"] = BValue::makeInt(2);
+    dataMsg.dict["total_size"] = BValue::makeInt(50000);
+    const std::string raw = std::string("\x00\x01\x02\xff", 4);
+    const std::string payload = bencode(dataMsg) + raw;
+    MetadataPiece got = parseMetadataMessage(payload);
+    CHECK(got.ok);
+    CHECK_EQ_INT(got.msgType, 1);
+    CHECK_EQ_INT(got.piece, 2);
+    CHECK_EQ_INT(got.totalSize, 50000);
+    CHECK_EQ_STR(got.data, raw);
+
+    BValue reject = BValue::makeDict();
+    reject.dict["msg_type"] = BValue::makeInt(2);
+    reject.dict["piece"] = BValue::makeInt(0);
+    MetadataPiece rej = parseMetadataMessage(bencode(reject));
+    CHECK(rej.ok);
+    CHECK_EQ_INT(rej.msgType, 2);
+    CHECK_EQ_INT(rej.piece, 0);
+    CHECK(rej.data.empty());
+
+    CHECK(!parseMetadataMessage("").ok);
+    CHECK(!parseMetadataMessage("garbage").ok);
+    CHECK(!parseMetadataMessage(bencode(BValue::makeList())).ok);
+    BValue noPiece = BValue::makeDict();
+    noPiece.dict["msg_type"] = BValue::makeInt(0);
+    CHECK(!parseMetadataMessage(bencode(noPiece)).ok);
+}
+
+// ---------------------------------------------------------------------------
+// Peer wire framing
+// ---------------------------------------------------------------------------
+
+static void testPeerWire() {
+    TorrentInfo info;
+    info.infoHash = "0123456789abcdef0123456789abcdef01234567";
+    const std::string peerId = "-VD0001-abcdefghijkl";
+
+    const std::string hs = buildHandshake(info, peerId);
+    CHECK_EQ_INT(hs.size(), 68);
+    CHECK(hs[0] == 19);
+    CHECK(hs.compare(1, 19, "BitTorrent protocol") == 0);
+    CHECK(static_cast<unsigned char>(hs[25]) == 0x10);  // BEP 10 reserved bit
+    CHECK(static_cast<unsigned char>(hs[20]) == 0);
+    std::string rawHash;
+    CHECK(hexToBytes(info.infoHash, rawHash));
+    CHECK(hs.compare(28, 20, rawHash) == 0);
+    CHECK(hs.compare(48, 20, peerId) == 0);
+
+    CHECK(parseHandshake(hs, info.infoHash));
+    CHECK(parseHandshake(hs, "0123456789abcdef0123456789abcdef01234567"));
+    CHECK(!parseHandshake(hs, "1123456789abcdef0123456789abcdef01234567"));
+    CHECK(!parseHandshake(hs.substr(0, 67), info.infoHash));
+    CHECK(!parseHandshake(std::string(68, '\0'), info.infoHash));
+    CHECK(parseHandshake(hs, ""));
+    CHECK(handshakeSupportsExtended(hs));
+    CHECK(handshakeSupportsExtended(hs.substr(0, 26)));
+    CHECK(!handshakeSupportsExtended(std::string(68, '\0')));
+    CHECK(!handshakeSupportsExtended(hs.substr(0, 25)));
+    // A short peer id is padded to 20 bytes.
+    TorrentInfo info2 = info;
+    const std::string hs2 = buildHandshake(info2, "abc");
+    CHECK_EQ_INT(hs2.size(), 68);
+    CHECK(hs2.compare(48, 20, std::string("abc") + std::string(17, '0')) == 0);
+
+    // Simple messages.
+    CHECK_EQ_STR(buildMessage(2), std::string("\x00\x00\x00\x01\x02", 5));
+    CHECK_EQ_STR(buildInterestedMsg(), buildMessage(2));
+    CHECK_EQ_STR(buildUnchokeMsg(), buildMessage(1));
+    CHECK_EQ_STR(buildMessage(7, std::string(4, 'x')),
+                 std::string("\x00\x00\x00\x05\x07", 5) + std::string(4, 'x'));
+
+    // Request: len 13, id 6, index 3, begin 16384, length 16384.
+    const std::string req = buildRequestMsg(3, 16384, 16384);
+    CHECK_EQ_INT(req.size(), 17);
+    CHECK_EQ_STR(req, std::string("\x00\x00\x00\x0d\x06\x00\x00\x00\x03\x00\x00\x40\x00\x00\x00\x40\x00", 17));
+
+    // Have: len 5, id 4, index 258.
+    const std::string have = buildHaveMsg(258);
+    CHECK_EQ_STR(have, std::string("\x00\x00\x00\x05\x04\x00\x00\x01\x02", 9));
+
+    // Extended: len 5, id 20, ext id 0, "abc".
+    CHECK_EQ_STR(buildExtendedMsg(0, "abc"), std::string("\x00\x00\x00\x05\x14" "\x00" "abc", 9));
+    CHECK_EQ_STR(buildExtendedMsg(1, ""), std::string("\x00\x00\x00\x02\x14\x01", 6));
+
+    // Parsing.
+    PeerMessage m;
+    CHECK_EQ_INT(tryParsePeerMessage("", m), 0);
+    CHECK_EQ_INT(tryParsePeerMessage(std::string("\x00\x00\x00", 3), m), 0);
+    CHECK_EQ_INT(tryParsePeerMessage(std::string("\x00\x00\x00\x01", 4), m), 0);
+    CHECK_EQ_INT(tryParsePeerMessage(buildUnchokeMsg(), m), 5);
+    CHECK_EQ_INT(m.id, 1);
+    CHECK_EQ_INT(m.length, 1);
+    CHECK(m.payload.empty());
+
+    CHECK_EQ_INT(tryParsePeerMessage(std::string("\x00\x00\x00\x00", 4), m), 4);
+    CHECK_EQ_INT(m.id, -1);
+    CHECK_EQ_INT(m.length, 0);
+
+    const std::string pieceMsg = buildMessage(7, std::string("\x00\x00\x00\x02\x00\x00\x00\x00", 8) + "DATA");
+    CHECK_EQ_INT(tryParsePeerMessage(pieceMsg, m), pieceMsg.size());
+    CHECK_EQ_INT(m.id, 7);
+    CHECK_EQ_INT(m.length, 1 + 12);
+    CHECK_EQ_INT(m.payload.size(), 12);
+    CHECK(m.payload.substr(8) == "DATA");
+
+    // Partial then complete.
+    CHECK_EQ_INT(tryParsePeerMessage(pieceMsg.substr(0, pieceMsg.size() - 1), m), 0);
+    const std::string two = buildUnchokeMsg() + buildHaveMsg(7);
+    CHECK_EQ_INT(tryParsePeerMessage(two, m), 5);
+    CHECK_EQ_INT(m.id, 1);
+    CHECK_EQ_INT(tryParsePeerMessage(two.substr(5), m), 9);
+    CHECK_EQ_INT(m.id, 4);
+    CHECK_EQ_INT(m.payload.size(), 4);
+    CHECK(static_cast<unsigned char>(m.payload[3]) == 7);
+
+    // Oversized message: caller must drop the peer.
+    const std::string huge("\x00\x20\x00\x01\x07", 5);
+    CHECK_EQ_INT(tryParsePeerMessage(huge, m), 1);
+    CHECK_EQ_INT(m.id, -2);
+
+    // Exactly at the limit: 1 MiB body is accepted as "incomplete" when no body is present.
+    const std::string maxLen("\x00\x10\x00\x00", 4);
+    CHECK_EQ_INT(tryParsePeerMessage(maxLen, m), 0);
+}
+
+int main() {
+    testBencode();
+    testTorrentFile();
+    testMultiFileAndPicker();
+    testMagnetAndMetadata();
+    testTrackers();
+    testHttpHelpers();
+    testBep9();
+    testPeerWire();
+    std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
