@@ -7,6 +7,7 @@
 // answer with a fatal TLS alert and mpv fails with "loading failed (code -13)".
 // Wrap getaddrinfo (-Wl,--wrap=getaddrinfo) so AI_NUMERICHOST behaves as POSIX says.
 #include <netdb.h>
+#include <sys/socket.h>
 
 #include <arpa/inet.h>
 
