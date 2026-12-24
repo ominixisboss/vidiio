@@ -80,6 +80,10 @@ jobs:
           git init -q -b switch-build
           if [ -f "$GITHUB_WORKSPACE/build.log" ]; then cp "$GITHUB_WORKSPACE/build.log" ./build.log; else echo "no build log" > build.log; fi
           if [ -f "$GITHUB_WORKSPACE/switch/vidiio.nro" ]; then cp "$GITHUB_WORKSPACE/switch/vidiio.nro" ./vidiio.nro; fi
+          if [ -f "$GITHUB_WORKSPACE/switch/vidiio.elf" ]; then
+            NM="$(command -v aarch64-none-elf-nm || echo /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm)"
+            "$NM" -n -C --defined-only "$GITHUB_WORKSPACE/switch/vidiio.elf" > ./symbols.txt || true
+          fi
           printf 'commit=%s\nrun_id=%s\nstatus=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$JOB_STATUS" > build-info.txt
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" commit -qm "Switch build ${GITHUB_RUN_ID}"
