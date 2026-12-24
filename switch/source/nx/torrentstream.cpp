@@ -115,6 +115,7 @@ struct AnnounceQueue {
 };
 
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> trackerUrls) {
+    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers)");
     CurlHttpClient http;
     std::map<std::string, long long> loggedAt;
     constexpr long long kIntervalMs = 15000;
@@ -493,6 +494,7 @@ void TorrentStream::Impl::startAnnouncer() {
         const std::string url = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384);
         if (!url.empty()) urls.push_back(url);
     }
+    applog::info("torrent", "starting announcer for " + std::to_string(urls.size()) + " announce URLs");
     if (urls.empty()) return;
     std::thread(runAnnouncer, q, std::move(urls)).detach();
 }
@@ -1490,6 +1492,7 @@ void TorrentStream::Impl::run(const std::string& input) {
 
     lastProgressMs = nowMs();
     speedWindowStartMs = lastProgressMs;
+    applog::info("torrent", "worker loop starting (meta " + std::string(metaDone ? "ok" : "pending") + ")");
 
     while (!stopFlag && fatalError.empty()) {
         const long long now = nowMs();

@@ -422,6 +422,7 @@ struct App::Impl {
     // Torrent streaming: TorrentStream -> local HTTP Range server -> mpv
     bool torrentActive = false;
     bool torrentLoaded = false;
+    int torrentDrawStage = 0;
 
     // Input
     float inputLockTimer = 0.0f;  // ignore buttons right after the on-screen keyboard closes
@@ -1082,8 +1083,10 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     }
     torrentActive = true;
     torrentLoaded = false;
+    torrentDrawStage = 0;
     hudNotice = "Connecting to torrent peers...";
     hudNoticeTimer = 6.0f;
+    applog::info("play", "torrent engine started; showing the player screen");
     screen = Screen::Player;
 }
 
@@ -2953,6 +2956,10 @@ void App::Impl::renderOsk() {
 }
 
 void App::Impl::renderPlayer() {
+    if (torrentActive && torrentDrawStage == 0) {
+        torrentDrawStage = 1;
+        applog::info("player", "torrent wait screen: drawing the first frame");
+    }
     ui.rect(0, 0, kScreenW, kScreenH, {0, 0, 0, 255});
 
     const uint8_t* px = nullptr;
@@ -2991,6 +2998,10 @@ void App::Impl::renderPlayer() {
             ui.textCenter(fit(line2, 1000, 22, false), kScreenW / 2, 358, colors::textDim, 22);
             ui.textCenter("Video comes from torrent peers. Press B to stop.", kScreenW / 2, 404,
                           colors::textDim, 18);
+            if (torrentDrawStage == 1) {
+                torrentDrawStage = 2;
+                applog::info("player", "torrent wait screen: status texts drawn");
+            }
         } else {
             ui.textCenter("Loading stream...", kScreenW / 2, 340, colors::textDim, 26);
         }
@@ -3105,6 +3116,10 @@ void App::Impl::renderPlayer() {
         ui.text("A Select", px0 + 20, footY, colors::textDim, 16);
         ui.textRight(std::to_string(subMenuSel + 1) + " / " + std::to_string(total), px0 + pw - 20, footY,
                      colors::textDim, 16);
+    }
+    if (torrentActive && torrentDrawStage == 2) {
+        torrentDrawStage = 3;
+        applog::info("player", "torrent wait screen: full frame drawn (before present)");
     }
 }
 
