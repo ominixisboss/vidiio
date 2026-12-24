@@ -115,7 +115,10 @@ struct AnnounceQueue {
 };
 
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> trackerUrls) {
-    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers)");
+    char fp[40];
+    std::snprintf(fp, sizeof(fp), "%llx",
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(__builtin_frame_address(0))));
+    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers) fp=" + fp);
     CurlHttpClient http;
     std::map<std::string, long long> loggedAt;
     constexpr long long kIntervalMs = 15000;
@@ -1473,11 +1476,13 @@ void TorrentStream::Impl::run(const std::string& input) {
         activeFlag = false;
         return;
     }
+    applog::info("torrent", "worker: loadSource done, locking status mutex");
     {
         std::lock_guard<std::mutex> lock(mu);
         shared.name = info.name;
         shared.fileCount = static_cast<int>(info.files.size());
     }
+    applog::info("torrent", "worker: status mutex released");
 
     metaDone = (info.pieceLength > 0);
     if (metaDone) {
