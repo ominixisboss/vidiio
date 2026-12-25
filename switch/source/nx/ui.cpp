@@ -1,6 +1,8 @@
 // Drawing primitives for the Switch UI: SDL2 renderer + SDL2_ttf text.
 #include "ui.h"
 
+#include "core/theme.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +21,42 @@ bool fileExists(const char* path) {
 
 bool isContinuationByte(unsigned char c) { return (c & 0xC0) == 0x80; }
 
+SDL_Color toSdl(const ThemeRgb& c) {
+    return SDL_Color{c.r, c.g, c.b, 255};
+}
+
+// Mix two colours: weight is how much of a goes into the result (0..1).
+SDL_Color mix(SDL_Color a, SDL_Color b, double weight) {
+    auto ch = [weight](int x, int y) {
+        const double v = static_cast<double>(x) * weight + static_cast<double>(y) * (1.0 - weight);
+        return static_cast<Uint8>(v < 0.0 ? 0.0 : (v > 255.0 ? 255.0 : v + 0.5));
+    };
+    return SDL_Color{ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), 255};
+}
+
 }  // namespace
+
+void applyTheme(int index) {
+    const Theme& t = themeAt(index);
+    colors::bg = toSdl(t.bg);
+    colors::panel = toSdl(t.panel);
+    colors::menu = toSdl(t.menu);
+    colors::panelHi = toSdl(t.panelHi);
+    colors::row = toSdl(t.row);
+    colors::nav = toSdl(t.nav);
+    colors::line = toSdl(t.line);
+    colors::accent = toSdl(t.accent);
+    colors::onAccent = toSdl(t.onAccent);
+    // A dark accent tint (about a quarter accent, three quarters background) for active
+    // chips, toggle tracks and icon circles, plus a translucent accent for glows.
+    colors::accentSoft = mix(colors::accent, colors::bg, 0.26);
+    colors::accentFaint = withAlpha(colors::accent, 70);
+}
+
+SDL_Color withAlpha(SDL_Color c, int alpha) {
+    c.a = static_cast<Uint8>(alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha));
+    return c;
+}
 
 bool Ui::init(SDL_Renderer* renderer) {
     renderer_ = renderer;

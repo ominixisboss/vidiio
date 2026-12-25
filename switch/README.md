@@ -45,6 +45,13 @@ What it does:
   (15 seconds for a direct link, 45 seconds for a torrent stream), the player logs it and
   retries the same position with software decoding. If there still is no picture after 60
   more seconds, it shows a clear error instead of a black screen.
+- **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
+  Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
+  the theme and the whole layout changes at once. The choice is saved to
+  `sdmc:/switch/vidiio_theme.txt` and loaded at the next start.
+- **Controller-friendly menus**: Left/Right repeats while held (long rails and grids),
+  lists glide between rows instead of jumping, screens fade in softly, and the hint line
+  shows a small badge for each button (A, B, X, Y, Minus, LB/RB, Left/Right, Up/Down).
 - **Downloads**: press **X** on a direct source to download it to
   `sdmc:/switch/vidiio_downloads/`. Library > Downloads shows progress, pause/resume
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
@@ -91,7 +98,11 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Menus | X | Open Search with the keyboard |
 | Menus | Minus | Add or remove the selected favorite (Movies, TV Shows, Home shelves, Search, Detail, Sources) |
 | Menus | Touch | Tap cards, chips, rows and tabs; drag to scroll or move |
-| Menus | Up / Down | Move selection |
+| Menus | Up / Down | Move selection (hold to repeat) |
+| Menus | Left / Right (hold) | Move along rails, grids and lists; it repeats while held |
+| Settings | Up / Down | Move through the settings rows |
+| Settings | Left / Right or A | Change the colour theme (saved at once) |
+| Settings | Touch a colour dot | Pick that theme directly |
 | Home | A | Open the selected title (every title opens Details) or resume a Continue Watching item |
 | Home | Y | Remove the selected Continue Watching item |
 | Home | Left / Right | Move along the selected shelf (Featured slides, Continue Watching, rails) |

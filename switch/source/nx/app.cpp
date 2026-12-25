@@ -19,6 +19,7 @@
 #include "core/progress.h"
 #include "core/strutil.h"
 #include "core/subtitles.h"
+#include "core/theme.h"
 #include "core/upnext.h"
 #include "core/verifier.h"
 
@@ -56,10 +57,14 @@ constexpr int kRowsLibrary = 6;
 constexpr int kRowsDownloads = 8;
 constexpr int kRowsAddons = 8;
 constexpr int kRowsSources = 6;
+constexpr int kRowsSettings = 6;
 constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
+constexpr const char* kThemePath = "sdmc:/switch/vidiio_theme.txt";
+
+constexpr float kScreenFadeSec = 0.16f;  // short fade-in after a screen change
 
 constexpr float kRepeatDelay = 0.35f;
 constexpr float kRepeatRate = 0.09f;
@@ -114,6 +119,8 @@ enum TouchAction : int {
     TA_AddonRow,
     TA_SourcesCard,
     TA_RefreshSources,
+    TA_SettingsRow,
+    TA_ThemePick,
     TA_OskKey,
     TA_OskAction,
     TA_PlayerToggleHud,
@@ -276,6 +283,12 @@ struct DetailState {
     bool loading = true;
     std::string error;
     std::vector<Episode> episodes;
+};
+
+// One row of the Settings list: a label and its current value.
+struct SettingRow {
+    std::string label;
+    std::string value;
 };
 
 struct AddonEntry {
@@ -477,11 +490,13 @@ struct App::Impl {
     int browseTab[2] = {0, 0};
     int browseSel[2] = {0, 0};
     int browseScroll[2] = {0, 0};  // top visible grid row
+    float browseScrollAnim[2] = {0.0f, 0.0f};  // eased grid scroll (fractional rows)
     bool browseChipFocus[2] = {false, false};
     std::shared_ptr<AnimeState> animeStates[16];
     int animeTab = 0;
     int animeSel = 0;
     int animeScroll = 0;
+    float animeScrollAnim = 0.0f;
     bool animeChipFocus = false;
 
     // Home shelves, in Android order: 0 hero, 1 Continue Watching, 2 Popular Movies,
@@ -490,10 +505,12 @@ struct App::Impl {
     int homeSel[6] = {0, 0, 0, 0, 0, 0};
     int homeScroll[6] = {0, 0, 0, 0, 0, 0};
     float homeViewY = 0.0f;
+    float homeViewTargetY = 0.0f;  // eased target of homeViewY
 
     // My List (Favorites) screen.
     int favSel = 0;
     int favScroll = 0;
+    float favScrollAnim = 0.0f;  // eased grid scroll (fractional rows)
     int favFilter = 0;  // 0 All, 1 Movies, 2 TV Shows
     bool favChipFocus = false;
 
@@ -515,6 +532,7 @@ struct App::Impl {
     int searchFilter = 0;  // 0 All, 1 Movies, 2 TV Shows, 3 Anime
     int searchSel = 0;
     int searchScroll = 0;
+    float searchScrollAnim = 0.0f;
     bool searchChipFocus = false;
     bool searchAutoOpened = false;
 
@@ -540,6 +558,11 @@ struct App::Impl {
 
     int addonsSel = 0;
     int addonsScroll = 0;
+
+    // Settings screen (theme picker and info rows).
+    int themeIndex = 0;
+    int settingsSel = 0;
+    int settingsScroll = 0;
 
     std::string sourceType;
     std::string sourceId;
@@ -586,6 +609,11 @@ struct App::Impl {
 
     // Input
     float inputLockTimer = 0.0f;  // ignore buttons right after the on-screen keyboard closes
+
+    // Motion: frame time for eased scrolling and the short screen-change fade.
+    float frameDt = 0.016f;
+    Screen lastScreen = Screen::Boot;
+    float screenFade = 0.0f;  // 1 -> 0 after a screen change
 
     // Watch progress / continue watching
     std::string playKey;    // progress key of the loaded stream (movie id or series:season:episode)
@@ -685,6 +713,11 @@ struct App::Impl {
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
     void goToNextEpisode();
 
+    // Settings rows and colour theme.
+    std::vector<SettingRow> settingsRows() const;
+    void setThemeIndex(int index);
+    void changeTheme(int delta);
+
     // Favorites, Continue Watching removal and home shelves.
     void saveFavoritesNow();
     void toggleFavorite(const MediaItem& item);
@@ -712,21 +745,24 @@ struct App::Impl {
     std::string fit(const std::string& s, int maxW, int size, bool bold = false);
     int activeTabIndex() const;
     void drawNavBar();
-    void drawNavIcon(int idx, int cx, int cy, SDL_Color c);
+    void drawNavIcon(int idx, int cx, int cy, SDL_Color c, SDL_Color bgc);
     void drawHeader(const std::string& title, bool homeLogo);
     void drawHint(const std::string& hints);
     void drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
                         int b);
-    void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, int x0, int y0, int cols,
-                        int visibleRows, int cardW, int cardH, int gapX, int gapY, int action, int param);
+    void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, float& scrollAnim, int x0,
+                        int y0, int cols, int visibleRows, int cardW, int cardH, int gapX, int gapY, int action,
+                        int param);
     void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
                    int x0 = 28);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
     void renderHome();
-    void renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index);
-    void renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot);
+    void renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index,
+                            bool touchable = true);
+    void renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot,
+                    bool touchable = true);
     void renderBrowse(int kind);
     void renderAnime();
     void renderLibrary();
@@ -753,6 +789,9 @@ bool App::Impl::init() {
         return false;
     }
     applog::info("ui", "UI ready (font loaded)");
+    themeIndex = loadThemeIndex(kThemePath);
+    applyTheme(themeIndex);
+    applog::info("ui", std::string("theme: ") + themeAt(themeIndex).id);
     posters.init(renderer);
 
     // Applet mode (Album icon) has no audio service and much less memory than application
@@ -1466,6 +1505,44 @@ void App::Impl::openItem(const MediaItem& item) {
     if (item.type == "series") startEpisodes(item.id);
 }
 
+void App::Impl::setThemeIndex(int index) {
+    const int count = themeCount();
+    if (count <= 0) return;
+    index = ((index % count) + count) % count;
+    themeIndex = index;
+    applyTheme(themeIndex);
+    saveThemeIndex(kThemePath, themeIndex);
+    applog::info("ui", std::string("theme -> ") + themeAt(themeIndex).name);
+}
+
+void App::Impl::changeTheme(int delta) {
+    setThemeIndex(themeIndex + delta);
+    hudNotice = std::string("Theme: ") + themeAt(themeIndex).name;
+    hudNoticeTimer = 2.0f;
+}
+
+std::vector<SettingRow> App::Impl::settingsRows() const {
+    std::vector<SettingRow> rows;
+    rows.push_back({"Theme", themeAt(themeIndex).name});
+    rows.push_back({"Mode", appletMode
+                                ? "Applet mode (no sound). Quit, hold R on a game, open Home Menu."
+                                : "Full mode (application)"});
+    rows.push_back({"Player", "mpv: hardware decode auto (nvtegra), audio ao_hos, stereo, English tracks first"});
+    rows.push_back({"Video", "FFmpeg demuxers and decoders: MKV, MP4, AVI, MOV, MPEG-TS, FLV, WMV and more"});
+    rows.push_back({"Fallback",
+                    "No picture after 15 s (45 s torrent): retry with software decode; 60 s more, then error"});
+    rows.push_back({"Torrents", "Magnets stream to the player through 127.0.0.1 (HTTP(S) and UDP trackers)"});
+    rows.push_back({"Downloads", vidiio::downloads::storageDir()});
+    rows.push_back({"Progress", kProgressPath});
+    rows.push_back({"My List", kFavoritesPath});
+    rows.push_back({"Controls", "A Select / Play   B Back   X Search / Subtitles / Download   Y Info / Refresh"});
+    rows.push_back({"Minus / LB / RB", "Minus Favorite or player lock   LB / RB Sections (player: Skip Intro / Next)"});
+    rows.push_back({"D-pad", "Move focus, hold to repeat   Player: Left/Right seek 10 s, Up/Down volume"});
+    rows.push_back({"Touch", "Tap cards and buttons, swipe to move, tap X on a Continue Watching card to remove it"});
+    rows.push_back({"Unlock / Plus", "Player: hold A or touch 1.5 s to unlock   Plus: quit Vidiio"});
+    return rows;
+}
+
 void App::Impl::saveFavoritesNow() {
     if (!favoritesDirty) return;
     if (favorites.save(kFavoritesPath)) favoritesDirty = false;
@@ -1887,6 +1964,8 @@ void App::Impl::handleTap(float tx, float ty) {
                     addonsScroll = 0;
                     screen = Screen::Addons;
                 } else {
+                    settingsSel = 0;
+                    settingsScroll = 0;
                     screen = Screen::Settings;
                 }
                 return;
@@ -1977,6 +2056,16 @@ void App::Impl::handleTap(float tx, float ty) {
             case TA_RefreshSources:
                 autoPlayNextSource = false;
                 startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
+                return;
+            case TA_SettingsRow:
+                settingsSel = std::max(0, t.a);
+                if (t.a == 0) changeTheme(1);
+                return;
+            case TA_ThemePick:
+                settingsSel = 0;
+                setThemeIndex(t.a);
+                hudNotice = std::string("Theme: ") + themeAt(themeIndex).name;
+                hudNoticeTimer = 2.0f;
                 return;
             case TA_PlayerToggleHud:
                 if (subMenuOpen) {
@@ -2803,6 +2892,7 @@ void App::Impl::moveSel(int& sel, int& scroll, int count, int delta, int visible
 
 void App::Impl::update(float dt) {
     if (!renderer) return;
+    frameDt = std::max(0.0f, std::min(0.1f, dt));
     reapTasks();
     syncSourceEpisodes();
 
@@ -2923,12 +3013,24 @@ void App::Impl::update(float dt) {
     }
     lastDirY = dirY;
 
+    // Left/Right also repeats while held in menus, so long rails and grids are quick to
+    // cross. In the player it stays one 10 s seek per press.
     int dirX = axisX();
     int stepX = 0;
     bool freshX = false;
-    if (dirX != 0 && dirX != lastDirX) {
-        stepX = dirX;
-        freshX = true;
+    const bool repeatX = screen != Screen::Player;
+    if (dirX != 0) {
+        if (dirX != lastDirX) {
+            stepX = dirX;
+            freshX = true;
+            holdX = kRepeatDelay;
+        } else if (repeatX) {
+            holdX -= dt;
+            if (holdX <= 0.0f) {
+                stepX = dirX;
+                holdX = kRepeatRate;
+            }
+        }
     }
     lastDirX = dirX;
     if (freshX || freshY) {
@@ -3225,6 +3327,8 @@ void App::Impl::update(float dt) {
                     addonsScroll = 0;
                     screen = Screen::Addons;
                 } else {
+                    settingsSel = 0;
+                    settingsScroll = 0;
                     screen = Screen::Settings;
                 }
             }
@@ -3326,7 +3430,20 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Settings: {
-            if (b) screen = Screen::Library;
+            const int count = static_cast<int>(settingsRows().size());
+            if (count > 0) {
+                moveSel(settingsSel, settingsScroll, count, stepY, kRowsSettings);
+            } else {
+                settingsSel = 0;
+                settingsScroll = 0;
+            }
+            if (b) {
+                screen = Screen::Library;
+                break;
+            }
+            // The theme changes from any Settings row; the new colours show at once.
+            if (stepX != 0) changeTheme(stepX);
+            if (a) changeTheme(1);
             break;
         }
 
@@ -3877,6 +3994,20 @@ void App::Impl::update(float dt) {
             break;
         }
     }
+
+    // Ease the Home shelves toward the target offset so shelf changes glide.
+    homeViewY += (homeViewTargetY - homeViewY) * std::min(1.0f, dt * 12.0f);
+    if (std::fabs(homeViewTargetY - homeViewY) < 0.5f) homeViewY = homeViewTargetY;
+
+    // Fade the new screen in for a moment after a screen change (never over the player).
+    if (screen != lastScreen) {
+        lastScreen = screen;
+        screenFade = (screen == Screen::Player) ? 0.0f : 1.0f;
+    }
+    if (screenFade > 0.0f) {
+        screenFade -= dt / kScreenFadeSec;
+        if (screenFade < 0.0f) screenFade = 0.0f;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3905,6 +4036,45 @@ void drawPlayTriangle(Ui& ui, int x, int y, int w, int h, SDL_Color c) {
     }
 }
 
+// One part of the hint line: an optional controller badge ("A", "Minus", "Up/Down") and
+// the action text after it.
+struct HintPart {
+    std::string badge;
+    std::string label;
+};
+
+// Split a hint string ("A Open   B Back   Plus Quit") into badge and label parts. Known
+// button names at the start of a part become badges; other parts stay plain text.
+std::vector<HintPart> parseHints(const std::string& hints) {
+    static const char* const kTokens[] = {
+        "Left/Right", "Up/Down", "LB / RB", "B / Tap", "A / X", "LB/RB", "Y/Min", "Minus", "Touch",
+        "Plus",       "A",      "B",       "X",      "Y",     "LB",    "RB",
+    };
+    std::vector<HintPart> parts;
+    size_t pos = 0;
+    while (pos < hints.size()) {
+        while (pos < hints.size() && hints[pos] == ' ') ++pos;
+        if (pos >= hints.size()) break;
+        const size_t end = hints.find("  ", pos);
+        std::string seg = (end == std::string::npos) ? hints.substr(pos) : hints.substr(pos, end - pos);
+        pos = (end == std::string::npos) ? hints.size() : end;
+        seg = strutil::trim(seg);
+        if (seg.empty()) continue;
+        HintPart part;
+        for (const char* tok : kTokens) {
+            const std::string t(tok);
+            if (seg.size() > t.size() && seg.compare(0, t.size(), t) == 0 && seg[t.size()] == ' ') {
+                part.badge = t;
+                part.label = strutil::trim(seg.substr(t.size() + 1));
+                break;
+            }
+        }
+        if (part.badge.empty()) part.label = seg;
+        parts.push_back(part);
+    }
+    return parts;
+}
+
 }  // namespace
 
 int App::Impl::activeTabIndex() const {
@@ -3920,22 +4090,22 @@ int App::Impl::activeTabIndex() const {
     return -1;
 }
 
-void App::Impl::drawNavIcon(int idx, int cx, int cy, SDL_Color c) {
+void App::Impl::drawNavIcon(int idx, int cx, int cy, SDL_Color c, SDL_Color bgc) {
     switch (idx) {
         case 0:  // Home: roof + body
             ui.triangle(cx, cy - 12, 26, 12, c);
             ui.roundRect(cx - 11, cy, 22, 13, 2, c);
-            ui.rect(cx - 3, cy + 5, 6, 8, colors::bg);
+            ui.rect(cx - 3, cy + 5, 6, 8, bgc);
             break;
         case 1:  // Movies: screen with a play mark
             ui.roundRect(cx - 13, cy - 10, 26, 20, 4, c);
-            drawPlayTriangle(ui, cx - 5, cy - 6, 10, 12, colors::bg);
+            drawPlayTriangle(ui, cx - 5, cy - 6, 10, 12, bgc);
             break;
         case 2:  // TV Shows: screen + stand
             ui.roundRect(cx - 13, cy - 11, 26, 18, 3, c);
             ui.rect(cx - 4, cy + 9, 8, 3, c);
             ui.rect(cx - 9, cy + 12, 18, 2, c);
-            ui.rect(cx - 9, cy - 7, 18, 10, colors::bg);
+            ui.rect(cx - 9, cy - 7, 18, 10, bgc);
             break;
         case 3:  // Anime: sparkle
             ui.line(cx, cy - 12, cx, cy + 12, 3, c);
@@ -3945,7 +4115,7 @@ void App::Impl::drawNavIcon(int idx, int cx, int cy, SDL_Color c) {
             break;
         case 4:  // Search: magnifier
             ui.circle(cx - 2, cy - 3, 9, c);
-            ui.circle(cx - 2, cy - 3, 6, colors::bg);
+            ui.circle(cx - 2, cy - 3, 6, bgc);
             ui.line(cx + 3, cy + 2, cx + 11, cy + 10, 3, c);
             break;
         case 5:  // Library: four tiles
@@ -3972,16 +4142,19 @@ void App::Impl::drawHeart(int cx, int cy, int r, SDL_Color c) {
 
 void App::Impl::drawNavBar() {
     const int y = kScreenH - kNavH;
-    ui.rect(0, y, kScreenW, kNavH, {12, 12, 13, 255});
-    ui.rect(0, y, kScreenW, 1, {32, 32, 34, 255});
+    ui.rect(0, y, kScreenW, kNavH, colors::nav);
+    ui.rect(0, y, kScreenW, 1, colors::line);
     const int active = activeTabIndex();
     const int itemW = kScreenW / kTabCount;
     for (int i = 0; i < kTabCount; ++i) {
         const int x = i * itemW;
         const int cx = x + itemW / 2;
         const bool on = (i == active);
-        if (on) ui.roundRect(cx - 32, y + 7, 64, 30, 15, {229, 9, 20, 70});
-        drawNavIcon(i, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255});
+        if (on) {
+            ui.roundRect(cx - 32, y + 7, 64, 30, 15, colors::accentFaint);
+            ui.rect(cx - 14, y, 28, 3, colors::accent);
+        }
+        drawNavIcon(i, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255}, colors::nav);
         ui.textCenter(kTabs[i].label, cx, y + 42, on ? colors::accent : SDL_Color{145, 145, 145, 255}, 16, on);
         registerTouch(x, y, itemW, kNavH, TA_Nav, i);
     }
@@ -3997,26 +4170,63 @@ void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
     const int by = 12;
     const int lx = kScreenW - 28 - bs;
     const int sx = lx - 10 - bs;
-    ui.roundRect(sx, by, bs, bs, 20, {24, 24, 27, 255});
-    drawNavIcon(4, sx + 20, by + 20, colors::text);
+    ui.roundRect(sx, by, bs, bs, 20, colors::menu);
+    drawNavIcon(4, sx + 20, by + 20, colors::text, colors::menu);
     registerTouch(sx, by, bs, bs, TA_SearchBar);
-    ui.roundRect(lx, by, bs, bs, 20, {24, 24, 27, 255});
-    drawNavIcon(5, lx + 20, by + 20, colors::text);
+    ui.roundRect(lx, by, bs, bs, 20, colors::menu);
+    drawNavIcon(5, lx + 20, by + 20, colors::text, colors::menu);
     registerTouch(lx, by, bs, bs, TA_Nav, 5);
     if (appletMode) {
         ui.textRight("Applet mode: no sound", sx - 16, 25, colors::warn, 14);
     }
 }
 
+// Controller-friendly hint line: each button name sits in a small rounded badge and the
+// action text follows it ("[A] Open  [B] Back"), so the controls are quick to scan.
 void App::Impl::drawHint(const std::string& hints) {
     if (hints.empty()) return;
-    ui.text(fit(hints, kScreenW - 56, 14, false), 28, kContentBottom + 4, SDL_Color{140, 140, 140, 255}, 14);
+    const std::vector<HintPart> parts = parseHints(hints);
+    if (parts.empty()) return;
+    const int maxW = kScreenW - 56;
+    const int labelSize = 15, badgeSize = 13, badgeH = 20;
+    const int gap = 6, segGap = 20;
+    auto segWidth = [&](const HintPart& p) {
+        int w = ui.textWidth(p.label, labelSize, false);
+        if (!p.badge.empty()) w += ui.textWidth(p.badge, badgeSize, true) + 12 + gap;
+        return w;
+    };
+    // Use every segment that fits; cut the tail with "..." instead of shrinking the text.
+    int total = 0;
+    size_t shown = 0;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const int add = (shown == 0 ? 0 : segGap) + segWidth(parts[i]);
+        if (shown > 0 && total + add > maxW - 30) break;
+        total += add;
+        shown = i + 1;
+    }
+    if (shown == 0) shown = 1;
+    const bool cut = shown < parts.size();
+    int x = 28;
+    const int badgeY = kContentBottom + 3;
+    const int labelY = kContentBottom + 4;
+    for (size_t i = 0; i < shown; ++i) {
+        const HintPart& p = parts[i];
+        if (!p.badge.empty()) {
+            const int bw = ui.textWidth(p.badge, badgeSize, true) + 12;
+            ui.roundRect(x, badgeY, bw, badgeH, badgeH / 2, colors::panelHi);
+            ui.text(p.badge, x + 6, badgeY + 2, colors::text, badgeSize, true);
+            x += bw + gap;
+        }
+        x += ui.text(p.label, x, labelY, colors::textDim, labelSize);
+        x += segGap;
+    }
+    if (cut) ui.text("...", x, labelY, colors::textDim, labelSize);
 }
 
 void App::Impl::drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
                                int b) {
     if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 18, colors::accent);
-    ui.roundRect(x, y, w, h, 14, {28, 28, 30, 255});
+    ui.roundRect(x, y, w, h, 14, colors::panel);
     SDL_Texture* tex = posters.texture(it.poster, w, h);
     if (tex) {
         SDL_Rect dst{x, y, w, h};
@@ -4036,11 +4246,15 @@ void App::Impl::drawPosterCard(const MediaItem& it, bool selected, int x, int y,
     if (action >= 0) registerTouch(x - 4, y - 4, w + 8, h + 8, action, a, b);
 }
 
-void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, int x0, int y0,
-                               int cols, int visibleRows, int cardW, int cardH, int gapX, int gapY,
+void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, float& scrollAnim,
+                               int x0, int y0, int cols, int visibleRows, int cardW, int cardH, int gapX, int gapY,
                                int action, int param) {
     const int total = static_cast<int>(items.size());
-    if (total <= 0) return;
+    if (total <= 0) {
+        scrollRow = 0;
+        scrollAnim = 0.0f;
+        return;
+    }
     sel = std::max(0, std::min(total - 1, sel));
     const int selRow = sel / cols;
     int top = scrollRow;
@@ -4050,16 +4264,36 @@ void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, in
     if (top > maxTop) top = maxTop;
     if (top < 0) top = 0;
     scrollRow = top;
+
+    // Glide to the target row. A big jump (new tab, new search) is placed at once.
+    const float target = static_cast<float>(top);
+    if (std::fabs(scrollAnim - target) > 5.0f) {
+        scrollAnim = target;
+    } else {
+        scrollAnim += (target - scrollAnim) * std::min(1.0f, frameDt * 16.0f);
+        if (std::fabs(target - scrollAnim) < 0.01f) scrollAnim = target;
+    }
+
     const int rowH = cardH + gapY;
-    for (int r = 0; r < visibleRows; ++r) {
-        const int row = top + r;
+    const int viewTop = y0 - 6;
+    const int viewBottom = kContentBottom;
+    SDL_Rect clip{0, viewTop, kScreenW, viewBottom - viewTop};
+    SDL_RenderSetClipRect(renderer, &clip);
+    const int rowCount = (total + cols - 1) / cols;
+    const int firstRow = std::max(0, static_cast<int>(std::floor(scrollAnim)));
+    const int lastRow = std::min(rowCount - 1, firstRow + visibleRows + 1);
+    for (int row = firstRow; row <= lastRow; ++row) {
+        const int y = y0 + static_cast<int>(std::lround((static_cast<float>(row) - scrollAnim) * rowH));
         for (int c = 0; c < cols; ++c) {
             const int i = row * cols + c;
-            if (i >= total) return;
-            drawPosterCard(items[static_cast<size_t>(i)], i == sel, x0 + c * (cardW + gapX), y0 + r * rowH, cardW,
-                           cardH, action, i, param);
+            if (i >= total) break;
+            // Cards cut by the content edge (mid-scroll) take no touches.
+            const bool fully = y >= y0 - 4 && y + cardH <= viewBottom;
+            drawPosterCard(items[static_cast<size_t>(i)], i == sel, x0 + c * (cardW + gapX), y, cardW, cardH,
+                           fully ? action : -1, i, param);
         }
     }
+    SDL_RenderSetClipRect(renderer, nullptr);
 }
 
 void App::Impl::drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
@@ -4077,7 +4311,7 @@ void App::Impl::drawChips(const std::vector<std::string>& labels, int active, in
         const int tw = ui.textWidth(labels[static_cast<size_t>(i)], 16, on);
         const int cw = tw + 30;
         if (focused && on) ui.roundRect(x - 2, y - 2, cw + 4, 36, 18, colors::accent);
-        ui.roundRect(x, y, cw, 32, 16, on ? SDL_Color{66, 14, 18, 255} : SDL_Color{26, 26, 28, 255});
+        ui.roundRect(x, y, cw, 32, 16, on ? colors::accentSoft : colors::row);
         ui.text(labels[static_cast<size_t>(i)], x + 15, y + 6, on ? colors::accent : SDL_Color{225, 225, 225, 255}, 16,
                 on);
         registerTouch(x, y, cw, 32, action, i);
@@ -4117,12 +4351,17 @@ void App::Impl::render() {
         const std::string notice = fit(hudNotice, 1000, 20, true);
         const int w = ui.textWidth(notice, 20, true) + 44;
         const int x = (kScreenW - w) / 2;
-        ui.roundRect(x, 560, w, 40, 10, {24, 24, 27, 245});
+        ui.roundRect(x, 560, w, 40, 10, withAlpha(colors::menu, 245));
         ui.rect(x, 560, 4, 40, colors::accent);
         ui.text(notice, x + 22, 568, colors::text, 20, true);
     }
     if (screen != Screen::Boot) drawNavBar();
     if (oskOpen) renderOsk();
+    // Soft fade-in after a screen change: hides the hard cut without a black flash.
+    if (screenFade > 0.0f && screen != Screen::Boot) {
+        ui.rect(0, 0, kScreenW, kScreenH,
+                withAlpha(colors::bg, static_cast<int>(screenFade * screenFade * 230.0f)));
+    }
 }
 
 void App::Impl::renderBoot() {
@@ -4167,22 +4406,31 @@ void App::Impl::renderHome() {
     int viewY = 0;
     if (selTop + selH > viewH) viewY = selTop + selH - viewH;
     viewY = std::max(0, std::min(viewY, std::max(0, totalH - viewH)));
-    homeViewY = viewY;
+    homeViewTargetY = static_cast<float>(viewY);  // update() eases homeViewY toward this
 
     // Clip the shelves to the content area so a scrolling row never covers the header or nav bar.
     SDL_Rect clip{0, viewTop, kScreenW, viewH};
     SDL_RenderSetClipRect(renderer, &clip);
+    // Draw at the eased offset so a shelf change glides instead of jumping.
+    const int animY = static_cast<int>(std::lround(homeViewY));
+    const int viewBottom = viewTop + viewH;
+    auto fullyVisible = [&](int cy, int ch) { return cy >= viewTop && cy + ch <= viewBottom; };
+    auto intersects = [&](int cy, int ch) { return cy + ch > viewTop && cy < viewBottom; };
     int sy = 0;
     for (int k : avail) {
-        const int y = viewTop + sy - viewY;
+        const int y = viewTop + sy - animY;
         const int h = shelfH(k);
-        auto fullyVisible = [&](int cy, int ch) { return cy >= viewTop && cy + ch <= viewTop + viewH; };
+        if (!intersects(y, h)) {
+            sy += h + gap;
+            continue;
+        }
         const std::vector<MediaItem> items = homeShelfItems(k);
         const int count = static_cast<int>(items.size());
         if (k == 0) {
             if (count > 0) {
                 const int hs = std::max(0, std::min(count - 1, homeSel[0]));
-                renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, 238, count, hs);
+                renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, 238, count, hs,
+                           fullyVisible(y, 238));
             }
         } else {
             const bool isCont = (k == 1);
@@ -4204,9 +4452,9 @@ void App::Impl::renderHome() {
                     const int i = scroll + c;
                     if (i >= count || i >= static_cast<int>(recent.size())) break;
                     const int cx = 28 + c * (cardW + cgap);
-                    if (fullyVisible(railY, cardH)) {
+                    if (intersects(railY, cardH)) {
                         renderContinueCard(recent[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx,
-                                           railY, cardW, cardH, i);
+                                           railY, cardW, cardH, i, fullyVisible(railY, cardH));
                     }
                 }
             } else {
@@ -4214,11 +4462,12 @@ void App::Impl::renderHome() {
                     const int i = scroll + c;
                     if (i >= count) break;
                     const int cx = 28 + c * (cardW + cgap);
-                    const bool reg = fullyVisible(railY, cardH - 4);
+                    if (!intersects(railY - 4, cardH + 8)) continue;
                     if (!fullyVisible(railY, cardH)) {
-                        // Partly visible card at the content edge: draw it without a touch target.
+                        // Partly visible card at the content edge (or mid-scroll): draw it
+                        // without a touch target.
                         SDL_Texture* tex = posters.texture(items[static_cast<size_t>(i)].poster, cardW, cardH);
-                        ui.roundRect(cx, railY, cardW, cardH, 14, {28, 28, 30, 255});
+                        ui.roundRect(cx, railY, cardW, cardH, 14, colors::panel);
                         if (tex) {
                             SDL_Rect dst{cx, railY, cardW, cardH};
                             SDL_RenderCopy(renderer, tex, nullptr, &dst);
@@ -4226,7 +4475,7 @@ void App::Impl::renderHome() {
                         if (i == sel && k == homeRowKind) ui.roundRect(cx - 4, railY - 4, cardW + 8, cardH + 8, 18, colors::accent);
                     } else {
                         drawPosterCard(items[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx, railY,
-                                       cardW, cardH, reg ? TA_HomeCard : -1, i, k);
+                                       cardW, cardH, TA_HomeCard, i, k);
                     }
                 }
             }
@@ -4243,9 +4492,10 @@ void App::Impl::renderHome() {
     }
 }
 
-void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot) {
+void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot,
+                           bool touchable) {
     if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 20, colors::accent);
-    ui.roundRect(x, y, w, h, 16, {24, 24, 27, 255});
+    ui.roundRect(x, y, w, h, 16, colors::menu);
     SDL_Texture* tex = posters.texture(it.poster, w, h, true);
     if (tex) {
         SDL_Rect dst{x, y, w, h};
@@ -4265,14 +4515,15 @@ void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int
         const int cx = x + w - 30 - (dots - 1 - d) * 20;
         const int cy = y + h - 24;
         ui.circle(cx, cy, d == activeDot ? 6 : 4, d == activeDot ? colors::accent : SDL_Color{210, 210, 210, 190});
-        registerTouch(cx - 12, cy - 14, 24, 28, TA_HomeCard, d, 0);
+        if (touchable && d != activeDot) registerTouch(cx - 12, cy - 14, 24, 28, TA_HomeCard, d, 0);
     }
-    registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
+    if (touchable) registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
 }
 
-void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index) {
+void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index,
+                                   bool touchable) {
     if (selected) ui.roundRect(x - 3, y - 3, w + 6, h + 6, 16, colors::accent);
-    ui.roundRect(x, y, w, h, 12, {26, 26, 28, 255});
+    ui.roundRect(x, y, w, h, 12, colors::row);
     std::string id = e.key;
     std::string seriesId;
     int season = 0, episode = 0;
@@ -4320,8 +4571,10 @@ void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x,
     ui.circle(x + w - 22, y + 20, 13, {0, 0, 0, 175});
     ui.line(x + w - 28, y + 14, x + w - 16, y + 26, 2, colors::text);
     ui.line(x + w - 28, y + 26, x + w - 16, y + 14, 2, colors::text);
-    registerTouch(x, y, w, h, TA_HomeCard, 1, index);
-    registerTouch(x + w - 40, y + 4, 36, 34, TA_RemoveProgress, index);
+    if (touchable) {
+        registerTouch(x, y, w, h, TA_HomeCard, 1, index);
+        registerTouch(x + w - 40, y + 4, 36, 34, TA_RemoveProgress, index);
+    }
 }
 
 void App::Impl::renderBrowse(int kind) {
@@ -4364,9 +4617,11 @@ void App::Impl::renderBrowse(int kind) {
     lk.unlock();
     int sel = browseSel[kind];
     int scroll = browseScroll[kind];
-    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_BrowseCard, 0);
+    float anim = browseScrollAnim[kind];
+    drawPosterGrid(items, sel, scroll, anim, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_BrowseCard, 0);
     browseSel[kind] = sel;
     browseScroll[kind] = scroll;
+    browseScrollAnim[kind] = anim;
     drawHint("A Open   Minus Favorite   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
@@ -4416,9 +4671,11 @@ void App::Impl::renderAnime() {
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = animeSel;
     int scroll = animeScroll;
-    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_AnimeCard, 0);
+    float anim = animeScrollAnim;
+    drawPosterGrid(items, sel, scroll, anim, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_AnimeCard, 0);
     animeSel = sel;
     animeScroll = scroll;
+    animeScrollAnim = anim;
     drawHint("A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
@@ -4449,17 +4706,17 @@ void App::Impl::renderLibrary() {
     if (activeDl > 0) dlSub += " · " + std::to_string(activeDl) + " active";
     rows.push_back({"Downloads", dlSub, 1});
     rows.push_back({"Add-ons", std::to_string(enabled) + " of " + std::to_string(addons.size()) + " enabled", 2});
-    rows.push_back({"Settings", "Mode, controls and storage", 3});
+    rows.push_back({"Settings", "Theme, player, controls and storage", 3});
     const int total = static_cast<int>(rows.size());
     const int sel = std::max(0, std::min(total - 1, librarySel));
     for (int i = 0; i < total; ++i) {
         const bool selected = (i == sel);
         const int y = 92 + i * 96;
         ui.roundRect(28, y, kScreenW - 56, 82, 16,
-                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+                     selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(28, y, 6, 82, 3, colors::accent);
         const int cx = 82, cy = y + 41;
-        ui.circle(cx, cy, 25, selected ? SDL_Color{229, 9, 20, 70} : SDL_Color{38, 38, 42, 255});
+        ui.circle(cx, cy, 25, selected ? colors::accentFaint : SDL_Color{38, 38, 42, 255});
         const SDL_Color ic = selected ? colors::accent : SDL_Color{225, 225, 225, 255};
         if (rows[static_cast<size_t>(i)].icon == 0) {
             drawHeart(cx, cy, 12, ic);
@@ -4475,7 +4732,7 @@ void App::Impl::renderLibrary() {
             ui.roundRect(cx + 2, cy + 2, 10, 10, 2, ic);
         } else {
             ui.circle(cx, cy, 9, ic);
-            ui.circle(cx, cy, 4, selected ? SDL_Color{32, 32, 34, 255} : colors::bg);
+            ui.circle(cx, cy, 4, selected ? colors::panelHi : colors::bg);
             ui.line(cx, cy - 9, cx, cy - 13, 3, ic);
             ui.line(cx + 7, cy + 6, cx + 11, cy + 10, 3, ic);
             ui.line(cx + 7, cy - 6, cx + 11, cy - 10, 3, ic);
@@ -4509,7 +4766,7 @@ void App::Impl::renderDownloads() {
         const bool selected = (i == sel);
         const int y = 100 + r * 62;
         ui.roundRect(28, y, kScreenW - 56, 56, 12,
-                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+                     selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(28, y, 6, 56, 3, colors::accent);
         SDL_Color stateColor = colors::textDim;
         switch (e.state) {
@@ -4542,43 +4799,62 @@ void App::Impl::renderDownloads() {
 
 void App::Impl::renderSettings() {
     drawHeader("Settings", false);
-    std::vector<std::pair<std::string, std::string>> lines;
-    lines.push_back({"Mode", appletMode
-                                 ? "Applet mode (no sound). Quit, hold R on a game, open Home Menu."
-                                 : "Full mode (application)"});
-    lines.push_back({"Player", "mpv: hardware decode auto (nvtegra), audio ao_hos, stereo, English tracks first"});
-    lines.push_back({"Fallback", "A stream with no picture after 12 s retries with software decode"});
-    lines.push_back({"Downloads", vidiio::downloads::storageDir()});
-    lines.push_back({"Progress", kProgressPath});
-    lines.push_back({"My List", kFavoritesPath});
-    lines.push_back({"Torrents", "Magnets stream to the player through 127.0.0.1 (HTTP(S) trackers only)"});
-    lines.push_back({"A", "Select / Play / Pause / Resume a download"});
-    lines.push_back({"B", "Back / Stop"});
-    lines.push_back({"X", "Search / Subtitles / Download a source / Cancel or delete a download"});
-    lines.push_back({"Y", "Show or hide player info / Remove a Continue Watching item / Refresh sources"});
-    lines.push_back({"Minus", "Add or remove a favorite (detail screen or browse), lock the player screen"});
-    lines.push_back({"Touch", "Tap cards and buttons, swipe to move, tap X on a Continue Watching card to remove it"});
-    lines.push_back({"Unlock", "In the player, hold A or touch and hold for 1.5 s"});
-    lines.push_back({"LB / RB in player", "Skip Intro / Next episode"});
-    lines.push_back({"Left / Right", "Switch category or seek 10 s     Up / Down: move or volume"});
-    lines.push_back({"Plus", "Quit Vidiio"});
-    int y = 72;
-    for (const auto& kv : lines) {
-        ui.text(kv.first, 28, y, colors::accent, 18, true);
-        ui.text(fit(kv.second, kScreenW - 210 - 28, 18, false), 210, y, colors::text, 18);
-        y += 31;
+    const std::vector<SettingRow> rows = settingsRows();
+    const int total = static_cast<int>(rows.size());
+    const int sel = std::max(0, std::min(total - 1, settingsSel));
+    const int scroll = std::max(0, std::min(settingsScroll, std::max(0, total - kRowsSettings)));
+    settingsScroll = scroll;
+    const int rowX = 28, rowW = kScreenW - 56, rowH = 74, gap = 8;
+    for (int r = 0; r < kRowsSettings; ++r) {
+        const int i = scroll + r;
+        if (i >= total) break;
+        const bool selected = (i == sel);
+        const int y = 76 + r * (rowH + gap);
+        ui.roundRect(rowX, y, rowW, rowH, 14, selected ? colors::panelHi : colors::row);
+        if (selected) ui.roundRect(rowX, y, 6, rowH, 3, colors::accent);
+        ui.text(rows[static_cast<size_t>(i)].label, rowX + 26, y + 9, selected ? colors::accent : colors::textDim, 20,
+                true);
+        // Row 0 is the theme picker: leave room on the right for the colour swatches.
+        const int valueW = rowW - 26 - 26 - (i == 0 ? 350 : 0);
+        ui.text(fit(rows[static_cast<size_t>(i)].value, valueW, 17, false), rowX + 26, y + 41, colors::text, 17);
+        registerTouch(rowX, y, rowW, rowH, TA_SettingsRow, i);
     }
-    drawHint("B Back   LB/RB Sections   Plus Quit");
+    // Theme swatches on the right of the Theme row; tap one to pick that theme.
+    if (scroll == 0) {
+        const int n = themeCount();
+        const int sw = 22, sg = 10;
+        const int totalW = n * sw + (n - 1) * sg;
+        const int sx = rowX + rowW - 26 - totalW;
+        const int sy = 76 + (rowH - sw) / 2;
+        for (int t = 0; t < n; ++t) {
+            const Theme& th = themeAt(t);
+            const SDL_Color c{th.accent.r, th.accent.g, th.accent.b, 255};
+            const int cx = sx + sw / 2 + t * (sw + sg);
+            const int cy = sy + sw / 2;
+            if (t == themeIndex) {
+                ui.circle(cx, cy, 14, colors::text);
+                ui.circle(cx, cy, 11, c);
+            } else {
+                ui.circle(cx, cy, 10, c);
+            }
+            registerTouch(cx - 14, cy - 14, 28, 28, TA_ThemePick, t);
+        }
+    }
+    // Header line, left of the search and library buttons.
+    const std::string page = std::string(themeAt(themeIndex).name) + "  ·  " + std::to_string(sel + 1) + " / " +
+                             std::to_string(total);
+    ui.textRight(page, kScreenW - 28 - 40 - 10 - 40 - 16, 25, colors::textDim, 15);
+    drawHint("Left/Right Change theme   A Next theme   Up/Down Move   B Back   Plus Quit");
 }
 
 void App::Impl::renderSearch() {
     drawHeader("Search", false);
     // Search bar: tap it, or press A / X, to open the on-screen keyboard.
-    ui.roundRect(28, 72, kScreenW - 56, 42, 21, {26, 26, 28, 255});
+    ui.roundRect(28, 72, kScreenW - 56, 42, 21, colors::row);
     registerTouch(28, 72, kScreenW - 56, 42, TA_SearchBar);
     const bool hasQuery = !searchQuery.empty();
     ui.circle(52, 90, 7, colors::textDim);
-    ui.circle(52, 90, 4, {26, 26, 28, 255});
+    ui.circle(52, 90, 4, colors::row);
     ui.line(57, 96, 63, 102, 2, colors::textDim);
     ui.text(fit(hasQuery ? searchQuery : std::string("Search movies, TV shows and anime..."),
                 kScreenW - 56 - 70 - 210, 20, hasQuery),
@@ -4639,9 +4915,11 @@ void App::Impl::renderSearch() {
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = searchSel;
     int scroll = searchScroll;
-    drawPosterGrid(items, sel, scroll, x0, 154, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_SearchCard, 0);
+    float anim = searchScrollAnim;
+    drawPosterGrid(items, sel, scroll, anim, x0, 154, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_SearchCard, 0);
     searchSel = sel;
     searchScroll = scroll;
+    searchScrollAnim = anim;
     drawHint("A Open   Minus Favorite   Left/Right Filter/Move   Up/Down Row   B Back   X Search");
 }
 
@@ -4652,7 +4930,7 @@ void App::Impl::renderDetail() {
             // Official watch link card: the full URL, because the Switch has no browser here.
             ui.rect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 180});
             const int bx = 140, byy = 170, bw = kScreenW - 280, bh = 320;
-            ui.roundRect(bx, byy, bw, bh, 18, SDL_Color{24, 24, 27, 255});
+            ui.roundRect(bx, byy, bw, bh, 18, colors::menu);
             ui.roundRect(bx, byy, 6, bh, 3, colors::accent);
             ui.text(fit("Watch officially on " + linkViewSite, bw - 64, 26, true), bx + 32, byy + 22,
                     colors::text, 26, true);
@@ -4676,7 +4954,7 @@ void App::Impl::renderDetail() {
     const bool fav = favorites.has(detailItem.id);
     // Poster on the left.
     const int px = 28, py = 80, pw = 196, ph = 294;
-    ui.roundRect(px, py, pw, ph, 16, {26, 26, 28, 255});
+    ui.roundRect(px, py, pw, ph, 16, colors::row);
     if (SDL_Texture* tex = posters.texture(detailItem.poster, pw, ph)) {
         SDL_Rect dst{px, py, pw, ph};
         SDL_RenderCopy(renderer, tex, nullptr, &dst);
@@ -4699,14 +4977,15 @@ void App::Impl::renderDetail() {
     }
     // My List button, and (for movies) the Find sources button.
     const int by = 258;
-    ui.roundRect(rx, by, 222, 46, 23, fav ? SDL_Color{229, 9, 20, 255} : SDL_Color{34, 34, 38, 255});
-    drawHeart(rx + 32, by + 22, 13, colors::text);
-    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 12, colors::text, 19, true);
+    const SDL_Color favFg = fav ? colors::onAccent : colors::text;
+    ui.roundRect(rx, by, 222, 46, 23, fav ? colors::accent : colors::panelHi);
+    drawHeart(rx + 32, by + 22, 13, favFg);
+    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 12, favFg, 19, true);
     registerTouch(rx, by, 222, 46, TA_DetailFavorite);
     if (!isSeries) {
         ui.roundRect(rx + 236, by, 222, 46, 23, colors::accent);
-        drawPlayTriangle(ui, rx + 236 + 18, by + 13, 10, 20, colors::text);
-        ui.text("Find sources", rx + 236 + 38, by + 12, colors::text, 19, true);
+        drawPlayTriangle(ui, rx + 236 + 18, by + 13, 10, 20, colors::onAccent);
+        ui.text("Find sources", rx + 236 + 38, by + 12, colors::onAccent, 19, true);
         registerTouch(rx + 236, by, 222, 46, TA_DetailPlay);
         ui.textCenter("Pick a source to start the movie.", kScreenW / 2, 424, colors::textDim, 20);
         ui.textCenter("Tap the button above, or press A.", kScreenW / 2, 462, colors::textDim, 17);
@@ -4751,7 +5030,7 @@ void App::Impl::renderDetail() {
         const Episode& ep = episodes[static_cast<size_t>(i)];
         const bool selected = (i == sel);
         const int y = 356 + r * 48;
-        ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        ui.roundRect(rx, y, rw, 42, 10, selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
         char code[24];
         std::snprintf(code, sizeof(code), "S%02dE%02d", ep.season, ep.episode);
@@ -4773,7 +5052,7 @@ void App::Impl::renderAnimeDetail() {
 
     // Poster on the left (same place as the normal details page).
     const int px = 28, py = 80, pw = 196, ph = 294;
-    ui.roundRect(px, py, pw, ph, 16, {26, 26, 28, 255});
+    ui.roundRect(px, py, pw, ph, 16, colors::row);
     if (SDL_Texture* tex = posters.texture(a.poster, pw, ph)) {
         SDL_Rect dst{px, py, pw, ph};
         SDL_RenderCopy(renderer, tex, nullptr, &dst);
@@ -4804,9 +5083,10 @@ void App::Impl::renderAnimeDetail() {
 
     // My List button and the stream match status.
     const int by = 246;
-    ui.roundRect(rx, by, 222, 44, 22, fav ? SDL_Color{229, 9, 20, 255} : SDL_Color{34, 34, 38, 255});
-    drawHeart(rx + 32, by + 21, 13, colors::text);
-    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 11, colors::text, 19, true);
+    const SDL_Color favFg = fav ? colors::onAccent : colors::text;
+    ui.roundRect(rx, by, 222, 44, 22, fav ? colors::accent : colors::panelHi);
+    drawHeart(rx + 32, by + 21, 13, favFg);
+    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 11, favFg, 19, true);
     registerTouch(rx, by, 222, 44, TA_DetailFavorite);
     const int ms = animeMatchStatus();
     std::string matchText;
@@ -4859,8 +5139,9 @@ void App::Impl::renderAnimeDetail() {
         // Film: send the matched Cinemeta id to the stream add-ons.
         const bool canFind = (ms == 1);
         ui.roundRect(rx, rowY, 300, 48, 24, canFind ? colors::accent : SDL_Color{60, 60, 64, 255});
-        drawPlayTriangle(ui, rx + 22, rowY + 14, 10, 20, colors::text);
-        ui.text("Find sources", rx + 44, rowY + 13, colors::text, 19, true);
+        const SDL_Color findFg = canFind ? colors::onAccent : colors::textDim;
+        drawPlayTriangle(ui, rx + 22, rowY + 14, 10, 20, findFg);
+        ui.text("Find sources", rx + 44, rowY + 13, findFg, 19, true);
         registerTouch(rx, rowY, 300, 48, TA_DetailPlay);
         ui.text(fit(canFind ? "Search the enabled add-ons for this film."
                             : "No stream match yet. The official links are on the next tab.",
@@ -4896,7 +5177,7 @@ void App::Impl::renderAnimeDetail() {
             const AnimeEpisode& ep = rows[static_cast<size_t>(r)];
             const bool selected = (i == sel);
             const int y = rowY + r * 48;
-            ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+            ui.roundRect(rx, y, rw, 42, 10, selected ? colors::panelHi : colors::row);
             if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
             char code[24];
             std::snprintf(code, sizeof(code), "E%02d", ep.number);
@@ -4936,7 +5217,7 @@ void App::Impl::renderAnimeDetail() {
         const AnimeWatchLink& link = rows[static_cast<size_t>(r)];
         const bool selected = (i == sel);
         const int y = rowY + r * 48;
-        ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        ui.roundRect(rx, y, rw, 42, 10, selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
         ui.text(fit(link.site, rw - 32, 17, selected), rx + 16, y + 2, colors::text, 17, selected);
         ui.text(fit(link.url, rw - 32, 14, false), rx + 16, y + 23, colors::textDim, 14);
@@ -4965,13 +5246,13 @@ void App::Impl::renderAddons() {
         const bool selected = (i == sel);
         const int y = 108 + r * 60;
         ui.roundRect(28, y, kScreenW - 56, 54, 12,
-                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+                     selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(28, y, 6, 54, 3, colors::accent);
         const std::string name = e.manifest.name.empty() ? e.manifest.id : e.manifest.name;
         ui.text(fit(name, kScreenW - 56 - 48 - 120, 21, selected), 54, y + 13,
                 e.enabled ? colors::text : colors::textDim, 21, selected);
         const int tx = kScreenW - 28 - 92, ty = y + 12;
-        ui.roundRect(tx, ty, 64, 30, 15, e.enabled ? SDL_Color{60, 20, 22, 255} : SDL_Color{38, 38, 42, 255});
+        ui.roundRect(tx, ty, 64, 30, 15, e.enabled ? colors::accentSoft : SDL_Color{38, 38, 42, 255});
         ui.circle(e.enabled ? tx + 46 : tx + 18, ty + 15, 11,
                   e.enabled ? colors::accent : SDL_Color{150, 150, 150, 255});
         ui.text(e.enabled ? "ON" : "OFF", tx - 54, y + 17, e.enabled ? colors::good : colors::bad, 16, true);
@@ -4984,7 +5265,7 @@ void App::Impl::renderSources() {
     drawHeader("Sources", false);
     // Refresh pill (touch).
     const int refreshW = 116, refreshX = kScreenW - 28 - refreshW, refreshY = 74;
-    ui.roundRect(refreshX, refreshY, refreshW, 36, 18, {32, 32, 36, 255});
+    ui.roundRect(refreshX, refreshY, refreshW, 36, 18, colors::panelHi);
     ui.textCenter("Refresh", refreshX + refreshW / 2, refreshY + 8, colors::text, 16, true);
     registerTouch(refreshX, refreshY, refreshW, 36, TA_RefreshSources);
 
@@ -5046,7 +5327,7 @@ void App::Impl::renderSources() {
         const StreamSource& s = st->sources[static_cast<size_t>(i)];
         const bool selected = (i == sel);
         const int y = 146 + r * 70;
-        ui.roundRect(rowX, y, rowW, 64, 12, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        ui.roundRect(rowX, y, rowW, 64, 12, selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(rowX, y, 6, 64, 3, colors::accent);
         SDL_Color badgeColor = colors::textDim;
         switch (s.health.status) {
@@ -5112,23 +5393,32 @@ void App::Impl::renderFavorites() {
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = favSel;
     int scroll = favScroll;
-    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_FavCard, 0);
+    float anim = favScrollAnim;
+    drawPosterGrid(items, sel, scroll, anim, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_FavCard, 0);
     favSel = sel;
     favScroll = scroll;
-    // Remove (x) badge on each card.
+    favScrollAnim = anim;
+    // Remove (x) badge on each card; it follows the eased grid scroll.
     const int total = static_cast<int>(items.size());
-    for (int r = 0; r < 2; ++r) {
+    const int rowH = kCardH + kGapY;
+    const int rowCount = (total + kGridCols - 1) / kGridCols;
+    SDL_Rect favClip{0, 116, kScreenW, kContentBottom - 116};
+    SDL_RenderSetClipRect(renderer, &favClip);
+    for (int row = 0; row < rowCount; ++row) {
+        const int cy = 122 + static_cast<int>(std::lround((static_cast<float>(row) - anim) * rowH)) + 20;
+        if (cy < 110 || cy > kContentBottom + 20) continue;
+        const bool fullyRow = cy - 14 >= 122 && cy + 14 <= kContentBottom;
         for (int c = 0; c < kGridCols; ++c) {
-            const int i = (scroll + r) * kGridCols + c;
+            const int i = row * kGridCols + c;
             if (i >= total) break;
             const int cx = x0 + c * (kCardW + kGapX) + kCardW - 20;
-            const int cy = 122 + r * (kCardH + kGapY) + 20;
             ui.circle(cx, cy, 14, {0, 0, 0, 195});
             ui.line(cx - 6, cy - 6, cx + 6, cy + 6, 2, colors::text);
             ui.line(cx - 6, cy + 6, cx + 6, cy - 6, 2, colors::text);
-            registerTouch(cx - 20, cy - 18, 38, 36, TA_FavRemove, i);
+            if (fullyRow) registerTouch(cx - 20, cy - 18, 38, 36, TA_FavRemove, i);
         }
     }
+    SDL_RenderSetClipRect(renderer, nullptr);
     drawHint("A Open   Y/Min Remove   Left/Right Filter/Move   Up/Down Row   B Back   X Search");
 }
 
@@ -5273,8 +5563,8 @@ void App::Impl::renderPlayer() {
         ui.text(fit(playerSub, 760, 15, false), 82, 37, colors::textDim, 15);
         const bool ccOn = subtitleIndex >= 0 || embeddedSubId >= 0;
         const int ccX = kScreenW - 92;
-        ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? SDL_Color{229, 9, 20, 230} : SDL_Color{255, 255, 255, 36});
-        ui.textCenter("CC", ccX + 30, 23, colors::text, 17, true);
+        ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? withAlpha(colors::accent, 230) : SDL_Color{255, 255, 255, 36});
+        ui.textCenter("CC", ccX + 30, 23, ccOn ? colors::onAccent : colors::text, 17, true);
         registerTouch(ccX, 10, 66, 46, TA_PlayerSubtitles);
 
         // Bottom control panel.
@@ -5322,8 +5612,8 @@ void App::Impl::renderPlayer() {
         ui.textCenter("+10", centers[3], cy - 10, colors::text, 16, true);
         registerTouch(centers[3] - 32, cy - 32, 64, 64, TA_PlayerFwd10);
         // 4: Subtitles.
-        ui.circle(centers[4], cy, 25, ccOn ? SDL_Color{229, 9, 20, 220} : SDL_Color{255, 255, 255, 38});
-        ui.textCenter("CC", centers[4], cy - 10, colors::text, 16, true);
+        ui.circle(centers[4], cy, 25, ccOn ? withAlpha(colors::accent, 220) : SDL_Color{255, 255, 255, 38});
+        ui.textCenter("CC", centers[4], cy - 10, ccOn ? colors::onAccent : colors::text, 16, true);
         registerTouch(centers[4] - 32, cy - 32, 64, 64, TA_PlayerSubtitles);
         // 5: Lock screen.
         ui.circle(centers[5], cy, 25, {255, 255, 255, 38});
@@ -5381,7 +5671,7 @@ void App::Impl::renderPlayer() {
             ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, py0 + 74,
                     colors::textDim, 18);
             ui.roundRect(px0 + 18, py0 + 102, 170, 34, 17, colors::accent);
-            ui.textCenter("Play now", px0 + 103, py0 + 110, colors::text, 16, true);
+            ui.textCenter("Play now", px0 + 103, py0 + 110, colors::onAccent, 16, true);
             registerTouch(px0 + 18, py0 + 102, 170, 34, TA_UpNextPlay);
             ui.roundRect(px0 + pw - 138, py0 + 102, 120, 34, 17, {50, 50, 54, 255});
             ui.textCenter("Dismiss", px0 + pw - 78, py0 + 110, colors::text, 16, true);

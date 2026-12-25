@@ -7,18 +7,33 @@
 #include <string>
 #include <vector>
 
-// Colours follow the Android app theme: near-black background, dark surfaces, Vidiio red.
+// Active theme palette. applyTheme() fills these from the theme table (core/theme.h); every
+// screen draws with these values, so a theme change is visible on the next frame.
 namespace colors {
-const SDL_Color bg      = {8, 8, 8, 255};
-const SDL_Color panel   = {18, 18, 18, 255};
-const SDL_Color panelHi = {32, 32, 34, 255};
-const SDL_Color accent  = {229, 9, 20, 255};
-const SDL_Color text    = {240, 242, 248, 255};
-const SDL_Color textDim = {163, 163, 163, 255};
-const SDL_Color good    = {76, 175, 80, 255};
-const SDL_Color warn    = {255, 152, 0, 255};
-const SDL_Color bad     = {244, 67, 54, 255};
+inline SDL_Color bg = {8, 8, 8, 255};          // screen background
+inline SDL_Color panel = {18, 18, 18, 255};     // panels, keyboard keys, error cards
+inline SDL_Color menu = {24, 24, 27, 255};      // floating cards, header buttons, toasts
+inline SDL_Color panelHi = {32, 32, 34, 255};   // selected row, cards
+inline SDL_Color row = {20, 20, 22, 255};       // unselected list row, chips
+inline SDL_Color nav = {12, 12, 13, 255};       // bottom navigation bar
+inline SDL_Color line = {32, 32, 34, 255};      // thin separators and borders
+inline SDL_Color accent = {229, 9, 20, 255};    // highlights, focus rings, active tab
+inline SDL_Color onAccent = {255, 255, 255, 255};  // text and icons on an accent fill
+inline SDL_Color accentSoft = {66, 14, 18, 255};   // dark accent tint for pills and chips
+inline SDL_Color accentFaint = {229, 9, 20, 70};   // translucent accent for glows
+inline SDL_Color text = {240, 242, 248, 255};
+inline SDL_Color textDim = {163, 163, 163, 255};
+inline SDL_Color good = {76, 175, 80, 255};
+inline SDL_Color warn = {255, 152, 0, 255};
+inline SDL_Color bad = {244, 67, 54, 255};
 }  // namespace colors
+
+// Copy theme index's palette into colors:: and derive the accent tints. An out-of-range
+// index uses the default theme. Safe to call at any time.
+void applyTheme(int index);
+
+// 0..255 alpha copy of a colour.
+SDL_Color withAlpha(SDL_Color c, int alpha);
 
 class Ui {
 public:
