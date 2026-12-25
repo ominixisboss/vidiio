@@ -43,7 +43,7 @@ constexpr int kPipelineBlocks = 32;  // first in-flight limit; grows with peer s
 constexpr int kMaxPipelineBlocks = 128;
 constexpr long long kConnectTimeoutMs = 6000;
 constexpr long long kConnectRetryMs = 10000;
-constexpr long long kPeerIdleMs = 75000;
+constexpr long long kPeerIdleMs = 180000;  // keep choked peers: they may get an upload slot
 constexpr long long kBlockStallMs = 15000;
 constexpr long long kBlockReclaimMs = 5000;
 constexpr int kReadAheadBytes = 4 * 1024 * 1024;
@@ -622,6 +622,14 @@ void TorrentStream::Impl::addPeers(const std::vector<std::pair<std::string, int>
         if (candidates.size() >= 150) break;
         uint32_t host = 0;
         if (!parseIpv4(pr.first, host) || pr.second <= 0 || pr.second > 65535) continue;
+        // Never dial private, loopback, link-local or multicast addresses.
+        const unsigned a = (host >> 24) & 0xff;
+        const unsigned b = (host >> 16) & 0xff;
+        if (a == 0 || a == 10 || a == 127 || a >= 224 || a == 255) continue;
+        if (a == 100 && b >= 64 && b <= 127) continue;
+        if (a == 169 && b == 254) continue;
+        if (a == 172 && b >= 16 && b <= 31) continue;
+        if (a == 192 && b == 168) continue;
         const std::string key = peerKey(pr.first, pr.second);
         auto tit = triedAt.find(key);
         if (tit != triedAt.end() && now - tit->second < kConnectRetryMs) continue;
@@ -1176,10 +1184,9 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
         if (n > 0) {
             p.inBuf.append(buf, static_cast<size_t>(n));
             p.lastRecvMs = now;
-            if (p.inBuf.size() > 2 * 1024 * 1024) {
-                dropPeer(p, "buffer overflow");
-                return;
-            }
+            // Parse after ~512 KiB instead of draining the socket into memory: a fast
+            // peer with a deep pipeline can send several MiB in one burst.
+            if (p.inBuf.size() >= 512 * 1024) break;
             continue;
         }
         if (n == 0) {
