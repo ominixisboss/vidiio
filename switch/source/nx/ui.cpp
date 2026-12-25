@@ -157,6 +157,7 @@ int Ui::text(const std::string& s, int x, int y, SDL_Color c, int size, bool bol
     SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, surface);
     SDL_FreeSurface(surface);
     if (!tex) return 0;
+    if (c.a < 255) SDL_SetTextureAlphaMod(tex, c.a);
 
     SDL_Rect dst{x, y, w, h};
     SDL_RenderCopy(renderer_, tex, nullptr, &dst);

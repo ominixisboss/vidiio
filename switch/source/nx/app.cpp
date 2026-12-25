@@ -509,6 +509,7 @@ struct App::Impl {
     bool showHud = true;
     bool playerLocked = false;  // screen lock: ignore every control except the unlock gesture
     float unlockHold = 0.0f;    // seconds the unlock gesture has been held
+    float lockMsgTimer = 0.0f;  // seconds left to show the lock message before it fades out
     float eofTimer = 0.0f;
     Screen playerReturn = Screen::Sources;
 
@@ -1683,6 +1684,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 showHud = false;
                 subMenuOpen = false;
                 unlockHold = 0.0f;
+                lockMsgTimer = 3.0f;
                 pendingSwipeX = 0;
                 pendingSwipeY = 0;
                 tapPending = false;
@@ -2477,12 +2479,14 @@ void App::Impl::update(float dt) {
 
     // Player screen lock: ignore every control except holding A or touching the screen.
     if (screen == Screen::Player && playerLocked) {
+        lockMsgTimer = std::max(0.0f, lockMsgTimer - dt);
         const bool padAHeld = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) == SDL_PRESSED;
         if (padAHeld || touchActive) {
             unlockHold += dt;
             if (unlockHold >= 1.5f) {
                 playerLocked = false;
                 unlockHold = 0.0f;
+                lockMsgTimer = 0.0f;
                 pendingSwipeX = 0;
                 pendingSwipeY = 0;
                 tapPending = false;
@@ -2529,12 +2533,16 @@ void App::Impl::update(float dt) {
                 if (homeShelfAvailable(k)) avail.push_back(k);
             }
             if (!avail.empty()) {
-                if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end()) {
+                // Keep the focus on the Featured hero while the first catalogs load.
+                auto cur = std::find(avail.begin(), avail.end(), homeRowKind);
+                if (cur == avail.end() && homeRowKind != 0) {
                     homeRowKind = avail.front();
+                    cur = avail.begin();
                 }
                 if (stepY != 0) {
-                    auto it = std::find(avail.begin(), avail.end(), homeRowKind);
-                    const int idx = static_cast<int>(it - avail.begin());
+                    const int idx = cur == avail.end()
+                                        ? (stepY > 0 ? -1 : static_cast<int>(avail.size()))
+                                        : static_cast<int>(cur - avail.begin());
                     const int ni = std::max(0, std::min(static_cast<int>(avail.size()) - 1, idx + stepY));
                     homeRowKind = avail[static_cast<size_t>(ni)];
                 }
@@ -3092,6 +3100,7 @@ void App::Impl::update(float dt) {
                 showHud = false;
                 subMenuOpen = false;
                 unlockHold = 0.0f;
+                lockMsgTimer = 3.0f;
                 pendingSwipeX = 0;
                 pendingSwipeY = 0;
                 tapPending = false;
@@ -3596,7 +3605,9 @@ void App::Impl::renderHome() {
         drawHint("A/X Search   LB/RB Sections   Minus Favorite   Plus Quit");
         return;
     }
-    if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end()) homeRowKind = avail.front();
+    if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end() && homeRowKind != 0) {
+        homeRowKind = avail.front();
+    }
     static const char* kShelfTitle[6] = {"Featured", "Continue Watching", "Popular Movies", "Popular TV Shows",
                                          "Trending Anime", "My List"};
     auto shelfH = [](int k) { return k == 0 ? 238 : (k == 1 ? 200 : 262); };
@@ -4478,23 +4489,32 @@ void App::Impl::renderPlayer() {
     }
 
     if (playerLocked) {
-        // Lock overlay: playback continues; hold A or touch for 1.5 s to unlock.
+        // Lock message: playback continues; hold A or touch for 1.5 s to unlock.
+        // The message fades out after a few seconds and comes back while the unlock gesture is held.
+        const float msgAlpha = unlockHold > 0.0f ? 1.0f : std::max(0.0f, std::min(1.0f, lockMsgTimer / 0.6f));
+        if (msgAlpha <= 0.01f) return;
+        auto fade = [msgAlpha](SDL_Color c) {
+            c.a = static_cast<Uint8>(std::max(0.0f, std::min(255.0f, static_cast<float>(c.a) * msgAlpha)));
+            return c;
+        };
+        const SDL_Color fg = fade(colors::text);
+        const SDL_Color dim = fade(colors::textDim);
         const int pw = 480, ph = 156;
         const int px0 = (kScreenW - pw) / 2, py0 = kScreenH - ph - 40;
-        ui.roundRect(px0, py0, pw, ph, 18, {12, 12, 14, 228});
+        ui.roundRect(px0, py0, pw, ph, 18, fade({12, 12, 14, 228}));
         const int cx = px0 + 46, cy = py0 + 66;
-        ui.line(cx - 10, cy - 6, cx - 10, cy - 20, 4, colors::text);
-        ui.line(cx + 10, cy - 6, cx + 10, cy - 20, 4, colors::text);
-        ui.line(cx - 10, cy - 20, cx + 10, cy - 20, 4, colors::text);
-        ui.roundRect(cx - 16, cy - 6, 32, 26, 5, colors::text);
-        ui.circle(cx, cy + 5, 4, {30, 30, 32, 255});
-        ui.text("Screen locked", px0 + 88, py0 + 24, colors::text, 26, true);
-        ui.text("Hold A or touch and hold to unlock", px0 + 88, py0 + 62, colors::textDim, 18);
+        ui.line(cx - 10, cy - 6, cx - 10, cy - 20, 4, fg);
+        ui.line(cx + 10, cy - 6, cx + 10, cy - 20, 4, fg);
+        ui.line(cx - 10, cy - 20, cx + 10, cy - 20, 4, fg);
+        ui.roundRect(cx - 16, cy - 6, 32, 26, 5, fg);
+        ui.circle(cx, cy + 5, 4, fade({30, 30, 32, 255}));
+        ui.text("Screen locked", px0 + 88, py0 + 24, fg, 26, true);
+        ui.text("Hold A or touch and hold to unlock", px0 + 88, py0 + 62, dim, 18);
         const int barX = px0 + 88, barY = py0 + 102, barW = pw - 88 - 28;
         const float frac = std::max(0.0f, std::min(1.0f, unlockHold / 1.5f));
-        ui.roundRect(barX, barY, barW, 8, 4, {52, 52, 56, 255});
-        if (frac > 0.0f) ui.roundRect(barX, barY, std::max(8, static_cast<int>(barW * frac)), 8, 4, colors::accent);
-        ui.text("Playback continues while locked", px0 + 88, py0 + 118, colors::textDim, 15);
+        ui.roundRect(barX, barY, barW, 8, 4, fade({52, 52, 56, 255}));
+        if (frac > 0.0f) ui.roundRect(barX, barY, std::max(8, static_cast<int>(barW * frac)), 8, 4, fade(colors::accent));
+        ui.text("Playback continues while locked", px0 + 88, py0 + 118, dim, 15);
         return;
     }
 
