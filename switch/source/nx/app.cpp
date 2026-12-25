@@ -719,7 +719,8 @@ struct App::Impl {
                         int b);
     void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, int x0, int y0, int cols,
                         int visibleRows, int cardW, int cardH, int gapX, int gapY, int action, int param);
-    void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action);
+    void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
+                   int x0 = 28);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
@@ -4060,14 +4061,15 @@ void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, in
     }
 }
 
-void App::Impl::drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action) {
+void App::Impl::drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
+                          int x0) {
     if (labels.empty()) return;
     const int maxShown = 7;
     const int n = static_cast<int>(labels.size());
     const int clamped = std::max(0, std::min(n - 1, active));
     int first = 0;
     if (n > maxShown) first = std::max(0, std::min(clamped - maxShown / 2, n - maxShown));
-    int x = 28;
+    int x = x0;
     int shown = 0;
     for (int i = first; i < n && shown < maxShown; ++i, ++shown) {
         const bool on = (i == clamped);
@@ -4662,6 +4664,8 @@ void App::Impl::renderDetail() {
             }
             ui.text("Open this link in a browser on your phone or PC.", bx + 32, byy + bh - 70, colors::textDim, 18);
             ui.text("Press B or tap to close", bx + 32, byy + bh - 40, colors::textDim, 16);
+            // Replace the page hint with the card hint (the dimmed page hint is still at that line).
+            ui.rect(0, kContentBottom, kScreenW, 26, colors::bg);
             drawHint("B / Tap Close   Plus Quit");
         }
         return;
@@ -4847,7 +4851,7 @@ void App::Impl::renderAnimeDetail() {
     std::vector<std::string> labels;
     labels.push_back(isMovie ? std::string("Find sources") : "Episodes (" + std::to_string(epCount) + ")");
     labels.push_back("Official links (" + std::to_string(linkCount) + ")");
-    drawChips(labels, tab, 302, false, TA_DetailTab);
+    drawChips(labels, tab, 302, false, TA_DetailTab, rx);
 
     const int rowY = 346;
     if (tab == 0 && isMovie) {
