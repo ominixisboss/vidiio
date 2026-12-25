@@ -75,7 +75,10 @@ class AddonManager(
         streamAddons.map { addon ->
             async {
                 try {
-                    val raw = stremioService.getStreams("${addon.baseUrl}stream/$type/$id.json").streams
+                    // Cap each addon on its own: one slow addon must not hold up (or time out) the rest.
+                    val raw = kotlinx.coroutines.withTimeoutOrNull(ADDON_STREAM_TIMEOUT_MS) {
+                        stremioService.getStreams("${addon.baseUrl}stream/$type/$id.json").streams
+                    }.orEmpty()
                     raw.mapNotNull { stream ->
                         stream.toStreamSource(addonName = addon.manifest.name)
                     }
@@ -315,9 +318,10 @@ class AddonManager(
 
     suspend fun getCatalogs(): List<Pair<String, List<StremioMeta>>> = coroutineScope {
         getInstalledAddons()
-            .filter { it.url !in BUILTIN_ADDON_URLS && !it.manifest.catalogs.isNullOrEmpty() }
+            .filter { !it.manifest.catalogs.isNullOrEmpty() }
             .flatMap { addon ->
-                addon.manifest.catalogs!!.map { catalog ->
+                // Bundled add-ons supply Home rows too. Live catalogues (type "tv") belong to Live TV.
+                addon.manifest.catalogs!!.filter { it.type.lowercase() in VOD_TYPES }.map { catalog ->
                     async {
                         try {
                             val url = "${addon.baseUrl}catalog/${catalog.type}/${catalog.id}.json"
@@ -496,6 +500,8 @@ class AddonManager(
         /** Catalogue types that are on-demand video; every other type an addon uses counts as live. */
         private val VOD_TYPES = setOf("movie", "series", "anime", "other")
         private const val STREAM_TIMEOUT_MS = 15_000L
+        /** Longest wait for one addon's stream list; slower addons are skipped for this scrape. */
+        private const val ADDON_STREAM_TIMEOUT_MS = 15_000L
 
         /** Permanently bundled addons the user can't remove. */
         val BUILTIN_ADDON_URLS = listOf(

@@ -116,7 +116,9 @@ class MediaSession(
         combine(_allFoundSources, settingsRepository.sourcesFlow) { sources, enabled ->
             sources
                 .filter { it.sourceId in enabled || it.sourceId == "stremio" }
-                .distinctBy { it.url }
+                // One copy per provider and URL: the same release found by two addons stays
+                // available under both badges instead of the first addon hiding the other.
+                .distinctBy { it.sourceName to it.url }
         }
 
     /** How many of the found sources failed their check, whether or not they are shown. */
@@ -290,7 +292,7 @@ class MediaSession(
                             // A result for another episode (a late arrival from the previous one, or an addon that
                             // answers with the wrong file) must never reach the picker.
                             if (_selectedEpisode.value?.id != episode?.id || isOtherEpisode(source, episode)) return@collect
-                            _allFoundSources.update { (it + source).distinctBy { s -> s.url } }
+                            _allFoundSources.update { (it + source).distinctBy { s -> s.sourceName to s.url } }
                             probe(source)
                         }
                 }

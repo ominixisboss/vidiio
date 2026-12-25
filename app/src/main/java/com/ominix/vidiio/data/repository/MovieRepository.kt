@@ -71,9 +71,9 @@ class MovieRepository(
     }
 
     /**
-     * Home is a short front page, not every shelf: a handful of what is hot, plus anything the
-     * user's own addons offer. Everything else (genres, top rated, anime, One Pace, ...) lives on
-     * the dedicated Movies, TV and Anime pages.
+     * Home is a short front page, not every shelf: a handful of what is hot, plus the catalogues of
+     * every installed addon (bundled ones included). Everything else (genres, top rated, anime,
+     * One Pace, ...) lives on the dedicated Movies, TV and Anime pages.
      */
     /** Short-lived memory cache for the lists every screen opens with, so they are ready before the screen is. */
     private val listCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Any>>()
@@ -532,7 +532,12 @@ class MovieRepository(
                     listOfNotNull(nativeId, imdbStremioId, tmdbStremioId).distinct().forEach { sid ->
                         withTimeoutOrNull(SCRAPER_TIMEOUT_MS) {
                             addonManager.getStreamSources(stremioType, sid).forEach { source ->
-                                send(source)
+                                // Addon streams are "stremio" sources: AddonManager switches them off per
+                                // addon (disabled_<url>), and the player expects this id for its
+                                // sign-in-clip fallback. The two bundled addons with their own
+                                // checkbox in Select Sources keep that toggle id instead.
+                                val toggleId = source.sourceId.takeIf { it == "plaviohd" || it == "penguplay" }
+                                send(if (toggleId != null) source else source.copy(sourceId = "stremio"))
                             }
                         }
                     }
