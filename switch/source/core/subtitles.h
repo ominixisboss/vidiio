@@ -37,9 +37,12 @@ void sortSubtitles(std::vector<SubtitleTrack>& tracks);
 // (one worker per addon, capped at 6, 15 s per addon). A failed addon is skipped and
 // logged, so it never costs the tracks the other addons returned. The merged list is
 // deduplicated by URL, capped at 120 tracks and ordered with sortSubtitles().
+// failedCount, when given, receives the number of addons whose request failed (network
+// error, HTTP error or empty body); an addon that answered with no tracks is not a failure.
 std::vector<SubtitleTrack> fetchSubtitles(
     HttpClient& http,
     const std::vector<AddonManifest>& addons,
     const std::string& type,
     const std::string& id,
-    const std::function<void(int done, int total)>& progress = nullptr);
+    const std::function<void(int done, int total)>& progress = nullptr,
+    int* failedCount = nullptr);

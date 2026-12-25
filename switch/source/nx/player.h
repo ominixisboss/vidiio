@@ -39,11 +39,28 @@ public:
     bool addSubtitle(const std::string& url, const std::string& title, const std::string& lang);
     void disableSubtitles();
 
+    // One subtitle track of the loaded file: embedded in the stream, or an external file
+    // added with addSubtitle().
+    struct SubtitleTrackInfo {
+        int id = -1;            // mpv track id
+        std::string lang;       // language tag as the file stores it ("eng", "hin", ...)
+        std::string title;      // track title, e.g. "SDH"
+        std::string codec;      // "subrip", "ass", ...
+        bool external = false;  // true for a file added with addSubtitle()
+        bool selected = false;  // mpv shows this track now
+    };
+    // Subtitle tracks of the loaded stream (embedded tracks and external files), in mpv
+    // order. Empty before a file is loaded.
+    std::vector<SubtitleTrackInfo> subtitleTracks() const;
+    // Select a subtitle track by its mpv track id. id < 0 turns subtitles off.
+    bool selectSubtitle(int id);
+
     bool isPaused() const;
     double position() const;  // seconds
     double duration() const;  // seconds, 0 while unknown
     bool isEof() const;       // playback reached the end
     bool isIdle() const;      // nothing loaded
+    bool isFileLoaded() const;  // mpv has opened the current file (track list is known)
     // True when a stream is loaded and audio goes to mpv's "null" output (no sound device).
     bool audioUnavailable() const;
     std::string lastError() const;

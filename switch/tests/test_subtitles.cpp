@@ -341,12 +341,15 @@ static void testFetch() {
     int lastTotal = 0;
     std::vector<AddonManifest> addons = {os, sub, torrentio, seriesOnly, broken,
                                          empty, serverError, emptyBody, anyType};
+    int failedAddons = 0;
     auto tracks = fetchSubtitles(http, addons, "movie", "tt0816692", [&](int done, int total) {
         ++progressCalls;
         lastDone = done;
         lastTotal = total;
-    });
+    }, &failedAddons);
     applog::setSink(nullptr);
+    // Broken, Server Error and Empty Body failed; Empty Subs answered with no tracks.
+    CHECK_EQ_INT(failedAddons, 3);
 
     // os (2) + sub (3) + anyType (1 new, 1 duplicate URL) = 6.
     CHECK_EQ_INT(tracks.size(), 6);
@@ -424,8 +427,10 @@ static void testFetchEdgeCases() {
     // No addons at all: no requests and no crash.
     {
         MockHttpClient http;
-        auto tracks = fetchSubtitles(http, {}, "movie", "tt1");
+        int failedAddons = -1;
+        auto tracks = fetchSubtitles(http, {}, "movie", "tt1", nullptr, &failedAddons);
         CHECK(tracks.empty());
+        CHECK_EQ_INT(failedAddons, 0);
         CHECK_EQ_INT(http.totalRequestsMatching("https://"), 0);
     }
 
@@ -449,9 +454,11 @@ static void testFetchEdgeCases() {
             std::lock_guard<std::mutex> lock(logMutex);
             logLines.push_back(line);
         });
-        auto tracks = fetchSubtitles(http, {slow, fast}, "movie", "tt2");
+        int failedAddons = 0;
+        auto tracks = fetchSubtitles(http, {slow, fast}, "movie", "tt2", nullptr, &failedAddons);
         applog::setSink(nullptr);
 
+        CHECK_EQ_INT(failedAddons, 1);
         CHECK_EQ_INT(tracks.size(), 1);
         if (!tracks.empty()) {
             CHECK_EQ_STR(tracks[0].id, "stremio:Fast Subs:ok-track-1");
@@ -482,8 +489,10 @@ static void testFetchEdgeCases() {
         refused.error = "connection refused";
         http.onGet("https://down.example/subtitles/movie/tt3.json", refused);
         AddonManifest down = makeAddon("down.subs", "Down Subs", "https://down.example/", {"movie"}, {"subtitles"});
-        auto tracks = fetchSubtitles(http, {down}, "movie", "tt3");
+        int failedAddons = 0;
+        auto tracks = fetchSubtitles(http, {down}, "movie", "tt3", nullptr, &failedAddons);
         CHECK(tracks.empty());
+        CHECK_EQ_INT(failedAddons, 1);
     }
 }
 

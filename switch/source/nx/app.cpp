@@ -287,9 +287,42 @@ struct SourcesState {
 struct SubtitleState {
     std::mutex m;
     bool done = false;
-    bool applied = false;  // UI thread: the first track was auto-selected
+    bool applied = false;  // UI thread: the first track was auto-selected or the user chose one
+    int failed = 0;        // addon requests that failed (network error, HTTP error, empty body)
+    int total = 0;         // addons asked for subtitles
     std::vector<SubtitleTrack> tracks;
 };
+
+// A subtitle track stored inside the stream file itself (mpv track-list).
+struct EmbeddedSubtitle {
+    int id = -1;  // mpv track id
+    std::string lang;
+    std::string title;
+    std::string codec;
+};
+
+// "English · Embedded", "English · SDH · Embedded", ...
+std::string embeddedSubtitleLabel(const EmbeddedSubtitle& s) {
+    std::string out;
+    if (!s.lang.empty()) out = subtitleLanguageName(s.lang);
+    if (!s.title.empty()) {
+        if (!out.empty()) out += " · ";
+        out += s.title;
+    }
+    if (out.empty()) out = s.codec.empty() ? std::string("Subtitle") : s.codec;
+    return out + " · Embedded";
+}
+
+// Number of addons that fetchSubtitles() asks for subtitles: has the resource and the type.
+int subtitleAddonCount(const std::vector<AddonManifest>& addons, const std::string& type) {
+    int n = 0;
+    for (const AddonManifest& a : addons) {
+        if (!a.hasResource("subtitles")) continue;
+        if (!a.types.empty() && !a.hasType(type)) continue;
+        ++n;
+    }
+    return n;
+}
 
 // One subtitle file download (handled on a worker thread, then given to mpv as a local file).
 struct SubtitleDownload {
@@ -545,12 +578,16 @@ struct App::Impl {
 
     // Subtitles of the current stream
     std::shared_ptr<SubtitleState> subtitleState;
-    std::vector<SubtitleTrack> subtitleTracks;  // UI copy for the picker
-    int subtitleIndex = -1;                     // -1 = off, else index into subtitleTracks
-    std::string subtitleLabel;                  // text for the HUD
-    int subtitleApplyAttempts = 0;              // auto-select retries before the file is ready
-    bool subMenuOpen = false;                   // subtitle picker overlay
-    int subMenuSel = 0;                         // 0 = Off, i + 1 = subtitleTracks[i]
+    std::vector<SubtitleTrack> subtitleTracks;   // UI copy of the addon tracks for the picker
+    bool subtitleListSynced = false;             // subtitleTracks was copied from subtitleState
+    std::vector<EmbeddedSubtitle> embeddedSubs;  // subtitle tracks inside the loaded stream
+    bool embeddedSynced = false;                 // embeddedSubs was read from mpv after load
+    int embeddedSubId = -1;                      // mpv id of the selected embedded track, -1 = none
+    int subtitleIndex = -1;                      // -1 = off, else index into subtitleTracks
+    std::string subtitleLabel;                   // text for the HUD
+    int subtitleApplyAttempts = 0;               // auto-select retries before the file is ready
+    bool subMenuOpen = false;                    // subtitle picker overlay
+    int subMenuSel = 0;                          // row: 0 = Off, then embeddedSubs, then subtitleTracks
     int subMenuScroll = 0;
     std::shared_ptr<SubtitleDownload> subDownload;  // subtitle file download in flight
     int subtitlePending = -2;                       // track index being downloaded, -2 = none
@@ -603,6 +640,13 @@ struct App::Impl {
     void startSubtitles();
     bool applySubtitle(int index);
     bool applySubtitleFile(int index, const std::string& path);
+    void syncEmbeddedSubtitles();
+    int subtitleRowCount() const;
+    int activeSubtitleRow() const;
+    std::string subtitleRowLabel(int row) const;
+    void markSubtitleChosen();
+    void chooseSubtitleRow(int row);
+    void openSubtitleMenu();
     void syncSourceEpisodes();
     void saveProgressNow(bool fromPlayer);
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
@@ -1661,24 +1705,9 @@ void App::Impl::handleTap(float tx, float ty) {
                 stopTorrent();
                 screen = playerReturn;
                 return;
-            case TA_PlayerSubtitles: {
-                subMenuOpen = true;
-                subMenuSel = subtitleIndex + 1;
-                subMenuScroll = std::max(0, subMenuSel - 7);
-                showHud = true;
-                if (subtitleTracks.empty() && subtitleState) {
-                    bool done = false;
-                    {
-                        std::lock_guard<std::mutex> lk(subtitleState->m);
-                        done = subtitleState->done;
-                    }
-                    if (done) {
-                        hudNotice = "No subtitles found for this stream";
-                        hudNoticeTimer = 3.0f;
-                    }
-                }
+            case TA_PlayerSubtitles:
+                openSubtitleMenu();
                 return;
-            }
             case TA_PlayerLock:
                 playerLocked = true;
                 showHud = false;
@@ -1709,8 +1738,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 goToNextEpisode();
                 return;
             case TA_SubRow:
-                applySubtitle(t.a - 1);
-                subMenuOpen = false;
+                chooseSubtitleRow(t.a);
                 hudNotice = "Subtitles: " + subtitleLabel;
                 hudNoticeTimer = 3.0f;
                 return;
@@ -2059,6 +2087,10 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     subMenuOpen = false;
     subtitleState.reset();
     subtitleTracks.clear();
+    subtitleListSynced = false;
+    embeddedSubs.clear();
+    embeddedSynced = false;
+    embeddedSubId = -1;
     subtitleIndex = -1;
     subtitleLabel.clear();
     subDownload.reset();
@@ -2075,6 +2107,10 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
 
 void App::Impl::startSubtitles() {
     subtitleTracks.clear();
+    subtitleListSynced = false;
+    embeddedSubs.clear();
+    embeddedSynced = false;
+    embeddedSubId = -1;
     subtitleIndex = -1;
     subtitleLabel.clear();
     subMenuOpen = false;
@@ -2090,10 +2126,14 @@ void App::Impl::startSubtitles() {
     }
     const std::string type = sourceType;
     const std::string id = sourceId;
-    launch([this, st, enabled, type, id]() {
-        std::vector<SubtitleTrack> tracks = fetchSubtitles(http, enabled, type, id);
+    const int total = subtitleAddonCount(enabled, type);
+    launch([this, st, enabled, type, id, total]() {
+        int failed = 0;
+        std::vector<SubtitleTrack> tracks = fetchSubtitles(http, enabled, type, id, nullptr, &failed);
         std::lock_guard<std::mutex> lk(st->m);
         st->tracks = std::move(tracks);
+        st->failed = failed;
+        st->total = total;
         st->done = true;
     });
 }
@@ -2104,6 +2144,7 @@ bool App::Impl::applySubtitle(int index) {
         subDownload.reset();
         subtitlePending = -2;
         subtitleIndex = -1;
+        embeddedSubId = -1;
         subtitleLabel = "Off";
         player.disableSubtitles();
         return true;
@@ -2151,13 +2192,154 @@ bool App::Impl::applySubtitleFile(int index, const std::string& path) {
     if (index < 0 || index >= static_cast<int>(subtitleTracks.size())) return false;
     const SubtitleTrack& t = subtitleTracks[static_cast<size_t>(index)];
     const std::string label = formatSubtitleLabel(t);
-    subtitleIndex = index;
     if (!player.addSubtitle(path, label, subtitleLanguageName(t.lang))) {
         subtitleLabel = "Unavailable";
         return false;
     }
+    // The external file is selected now: no embedded track is active any more.
+    embeddedSubId = -1;
+    subtitleIndex = index;
     subtitleLabel = label;
     return true;
+}
+
+// Read the subtitle tracks stored inside the loaded stream from mpv. Runs once per stream,
+// after mpv has read the file. When the stream auto-selected an embedded track (from
+// slang=eng,en), that track becomes the active subtitle until the viewer picks another.
+void App::Impl::syncEmbeddedSubtitles() {
+    if (embeddedSynced) return;
+    if (!player.isFileLoaded()) return;  // wait until mpv has read the stream
+    embeddedSynced = true;
+    embeddedSubs.clear();
+    for (const Player::SubtitleTrackInfo& t : player.subtitleTracks()) {
+        if (t.external) continue;
+        EmbeddedSubtitle e;
+        e.id = t.id;
+        e.lang = t.lang;
+        e.title = t.title;
+        e.codec = t.codec;
+        embeddedSubs.push_back(e);
+        if (t.selected && subtitleIndex < 0 && subtitlePending == -2) embeddedSubId = e.id;
+    }
+    if (embeddedSubId >= 0) {
+        for (const EmbeddedSubtitle& e : embeddedSubs) {
+            if (e.id == embeddedSubId) {
+                subtitleLabel = embeddedSubtitleLabel(e);
+                break;
+            }
+        }
+    }
+    if (!embeddedSubs.empty()) {
+        applog::info("subtitles", "embedded tracks in the stream: " +
+                                      std::to_string(embeddedSubs.size()) +
+                                      (embeddedSubId >= 0 ? " | playing: " + subtitleLabel
+                                                          : std::string()));
+    }
+    if (subMenuOpen) {
+        const int total = subtitleRowCount();
+        if (subMenuSel >= total) subMenuSel = total - 1;
+        if (subMenuSel < 0) subMenuSel = 0;
+    }
+}
+
+int App::Impl::subtitleRowCount() const {
+    return 1 + static_cast<int>(embeddedSubs.size()) + static_cast<int>(subtitleTracks.size());
+}
+
+int App::Impl::activeSubtitleRow() const {
+    if (embeddedSubId >= 0) {
+        for (size_t i = 0; i < embeddedSubs.size(); ++i) {
+            if (embeddedSubs[i].id == embeddedSubId) return 1 + static_cast<int>(i);
+        }
+    }
+    if (subtitleIndex >= 0) {
+        return 1 + static_cast<int>(embeddedSubs.size()) + subtitleIndex;
+    }
+    return 0;
+}
+
+std::string App::Impl::subtitleRowLabel(int row) const {
+    if (row <= 0) return "Off";
+    const int embCount = static_cast<int>(embeddedSubs.size());
+    if (row <= embCount) return embeddedSubtitleLabel(embeddedSubs[static_cast<size_t>(row - 1)]);
+    const int idx = row - 1 - embCount;
+    if (idx >= 0 && idx < static_cast<int>(subtitleTracks.size())) {
+        return formatSubtitleLabel(subtitleTracks[static_cast<size_t>(idx)]);
+    }
+    return "Subtitle";
+}
+
+void App::Impl::markSubtitleChosen() {
+    if (!subtitleState) return;
+    std::lock_guard<std::mutex> lk(subtitleState->m);
+    subtitleState->applied = true;  // a manual choice wins over the automatic first track
+}
+
+void App::Impl::chooseSubtitleRow(int row) {
+    subMenuOpen = false;
+    markSubtitleChosen();
+    const int embCount = static_cast<int>(embeddedSubs.size());
+    if (row <= 0) {
+        subDownload.reset();
+        subtitlePending = -2;
+        subtitleIndex = -1;
+        embeddedSubId = -1;
+        applySubtitle(-1);
+        return;
+    }
+    if (row <= embCount) {
+        // A track inside the stream: switch mpv to it directly.
+        const EmbeddedSubtitle sub = embeddedSubs[static_cast<size_t>(row - 1)];
+        subDownload.reset();
+        subtitlePending = -2;
+        subtitleIndex = -1;
+        if (player.selectSubtitle(sub.id)) {
+            embeddedSubId = sub.id;
+            subtitleLabel = embeddedSubtitleLabel(sub);
+        } else {
+            subtitleLabel = "Unavailable";
+        }
+        return;
+    }
+    applySubtitle(row - 1 - embCount);
+}
+
+// Open the subtitle picker and, when there is nothing to list, say why. Embedded tracks
+// of the stream and addon tracks are listed together; "No subtitles found" is shown only
+// when every addon answered and none had a track.
+void App::Impl::openSubtitleMenu() {
+    syncEmbeddedSubtitles();
+    subMenuOpen = true;
+    subMenuSel = activeSubtitleRow();
+    subMenuScroll = std::max(0, subMenuSel - 7);
+    showHud = true;
+    if (subtitleRowCount() > 1) return;  // the picker lists the tracks
+    if (!subtitleState) return;          // local file: no addon search at all
+    bool done = false;
+    int failed = 0;
+    int total = 0;
+    {
+        std::lock_guard<std::mutex> lk(subtitleState->m);
+        done = subtitleState->done;
+        failed = subtitleState->failed;
+        total = subtitleState->total;
+    }
+    if (!done) {
+        hudNotice = "Looking for subtitles...";
+        hudNoticeTimer = 2.5f;
+    } else if (total == 0) {
+        hudNotice = "No subtitle add-ons are enabled.";
+        hudNoticeTimer = 3.0f;
+    } else if (failed >= total) {
+        hudNotice = "Could not load subtitles. Check the connection.";
+        hudNoticeTimer = 3.5f;
+    } else if (failed > 0) {
+        hudNotice = "No subtitles found. Some subtitle add-ons did not answer.";
+        hudNoticeTimer = 3.5f;
+    } else {
+        hudNotice = "No subtitles found for this stream";
+        hudNoticeTimer = 3.0f;
+    }
 }
 
 void App::Impl::syncSourceEpisodes() {
@@ -3142,9 +3324,11 @@ void App::Impl::update(float dt) {
             std::string nName;
             const bool hasNext = computeNextEpisode(ns, ne, nName);
 
-            // Subtitles arrive from the addon fetch running in the background. The first
+            // Subtitle tracks inside the stream file (mpv track-list) are read once the
+            // file has loaded. The addon tracks arrive from the background fetch; the first
             // track (English first) is selected once the file has loaded; a failed download
             // is retried a few times before giving up.
+            if (!embeddedSynced) syncEmbeddedSubtitles();
             if (subtitleState) {
                 bool done = false, applied = true;
                 std::vector<SubtitleTrack> tracks;
@@ -3152,10 +3336,13 @@ void App::Impl::update(float dt) {
                     std::lock_guard<std::mutex> lk(subtitleState->m);
                     done = subtitleState->done;
                     applied = subtitleState->applied;
-                    if (done && !applied) tracks = subtitleState->tracks;
+                    if (done && !subtitleListSynced) tracks = subtitleState->tracks;
+                }
+                if (done && !subtitleListSynced) {
+                    subtitleListSynced = true;
+                    subtitleTracks = std::move(tracks);
                 }
                 if (done && !applied && dur > 0.0 && subtitlePending == -2 && !subDownload) {
-                    subtitleTracks = tracks;
                     if (!subtitleTracks.empty()) {
                         applySubtitle(0);  // Android: best track = first of the sorted list
                     } else {
@@ -3188,7 +3375,16 @@ void App::Impl::update(float dt) {
                             subtitleState->applied = true;
                         }
                     } else {
-                        subtitleLabel = "Unavailable";
+                        // An embedded track that was playing keeps playing; show its label again.
+                        bool embeddedPlaying = false;
+                        for (const EmbeddedSubtitle& e : embeddedSubs) {
+                            if (e.id == embeddedSubId) {
+                                subtitleLabel = embeddedSubtitleLabel(e);
+                                embeddedPlaying = true;
+                                break;
+                            }
+                        }
+                        if (!embeddedPlaying) subtitleLabel = "Unavailable";
                         hudNotice = "Subtitles: Unavailable" + (dlError.empty() ? std::string() : " (" + dlError + ")");
                         hudNoticeTimer = 3.0f;
                         if (subtitleState && index == 0) {
@@ -3209,8 +3405,8 @@ void App::Impl::update(float dt) {
             }
 
             if (subMenuOpen) {
-                // Subtitle picker: choose Off or one of the found tracks.
-                const int total = static_cast<int>(subtitleTracks.size()) + 1;
+                // Subtitle picker: Off, the embedded tracks of the stream, then the addon tracks.
+                const int total = subtitleRowCount();
                 const int visible = std::min(total, 8);
                 if (subMenuSel >= total) subMenuSel = total - 1;
                 if (subMenuSel < 0) subMenuSel = 0;
@@ -3221,8 +3417,7 @@ void App::Impl::update(float dt) {
                 if (subMenuSel >= subMenuScroll + visible) subMenuScroll = subMenuSel - visible + 1;
                 if (subMenuScroll < 0) subMenuScroll = 0;
                 if (a) {
-                    applySubtitle(subMenuSel - 1);
-                    subMenuOpen = false;
+                    chooseSubtitleRow(subMenuSel);
                     hudNotice = "Subtitles: " + subtitleLabel;
                     hudNoticeTimer = 3.0f;
                 } else if (b || x) {
@@ -3242,23 +3437,7 @@ void App::Impl::update(float dt) {
                     screen = playerReturn;
                     break;
                 }
-                if (x) {
-                    subMenuOpen = true;
-                    subMenuSel = subtitleIndex + 1;
-                    subMenuScroll = std::max(0, subMenuSel - 7);
-                    showHud = true;
-                    if (subtitleTracks.empty() && subtitleState) {
-                        bool done = false;
-                        {
-                            std::lock_guard<std::mutex> lk(subtitleState->m);
-                            done = subtitleState->done;
-                        }
-                        if (done) {
-                            hudNotice = "No subtitles found for this stream";
-                            hudNoticeTimer = 3.0f;
-                        }
-                    }
-                }
+                if (x) openSubtitleMenu();
                 if (y) {
                     if (upNext.phase() == upnext::Phase::Showing) {
                         upNext.dismiss();
@@ -4531,7 +4710,7 @@ void App::Impl::renderPlayer() {
         registerTouch(22, 9, 48, 48, TA_PlayerBack);
         ui.text(fit(playerTitle, 760, 21, true), 82, 9, colors::text, 21, true);
         ui.text(fit(playerSub, 760, 15, false), 82, 37, colors::textDim, 15);
-        const bool ccOn = subtitleIndex >= 0;
+        const bool ccOn = subtitleIndex >= 0 || embeddedSubId >= 0;
         const int ccX = kScreenW - 92;
         ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? SDL_Color{229, 9, 20, 230} : SDL_Color{255, 255, 255, 36});
         ui.textCenter("CC", ccX + 30, 23, colors::text, 17, true);
@@ -4658,7 +4837,7 @@ void App::Impl::renderPlayer() {
     }
 
     if (subMenuOpen) {
-        const int total = static_cast<int>(subtitleTracks.size()) + 1;
+        const int total = subtitleRowCount();
         const int visible = std::min(total, 8);
         const int pw = 560, rowH = 38, headH = 46, footH = 30;
         const int ph = headH + visible * rowH + footH;
@@ -4669,18 +4848,15 @@ void App::Impl::renderPlayer() {
         ui.text("Subtitles", px0 + 20, py0 + 12, colors::text, 22, true);
         ui.textRight("Close", px0 + pw - 20, py0 + 16, colors::textDim, 16);
         registerTouch(px0 + pw - 84, py0 + 6, 70, 34, TA_SubClose);
+        const int activeRow = activeSubtitleRow();
         for (int r = 0; r < visible; ++r) {
             const int i = scroll + r;
             if (i >= total) break;
             const int ry = py0 + headH + r * rowH;
             const bool rowSelected = (i == subMenuSel);
             if (rowSelected) ui.roundRect(px0 + 8, ry, pw - 16, rowH - 4, 8, colors::panelHi);
-            std::string label = "Off";
-            if (i > 0) {
-                const int trackIndex = i - 1;
-                label = formatSubtitleLabel(subtitleTracks[static_cast<size_t>(trackIndex)]);
-                if (trackIndex == subtitleIndex) label = "* " + label;
-            }
+            std::string label = subtitleRowLabel(i);
+            if (i > 0 && i == activeRow) label = "* " + label;
             ui.text(fit(label, pw - 44, 18, rowSelected), px0 + 22, ry + 6,
                     rowSelected ? colors::text : colors::textDim, 18, rowSelected);
             registerTouch(px0 + 8, ry, pw - 16, rowH - 4, TA_SubRow, i);

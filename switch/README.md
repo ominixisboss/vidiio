@@ -46,9 +46,11 @@ What it does:
   the largest video file, verifies every piece, and serves it to mpv through a local HTTP
   Range server on `127.0.0.1`. The player screen shows phase, peers, percent and speed.
   There is no DHT, no UDP tracker and no uTP.
-- **Subtitles** from the bundled subtitle addons (OpenSubtitles v3, SubSource). The best
-  English track is selected automatically; press **X** in the player to open the subtitle
-  list and choose Off or any found track.
+- **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
+  addons (OpenSubtitles v3, SubSource). The best English track is selected automatically;
+  press **X** in the player to open the subtitle list and choose Off, an embedded track of
+  the stream, or any track found by the addons. When no track can be listed, the notice
+  says whether the addons are still searching, did not answer, or really found nothing.
 - **Up Next** and **Skip Intro** for series, as in the Android player: the next episode
   plays automatically at the end of an episode, with a 10 second "Up Next" card, and a
   "Skip Intro" button (+85 s) appears near the start of an episode.
@@ -102,7 +104,7 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Addons | A | Turn an addon on or off |
 | Player | A | Pause / resume |
 | Player | B | Stop and go back |
-| Player | X | Open the subtitle list (Off or any found track) |
+| Player | X | Open the subtitle list (Off, the stream's own tracks, or any addon track) |
 | Player | LB | Skip Intro (while the button is shown) |
 | Player | RB | Play the next episode now |
 | Player | Y | Show or hide the controls overlay (dismisses Up Next while shown) |

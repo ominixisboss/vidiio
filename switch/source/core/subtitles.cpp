@@ -174,7 +174,9 @@ std::vector<SubtitleTrack> fetchSubtitles(
     const std::vector<AddonManifest>& addons,
     const std::string& type,
     const std::string& id,
-    const std::function<void(int, int)>& progress) {
+    const std::function<void(int, int)>& progress,
+    int* failedCount) {
+    if (failedCount) *failedCount = 0;
     std::vector<const AddonManifest*> jobs;
     for (const AddonManifest& addon : addons) {
         if (!addon.hasResource("subtitles")) continue;
@@ -193,6 +195,7 @@ std::vector<SubtitleTrack> fetchSubtitles(
     std::vector<std::vector<SubtitleTrack>> results(static_cast<size_t>(total));
     std::atomic<int> next{0};
     std::atomic<int> done{0};
+    std::atomic<int> failed{0};
 
     auto worker = [&]() {
         for (;;) {
@@ -218,6 +221,7 @@ std::vector<SubtitleTrack> fetchSubtitles(
                 const std::string why = (r.code >= 200 && r.code < 300)
                                             ? std::string("empty body")
                                             : describeHttp(r);
+                failed.fetch_add(1);
                 applog::warn("subtitles", "subtitles from " + addon.name + " failed: " + why +
                                               took + " " + url);
             }
@@ -247,6 +251,9 @@ std::vector<SubtitleTrack> fetchSubtitles(
         }
     }
     sortSubtitles(out);
-    applog::info("subtitles", "found " + std::to_string(out.size()) + " subtitle tracks for " + id);
+    applog::info("subtitles", "found " + std::to_string(out.size()) + " subtitle tracks for " + id +
+                                  " | addons failed: " + std::to_string(failed.load()) + " of " +
+                                  std::to_string(total));
+    if (failedCount) *failedCount = failed.load();
     return out;
 }

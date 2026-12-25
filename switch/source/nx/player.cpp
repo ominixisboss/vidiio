@@ -49,6 +49,7 @@ struct PlayerImpl {
     std::string loadUrl;
     std::vector<Header> loadHeaders;
     bool hasLoad = false;
+    bool fileLoaded = false;  // MPV_EVENT_FILE_LOADED seen for the current load
     std::chrono::steady_clock::time_point loadedAt{};
     int stallRetries = 0;
 };
@@ -228,6 +229,7 @@ void drainEvents(PlayerImpl* impl) {
             applog::info("player", "opening stream");
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             impl->logFileInfo = true;
+            impl->fileLoaded = true;
             applog::info("player", "file loaded");
             if (impl->pendingSeekOnLoad > 0.0) {
                 char buf[32];
@@ -405,6 +407,7 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     impl->lastError.clear();
     impl->eof = false;
     impl->haveFrame = false;
+    impl->fileLoaded = false;
     impl->logFileInfo = false;
     impl->loggedFirstFrame = false;
     impl->loggedEofStats = false;
@@ -487,6 +490,7 @@ void Player::stop() {
     mpv_command(impl->mpv, cmd);
     impl->eof = false;
     impl->haveFrame = false;
+    impl->fileLoaded = false;
     impl->lastError.clear();
     impl->externalSubId = -1;
     impl->pendingSeekOnLoad = -1.0;
@@ -714,6 +718,64 @@ void Player::disableSubtitles() {
     applog::info("player", "subtitles off");
 }
 
+std::vector<Player::SubtitleTrackInfo> Player::subtitleTracks() const {
+    std::vector<SubtitleTrackInfo> out;
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return out;
+    mpv_node node;
+    std::memset(&node, 0, sizeof(node));
+    if (mpv_get_property(impl->mpv, "track-list", MPV_FORMAT_NODE, &node) < 0) return out;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node& item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
+            SubtitleTrackInfo t;
+            std::string type;
+            for (int k = 0; k < item.u.list->num; ++k) {
+                const char* key = item.u.list->keys ? item.u.list->keys[k] : nullptr;
+                const mpv_node& v = item.u.list->values[k];
+                if (!key) continue;
+                if (std::strcmp(key, "type") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    type = v.u.string;
+                } else if (std::strcmp(key, "id") == 0 && v.format == MPV_FORMAT_INT64) {
+                    t.id = static_cast<int>(v.u.int64);
+                } else if (std::strcmp(key, "lang") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    t.lang = v.u.string;
+                } else if (std::strcmp(key, "title") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    t.title = v.u.string;
+                } else if (std::strcmp(key, "codec") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    t.codec = v.u.string;
+                } else if (std::strcmp(key, "external") == 0 && v.format == MPV_FORMAT_FLAG) {
+                    t.external = v.u.flag != 0;
+                } else if (std::strcmp(key, "selected") == 0 && v.format == MPV_FORMAT_FLAG) {
+                    t.selected = v.u.flag != 0;
+                }
+            }
+            if (type == "sub" && t.id >= 0) out.push_back(std::move(t));
+        }
+    }
+    mpv_free_node_contents(&node);
+    return out;
+}
+
+bool Player::selectSubtitle(int id) {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return false;
+    if (id < 0) {
+        disableSubtitles();
+        return true;
+    }
+    const std::string sid = std::to_string(id);
+    const int rc = mpv_set_property_string(impl->mpv, "sid", sid.c_str());
+    if (rc < 0) {
+        applog::warn("player", "subtitle select failed: " + std::string(mpv_error_string(rc)) +
+                                   " (track " + sid + ")");
+        return false;
+    }
+    applog::info("player", "subtitle track selected: " + sid);
+    return true;
+}
+
 bool Player::isPaused() const {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return false;
@@ -742,6 +804,11 @@ bool Player::isIdle() const {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return true;
     return getFlag(impl->mpv, "idle-active");
+}
+
+bool Player::isFileLoaded() const {
+    PlayerImpl* impl = findImpl(this);
+    return impl && impl->fileLoaded;
 }
 
 bool Player::audioUnavailable() const {
