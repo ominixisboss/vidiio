@@ -885,18 +885,11 @@ bool TorrentStream::Impl::pieceCanTakePeer(int piece, int cap) const {
 }
 
 int TorrentStream::Impl::findPieceForPeer(int cap) const {
+    // Only fetch pieces in the planned window (reader, header/tail, read-ahead).
+    // Pieces fetched further ahead are evicted again before the reader needs them,
+    // which wastes the whole download.
     for (int p : wantList) {
         if (pieceCanTakePeer(p, cap)) return p;
-    }
-    if (lastPiece <= firstPiece) return -1;
-    int anchor = wantList.empty() ? firstPiece : wantList.back() + 1;
-    if (anchor < firstPiece || anchor >= lastPiece) anchor = firstPiece;
-    for (int pass = 0; pass < 2; ++pass) {
-        const int from = pass == 0 ? anchor : firstPiece;
-        const int to = pass == 0 ? lastPiece : anchor;
-        for (int p = from; p < to; ++p) {
-            if (pieceCanTakePeer(p, cap)) return p;
-        }
     }
     return -1;
 }
@@ -936,10 +929,11 @@ void TorrentStream::Impl::schedulePeers(long long now) {
     for (const Peer& p : peers) {
         if (p.fd >= 0 && p.handshaked && !p.choking) ++unchoked;
     }
-    // Split the swarm over a few pieces at a time: enough peers share one piece for
-    // fast completion, and the header piece and tail index download side by side.
-    int cap = unchoked / 2;
-    if (cap < 1) cap = 1;
+    // Split the swarm over two wanted pieces: enough peers share each piece so one
+    // slow peer cannot hold it back, and the header piece and tail index download
+    // side by side. Each piece gets at least two peers when the swarm has them.
+    int cap = (unchoked + 1) / 2;
+    if (cap < 2) cap = 2;
     for (Peer& p : peers) {
         if (p.fd < 0 || !p.handshaked || p.choking) continue;
         if (p.outBuf.size() > 512 * 1024) continue;
