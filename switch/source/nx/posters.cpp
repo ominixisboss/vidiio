@@ -8,6 +8,7 @@
 #include "core/log.h"
 
 #include <SDL2/SDL.h>
+#include <sys/stat.h>
 #include <webp/decode.h>
 
 #include <algorithm>
@@ -82,6 +83,12 @@ constexpr size_t kMaxTextures = 48;  // SDL textures kept in the LRU
 constexpr size_t kMaxDownloadBytes = 3u * 1024u * 1024u;
 constexpr size_t kMaxCacheFileBytes = 1024u * 1024u;  // 12 + 400*600*4 = 960012
 
+// The poster folder lives next to the NRO in sdmc:/switch/. Create it on demand.
+void ensureCacheDir() {
+    mkdir("sdmc:/switch", 0777);
+    mkdir(posterutil::kCacheDir, 0777);
+}
+
 bool readCacheFile(const std::string& path, int& w, int& h, std::vector<uint8_t>& rgba) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -100,6 +107,7 @@ bool readCacheFile(const std::string& path, int& w, int& h, std::vector<uint8_t>
 void writeCacheFile(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba) {
     const std::vector<uint8_t> blob = posterutil::encodeCache(w, h, rgba.data());
     if (blob.empty()) return;
+    ensureCacheDir();
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return;  // SD card missing or read-only: the in-memory copy still works
     std::fwrite(blob.data(), 1, blob.size(), f);

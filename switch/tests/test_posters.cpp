@@ -63,7 +63,8 @@ static void testUrlsAndHash() {
     CHECK_EQ_STR(name, "vidiio_poster_" + posterutil::hexHash(posterutil::fnv1a64("https://a.example/x.jpg")) + ".bin");
     CHECK_EQ_INT(name.size(), std::string("vidiio_poster_").size() + 16 + 4);
     CHECK(posterutil::cacheFileName("https://a.example/x.jpg") != posterutil::cacheFileName("https://a.example/y.jpg"));
-    CHECK_EQ_STR(posterutil::cachePath("https://a.example/x.jpg"), "sdmc:/switch/" + name);
+    CHECK_EQ_STR(posterutil::cachePath("https://a.example/x.jpg"),
+                 "sdmc:/switch/vidiio_posters/" + name);
     CHECK_EQ_STR(posterutil::hexHash(0), "0000000000000000");
     CHECK_EQ_STR(posterutil::hexHash(0x0123456789abcdefULL), "0123456789abcdef");
     CHECK_EQ_STR(posterutil::textureKey("https://a.example/x.jpg", 40, 56), "https://a.example/x.jpg|40x56");

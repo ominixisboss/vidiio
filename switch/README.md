@@ -186,7 +186,7 @@ Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failur
 report a problem.
 
 Files the app writes on the SD card: `sdmc:/switch/vidiio_progress.json` (watch progress),
-`sdmc:/switch/vidiio_poster_*.bin` (poster image cache), `sdmc:/switch/vidiio_sub_a/b.*`
+`sdmc:/switch/vidiio_posters/*.bin` (poster image cache in a folder next to the NRO), `sdmc:/switch/vidiio_sub_a/b.*`
 (the loaded subtitle file) and `sdmc:/switch/vidiio_downloads/` (downloaded videos and
 `index.json`).
 

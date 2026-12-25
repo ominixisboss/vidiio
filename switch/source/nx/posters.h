@@ -51,13 +51,15 @@ inline bool isHttpUrl(const std::string& url) {
     return starts("http://") || starts("https://");
 }
 
+// Folder next to the NRO (sdmc:/switch/vidiio.nro) for the on-card poster copies.
+constexpr const char* kCacheDir = "sdmc:/switch/vidiio_posters";
+
 // File name for the on-card copy of a decoded poster, and its full SD path.
-// Files sit flat in sdmc:/switch/ (next to vidiio.log), so no directory has to be created.
 inline std::string cacheFileName(const std::string& url) {
     return "vidiio_poster_" + hexHash(fnv1a64(url)) + ".bin";
 }
 inline std::string cachePath(const std::string& url) {
-    return "sdmc:/switch/" + cacheFileName(url);
+    return std::string(kCacheDir) + "/" + cacheFileName(url);
 }
 
 // Key for one sized SDL texture in the in-memory LRU.
