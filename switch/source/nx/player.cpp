@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 namespace {
@@ -66,6 +67,49 @@ PlayerImpl* findImpl(const Player* p) {
 void setOpt(mpv_handle* mpv, const char* name, const char* value) {
     if (!mpv) return;
     mpv_set_option_string(mpv, name, value);
+}
+
+// libass on the Switch is built without fontconfig, so it has no system fonts and draws
+// no subtitle text until a font is given to it. Put the bundled UI font (Roboto) in a
+// folder on the SD card once and hand that folder to mpv via --sub-fonts-dir.
+constexpr const char* kSubFontsDir = "sdmc:/switch/vidiio/fonts";
+constexpr const char* kSubFontPath = "sdmc:/switch/vidiio/fonts/font.ttf";
+constexpr const char* kBundledFontPath = "romfs:/font.ttf";
+
+// Copy the bundled font to the SD card when it is missing or has another size.
+// Returns true when kSubFontPath exists afterwards.
+bool ensureSubFont() {
+    FILE* dstCheck = std::fopen(kSubFontPath, "rb");
+    long existingSize = -1;
+    if (dstCheck) {
+        std::fseek(dstCheck, 0, SEEK_END);
+        existingSize = std::ftell(dstCheck);
+        std::fclose(dstCheck);
+    }
+    FILE* src = std::fopen(kBundledFontPath, "rb");
+    if (!src) return existingSize > 0;
+    std::fseek(src, 0, SEEK_END);
+    const long size = std::ftell(src);
+    std::fseek(src, 0, SEEK_SET);
+    if (size <= 0) {
+        std::fclose(src);
+        return existingSize > 0;
+    }
+    if (existingSize == size) {
+        std::fclose(src);
+        return true;
+    }
+    std::string data(static_cast<size_t>(size), '\0');
+    const size_t got = std::fread(&data[0], 1, data.size(), src);
+    std::fclose(src);
+    if (got != data.size()) return existingSize > 0;
+    mkdir("sdmc:/switch/vidiio", 0777);
+    mkdir(kSubFontsDir, 0777);
+    FILE* dst = std::fopen(kSubFontPath, "wb");
+    if (!dst) return existingSize > 0;
+    const size_t written = std::fwrite(data.data(), 1, data.size(), dst);
+    std::fclose(dst);
+    return written == data.size();
 }
 
 // The embedded torrent server on 127.0.0.1 sends bytes only when a whole piece is
@@ -339,6 +383,11 @@ bool Player::init(int width, int height) {
         setOpt(impl->mpv, "demuxer-lavf-analyzeduration", "0.4");
         setOpt(impl->mpv, "demuxer-lavf-probescore", "24");
         setOpt(impl->mpv, "sub-auto", "no");
+        const bool haveSubFont = ensureSubFont();
+        if (haveSubFont) {
+            setOpt(impl->mpv, "sub-fonts-dir", kSubFontsDir);
+            setOpt(impl->mpv, "sub-font", "Roboto");
+        }
         setOpt(impl->mpv, "keep-open", "no");
 
         // Capture mpv warnings and errors (audio out, decoder, network, TLS) in the log.
@@ -356,6 +405,12 @@ bool Player::init(int width, int height) {
         applog::info("player", "mpv initialized: vo=libmpv ao=autoprobe (hos) hwdec=auto "
                                "alang=eng,en audio-channels=stereo sws=bilinear sws-fast "
                                "vd-threads=4");
+        if (haveSubFont) {
+            applog::info("player", std::string("subtitle font: ") + kSubFontPath + " (Roboto)");
+        } else {
+            applog::warn("player", std::string("subtitle font missing: could not copy ") +
+                                       kBundledFontPath + " to " + kSubFontPath);
+        }
     }
 
     impl->width = width;

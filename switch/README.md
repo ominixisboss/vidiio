@@ -47,8 +47,9 @@ What it does:
   Range server on `127.0.0.1`. The player screen shows phase, peers, percent and speed.
   There is no DHT, no UDP tracker and no uTP.
 - **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
-  addons (OpenSubtitles v3, SubSource). The best English track is selected automatically;
-  press **X** in the player to open the subtitle list and choose Off, an embedded track of
+  addons (OpenSubtitles v3, SubSource). The best English add-on track is selected
+  automatically; when the addons offer none, the best embedded English track is selected.
+  Press **X** in the player to open the subtitle list and choose Off, an embedded track of
   the stream, or any track found by the addons. When no track can be listed, the notice
   says whether the addons are still searching, did not answer, or really found nothing.
 - **Up Next** and **Skip Intro** for series, as in the Android player: the next episode
@@ -253,7 +254,10 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 - The Android app's extra scrapers (non-addon sites) are not ported; streams come from the
   Stremio addons only.
 - Subtitles use mpv's default renderer on the video frame (no subtitle style or delay
-  settings yet).
+  settings yet). The Switch libass has no system fonts, so the app copies its bundled
+  Roboto font to `sdmc:/switch/vidiio/fonts/font.ttf` and gives that folder to mpv
+  (`sub-fonts-dir`). Extra `.ttf`/`.otf` files in that folder are used too, but plain
+  subtitle tracks use Roboto.
 - Source checks run on the console: a probe uses a 2047-byte ranged request, so slow hosts
   can take a few seconds to settle.
 - Touch input uses the Switch handheld touch screen and SDL finger events; it does not use a

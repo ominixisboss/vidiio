@@ -641,6 +641,8 @@ struct App::Impl {
     bool applySubtitle(int index);
     bool applySubtitleFile(int index, const std::string& path);
     void syncEmbeddedSubtitles();
+    int bestEmbeddedSubtitle() const;
+    void autoSelectEmbeddedSubtitle();
     int subtitleRowCount() const;
     int activeSubtitleRow() const;
     std::string subtitleRowLabel(int row) const;
@@ -2242,6 +2244,41 @@ void App::Impl::syncEmbeddedSubtitles() {
     }
 }
 
+// Best embedded track when the addons have none to offer: plain English first, then any
+// English track, then any non-forced track, then the first track. -1 when there is none.
+int App::Impl::bestEmbeddedSubtitle() const {
+    int firstNonForced = -1;
+    int firstEnglish = -1;
+    int firstPlainEnglish = -1;
+    for (size_t i = 0; i < embeddedSubs.size(); ++i) {
+        const EmbeddedSubtitle& s = embeddedSubs[i];
+        const std::string title = strutil::toLower(s.title);
+        const bool forced = title.find("forced") != std::string::npos;
+        const bool sdh = title.find("sdh") != std::string::npos;
+        if (!forced && firstNonForced < 0) firstNonForced = static_cast<int>(i);
+        if (subtitleLanguageName(s.lang) == "English") {
+            if (firstEnglish < 0) firstEnglish = static_cast<int>(i);
+            if (!forced && !sdh && firstPlainEnglish < 0) firstPlainEnglish = static_cast<int>(i);
+        }
+    }
+    if (firstPlainEnglish >= 0) return firstPlainEnglish;
+    if (firstEnglish >= 0) return firstEnglish;
+    if (firstNonForced >= 0) return firstNonForced;
+    return embeddedSubs.empty() ? -1 : 0;
+}
+
+void App::Impl::autoSelectEmbeddedSubtitle() {
+    if (embeddedSubId >= 0) return;  // mpv already shows an embedded track
+    const int best = bestEmbeddedSubtitle();
+    if (best < 0) return;
+    const EmbeddedSubtitle sub = embeddedSubs[static_cast<size_t>(best)];
+    if (player.selectSubtitle(sub.id)) {
+        embeddedSubId = sub.id;
+        subtitleLabel = embeddedSubtitleLabel(sub);
+        applog::info("subtitles", "embedded subtitle selected automatically: " + subtitleLabel);
+    }
+}
+
 int App::Impl::subtitleRowCount() const {
     return 1 + static_cast<int>(embeddedSubs.size()) + static_cast<int>(subtitleTracks.size());
 }
@@ -3346,6 +3383,8 @@ void App::Impl::update(float dt) {
                     if (!subtitleTracks.empty()) {
                         applySubtitle(0);  // Android: best track = first of the sorted list
                     } else {
+                        // No addon track: use the best track inside the stream file instead.
+                        autoSelectEmbeddedSubtitle();
                         std::lock_guard<std::mutex> lk(subtitleState->m);
                         subtitleState->applied = true;
                     }
