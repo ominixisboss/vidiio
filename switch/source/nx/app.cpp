@@ -58,6 +58,7 @@ constexpr int kRowsDownloads = 8;
 constexpr int kRowsAddons = 8;
 constexpr int kRowsSources = 6;
 constexpr int kRowsSettings = 6;
+constexpr int kRowsTorrentFiles = 6;
 constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
@@ -121,6 +122,8 @@ enum TouchAction : int {
     TA_RefreshSources,
     TA_SettingsRow,
     TA_ThemePick,
+    TA_TorrentFile,
+    TA_TorrentFileCancel,
     TA_OskKey,
     TA_OskAction,
     TA_PlayerToggleHud,
@@ -290,6 +293,21 @@ struct SettingRow {
     std::string label;
     std::string value;
 };
+
+// Video files a multi-file torrent can play, in torrent order. When no file has a video
+// extension (unusual containers), every non-empty file is offered instead.
+std::vector<TorrentStream::FileEntry> torrentPlayableFiles(
+    const std::vector<TorrentStream::FileEntry>& all) {
+    std::vector<TorrentStream::FileEntry> out;
+    for (const TorrentStream::FileEntry& f : all) {
+        if (f.size > 0 && f.isVideo) out.push_back(f);
+    }
+    if (!out.empty()) return out;
+    for (const TorrentStream::FileEntry& f : all) {
+        if (f.size > 0) out.push_back(f);
+    }
+    return out;
+}
 
 struct AddonEntry {
     AddonManifest manifest;
@@ -607,6 +625,16 @@ struct App::Impl {
     bool torrentActive = false;
     bool torrentLoaded = false;
 
+    // Torrent file picker for multi-file torrents (shown before playback starts).
+    bool torrentPickOpen = false;
+    bool torrentPickResolved = false;  // the file to play is chosen (or the torrent has one)
+    int torrentPickSel = 0;            // selected row in torrentPickFiles
+    int torrentPickScroll = 0;
+    int torrentPickDefault = -1;       // file index the engine picked (addon fileIdx or best video)
+    int torrentSwitchTo = -1;          // file index the engine is switching to, -1 = none
+    float torrentSwitchTick = 0.0f;    // seconds spent waiting for the switch
+    std::vector<TorrentStream::FileEntry> torrentPickFiles;
+
     // Input
     float inputLockTimer = 0.0f;  // ignore buttons right after the on-screen keyboard closes
 
@@ -693,6 +721,9 @@ struct App::Impl {
     void openItem(const MediaItem& item);
     void beginPlay(const StreamSource& src);
     void beginPlayTorrent(const StreamSource& src);
+    void openTorrentPicker(const std::vector<TorrentStream::FileEntry>& files, int defaultFileIndex);
+    void confirmTorrentFile(int pickIndex);
+    void cancelTorrentPlayback();
     void beginPlayLocal(const std::string& path, const std::string& title);
     void stopTorrent();
     void refreshDownloads();
@@ -748,6 +779,7 @@ struct App::Impl {
     void drawNavIcon(int idx, int cx, int cy, SDL_Color c, SDL_Color bgc);
     void drawHeader(const std::string& title, bool homeLogo);
     void drawHint(const std::string& hints);
+    void drawHintRow(const std::string& hints, int x0, int maxW, int baseY);
     void drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
                         int b);
     void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, float& scrollAnim, int x0,
@@ -775,6 +807,7 @@ struct App::Impl {
     void renderSources();
     void renderFavorites();
     void renderOsk();
+    void renderTorrentFilePicker();
     void renderPlayer();
 };
 
@@ -2067,6 +2100,15 @@ void App::Impl::handleTap(float tx, float ty) {
                 hudNotice = std::string("Theme: ") + themeAt(themeIndex).name;
                 hudNoticeTimer = 2.0f;
                 return;
+            case TA_TorrentFile:
+                if (screen == Screen::Player && torrentPickOpen) {
+                    torrentPickSel = std::max(0, t.a);
+                    confirmTorrentFile(torrentPickSel);
+                }
+                return;
+            case TA_TorrentFileCancel:
+                if (screen == Screen::Player && torrentPickOpen) cancelTorrentPlayback();
+                return;
             case TA_PlayerToggleHud:
                 if (subMenuOpen) {
                     subMenuOpen = false;
@@ -2366,11 +2408,67 @@ void App::Impl::beginPlay(const StreamSource& src) {
 }
 
 void App::Impl::stopTorrent() {
+    torrentPickOpen = false;
+    torrentPickResolved = false;
+    torrentPickFiles.clear();
+    torrentSwitchTo = -1;
     if (!torrentActive && !torrentLoaded) return;
     TorrentStream::instance().stop();
     torrentActive = false;
     torrentLoaded = false;
     applog::info("torrent", "stream stopped");
+}
+
+void App::Impl::openTorrentPicker(const std::vector<TorrentStream::FileEntry>& files, int defaultFileIndex) {
+    torrentPickFiles = files;
+    torrentPickOpen = true;
+    torrentPickDefault = defaultFileIndex;
+    torrentPickSel = 0;
+    for (int i = 0; i < static_cast<int>(torrentPickFiles.size()); ++i) {
+        if (torrentPickFiles[static_cast<size_t>(i)].index == defaultFileIndex) {
+            torrentPickSel = i;
+            break;
+        }
+    }
+    torrentPickScroll = 0;
+    applog::info("torrent", "file picker: " + std::to_string(torrentPickFiles.size()) +
+                                " video files, default index " + std::to_string(defaultFileIndex));
+}
+
+void App::Impl::confirmTorrentFile(int pickIndex) {
+    if (!torrentPickOpen) return;
+    if (pickIndex < 0 || pickIndex >= static_cast<int>(torrentPickFiles.size())) return;
+    const TorrentStream::FileEntry picked = torrentPickFiles[static_cast<size_t>(pickIndex)];
+    torrentPickOpen = false;
+    torrentPickResolved = true;
+    torrentSwitchTo = -1;
+    if (picked.index != torrentPickDefault) {
+        if (TorrentStream::instance().selectFile(picked.index)) {
+            torrentSwitchTo = picked.index;
+            torrentSwitchTick = 0.0f;
+            hudNotice = "Switching file...";
+            hudNoticeTimer = 2.5f;
+        } else {
+            applog::warn("torrent", "file picker: selectFile refused for file " + std::to_string(picked.index));
+        }
+    }
+    applog::info("torrent", "file picker: chose file " + std::to_string(picked.index) + " (" + picked.path +
+                                ", " + std::to_string(picked.size) + " bytes)");
+}
+
+void App::Impl::cancelTorrentPlayback() {
+    applog::info("torrent", "file picker: cancelled");
+    torrentPickOpen = false;
+    torrentPickResolved = false;
+    torrentSwitchTo = -1;
+    playerLocked = false;
+    unlockHold = 0.0f;
+    subMenuOpen = false;
+    upNext.stop();
+    skipIntro.reset();
+    player.stop();
+    stopTorrent();
+    screen = playerReturn;
 }
 
 void App::Impl::refreshDownloads() {
@@ -2426,6 +2524,13 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     }
     torrentActive = true;
     torrentLoaded = false;
+    torrentPickOpen = false;
+    torrentPickResolved = false;
+    torrentPickSel = 0;
+    torrentPickScroll = 0;
+    torrentPickDefault = -1;
+    torrentSwitchTo = -1;
+    torrentPickFiles.clear();
     hudNotice = "Connecting to torrent peers...";
     hudNoticeTimer = 6.0f;
     applog::info("play", "torrent engine started; showing the player screen");
@@ -3775,17 +3880,57 @@ void App::Impl::update(float dt) {
                     break;
                 }
                 if (!torrentLoaded) {
-                    const std::string url = TorrentStream::instance().streamUrl();
-                    if (!url.empty()) {
-                        torrentLoaded = true;
-                        if (!player.load(url, {}, 0.0)) {
-                            playerError = "Could not start torrent playback.";
-                            stopTorrent();
-                        } else {
-                            applog::info("torrent", "playing " + url + " | " + ts.name + " | " +
-                                                       std::to_string(ts.totalBytes / (1024 * 1024)) + " MB");
-                            hudNotice = "Torrent stream ready: " + ts.name;
-                            hudNoticeTimer = 4.0f;
+                    // Multi-file torrents: once the metadata is known, let the user choose
+                    // which video file to play instead of always streaming the largest one.
+                    if (!torrentPickResolved) {
+                        const std::vector<TorrentStream::FileEntry> all = TorrentStream::instance().files();
+                        const std::vector<TorrentStream::FileEntry> playable = torrentPlayableFiles(all);
+                        if (!playable.empty()) {
+                            if (playable.size() <= 1) {
+                                torrentPickResolved = true;
+                                torrentPickOpen = false;
+                            } else {
+                                if (!torrentPickOpen) {
+                                    int defaultIdx = ts.fileIndex;
+                                    if (defaultIdx < 0) defaultIdx = TorrentStream::instance().status().fileIndex;
+                                    openTorrentPicker(playable, defaultIdx);
+                                }
+                                const int count = static_cast<int>(torrentPickFiles.size());
+                                moveSel(torrentPickSel, torrentPickScroll, count, stepY, kRowsTorrentFiles);
+                                if (a) {
+                                    confirmTorrentFile(torrentPickSel);
+                                } else if (b) {
+                                    cancelTorrentPlayback();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (torrentPickOpen) break;  // wait for the file choice
+                    // After a file switch, wait until the engine serves the chosen file.
+                    // If the switch does not happen within 3 s, play what the engine has.
+                    if (torrentSwitchTo >= 0) {
+                        torrentSwitchTick += dt;
+                        if (ts.fileIndex == torrentSwitchTo || torrentSwitchTick > 3.0f) {
+                            if (ts.fileIndex != torrentSwitchTo) {
+                                applog::warn("torrent", "file switch did not arrive in time; using current file");
+                            }
+                            torrentSwitchTo = -1;
+                        }
+                    }
+                    if (torrentPickResolved && torrentSwitchTo < 0) {
+                        const std::string url = TorrentStream::instance().streamUrl();
+                        if (!url.empty()) {
+                            torrentLoaded = true;
+                            if (!player.load(url, {}, 0.0)) {
+                                playerError = "Could not start torrent playback.";
+                                stopTorrent();
+                            } else {
+                                applog::info("torrent", "playing " + url + " | " + ts.name + " | " +
+                                                           std::to_string(ts.totalBytes / (1024 * 1024)) + " MB");
+                                hudNotice = "Torrent stream ready: " + ts.name;
+                                hudNoticeTimer = 4.0f;
+                            }
                         }
                     }
                 }
@@ -4184,10 +4329,13 @@ void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
 // Controller-friendly hint line: each button name sits in a small rounded badge and the
 // action text follows it ("[A] Open  [B] Back"), so the controls are quick to scan.
 void App::Impl::drawHint(const std::string& hints) {
+    drawHintRow(hints, 28, kScreenW - 56, kContentBottom);
+}
+
+void App::Impl::drawHintRow(const std::string& hints, int x0, int maxW, int baseY) {
     if (hints.empty()) return;
     const std::vector<HintPart> parts = parseHints(hints);
     if (parts.empty()) return;
-    const int maxW = kScreenW - 56;
     const int labelSize = 15, badgeSize = 13, badgeH = 20;
     const int gap = 6, segGap = 20;
     auto segWidth = [&](const HintPart& p) {
@@ -4206,9 +4354,9 @@ void App::Impl::drawHint(const std::string& hints) {
     }
     if (shown == 0) shown = 1;
     const bool cut = shown < parts.size();
-    int x = 28;
-    const int badgeY = kContentBottom + 3;
-    const int labelY = kContentBottom + 4;
+    int x = x0;
+    const int badgeY = baseY + 3;
+    const int labelY = baseY + 4;
     for (size_t i = 0; i < shown; ++i) {
         const HintPart& p = parts[i];
         if (!p.badge.empty()) {
@@ -5465,6 +5613,73 @@ void App::Impl::renderOsk() {
     drawHint("A Select key   X Backspace   Y Space   B Cancel   Plus Quit");
 }
 
+// File picker overlay for multi-file torrents. Shown once the metadata is known and before
+// the stream is handed to mpv, so the chosen file is the first one mpv opens.
+void App::Impl::renderTorrentFilePicker() {
+    const TorrentStream::Status ts = TorrentStream::instance().status();
+    ui.rect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 205});
+
+    const int px = 140, py = 70, pw = kScreenW - 280, ph = 548;
+    ui.roundRect(px, py, pw, ph, 18, colors::panel);
+    ui.roundRect(px, py, 6, ph, 3, colors::accent);
+    ui.text("Choose a file to play", px + 36, py + 20, colors::accent, 26, true);
+    const int count = static_cast<int>(torrentPickFiles.size());
+    const int sel = std::max(0, std::min(count - 1, torrentPickSel));
+    ui.textRight(std::to_string(sel + 1) + " / " + std::to_string(count), px + pw - 136, py + 28,
+                 colors::textDim, 17, true);
+    // Cancel button (touch).
+    const int cancelW = 92, cancelX = px + pw - 28 - cancelW, cancelY = py + 18;
+    ui.roundRect(cancelX, cancelY, cancelW, 34, 17, colors::panelHi);
+    ui.textCenter("Cancel", cancelX + cancelW / 2, cancelY + 8, colors::text, 16, true);
+    registerTouch(cancelX, cancelY, cancelW, 34, TA_TorrentFileCancel);
+    if (!ts.name.empty()) {
+        ui.text(fit(ts.name, pw - 72, 17, false), px + 36, py + 56, colors::textDim, 17);
+    }
+
+    const int rowH = 58, rowGap = 6;
+    const int listY = py + 88;
+    const int scroll = std::max(0, std::min(torrentPickScroll, std::max(0, count - kRowsTorrentFiles)));
+    torrentPickScroll = scroll;
+    for (int r = 0; r < kRowsTorrentFiles; ++r) {
+        const int i = scroll + r;
+        if (i >= count) break;
+        const TorrentStream::FileEntry& fe = torrentPickFiles[static_cast<size_t>(i)];
+        const bool selected = (i == sel);
+        const int y = listY + r * (rowH + rowGap);
+        ui.roundRect(px + 28, y, pw - 56, rowH, 12, selected ? colors::panelHi : colors::row);
+        if (selected) ui.roundRect(px + 28, y, 6, rowH, 3, colors::accent);
+        std::string name = fe.path;
+        std::string folder;
+        const size_t slash = fe.path.find_last_of('/');
+        if (slash != std::string::npos) {
+            name = fe.path.substr(slash + 1);
+            folder = fe.path.substr(0, slash);
+        }
+        const std::string sizeText = strutil::humanSize(fe.size);
+        const int sizeW = ui.textWidth(sizeText, 16, true);
+        ui.text(fit(name, pw - 56 - 6 - 48 - sizeW - 20, 20, selected), px + 50, y + 7, colors::text, 20, selected);
+        ui.textRight(sizeText, px + pw - 52, y + 10, selected ? colors::text : colors::textDim, 16, true);
+        // Second line: folder, marker for the engine's default pick, non-video warning.
+        std::vector<std::string> parts;
+        if (!folder.empty()) parts.push_back(folder);
+        if (i == torrentPickDefault) parts.push_back("default file");
+        if (!fe.isVideo) parts.push_back("not a video type");
+        std::string sub;
+        for (const std::string& part : parts) {
+            if (!sub.empty()) sub += "  ·  ";
+            sub += part;
+        }
+        if (sub.empty()) sub = name;
+        ui.text(fit(sub, pw - 56 - 6 - 48, 15, false), px + 50, y + 34, colors::textDim, 15);
+        registerTouch(px + 28, y, pw - 56, rowH, TA_TorrentFile, i);
+    }
+    if (count > kRowsTorrentFiles) {
+        ui.textRight("Up / Down: " + std::to_string(count) + " files in this torrent", px + pw - 36,
+                     listY + kRowsTorrentFiles * (rowH + rowGap) - 2, colors::textDim, 14);
+    }
+    drawHintRow("A Play   Up/Down Move   B Cancel", px + 36, pw - 72, py + ph - 46);
+}
+
 void App::Impl::renderPlayer() {
     ui.rect(0, 0, kScreenW, kScreenH, {0, 0, 0, 255});
 
@@ -5487,7 +5702,7 @@ void App::Impl::renderPlayer() {
             SDL_UpdateTexture(videoTex, nullptr, px, stride);
             SDL_RenderCopy(renderer, videoTex, nullptr, nullptr);
         }
-    } else if (playerError.empty()) {
+    } else if (playerError.empty() && !(torrentActive && torrentPickOpen)) {
         if (torrentActive) {
             const TorrentStream::Status ts = TorrentStream::instance().status();
             std::string line = "Torrent: " + ts.phase;
@@ -5507,6 +5722,12 @@ void App::Impl::renderPlayer() {
         } else {
             ui.textCenter("Loading stream...", kScreenW / 2, 340, colors::textDim, 26);
         }
+    }
+
+    // Multi-file torrent: file picker before mpv opens the stream.
+    if (torrentActive && !torrentLoaded && torrentPickOpen) {
+        renderTorrentFilePicker();
+        return;
     }
 
     if (!playerError.empty()) {
