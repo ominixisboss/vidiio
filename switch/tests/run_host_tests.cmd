@@ -38,7 +38,7 @@ if errorlevel 1 exit /b 1
 build_host\test_posters.exe
 if errorlevel 1 exit /b 1
 
-cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_anilist.exe test_anilist.cpp ..\source\core\anilist.cpp ..\source\core\cinemeta.cpp ..\source\core\log.cpp
+cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_anilist.exe test_anilist.cpp ..\source\core\anilist.cpp ..\source\core\addons.cpp ..\source\core\cinemeta.cpp ..\source\core\log.cpp
 if errorlevel 1 exit /b 1
 build_host\test_anilist.exe
 if errorlevel 1 exit /b 1

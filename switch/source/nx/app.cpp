@@ -104,6 +104,8 @@ enum TouchAction : int {
     TA_DetailFavorite,
     TA_DetailPlay,
     TA_DetailEpisode,
+    TA_DetailTab,
+    TA_DetailLink,
     TA_LibraryRow,
     TA_FavFilter,
     TA_FavCard,
@@ -253,13 +255,20 @@ struct SearchState {
     std::vector<SearchResult> results;
 };
 
-// Result of matching an AniList title to a Cinemeta entry (worker thread -> UI thread).
-struct ResolveState {
+// AniList detail for the anime detail page: episodes and official watch links.
+struct AnimeDetailState {
     std::mutex m;
-    std::atomic<bool> done{false};
+    bool loading = true;
+    AnimeDetail detail;
+};
+
+// A matched Cinemeta entry for an anime, kept for streams and My List (worker -> UI thread).
+struct AnimeMatchState {
+    std::mutex m;
+    bool done = false;
     bool ok = false;
     MediaItem item;
-    std::string title;
+    std::vector<Episode> cinemetaEpisodes;  // season/episode numbers for the stream add-ons
 };
 
 struct DetailState {
@@ -488,9 +497,17 @@ struct App::Impl {
     int favFilter = 0;  // 0 All, 1 Movies, 2 TV Shows
     bool favChipFocus = false;
 
-    // Anime -> Cinemeta matching runs in a worker thread.
-    std::shared_ptr<ResolveState> resolveState;
-    bool resolvingAnime = false;
+    // Anime detail page: AniList info + a Cinemeta match in the background.
+    bool detailAnime = false;
+    AnimeItem detailAnimeInfo;  // list entry shown until the detail request answers
+    std::shared_ptr<AnimeDetailState> animeDetailState;
+    std::shared_ptr<AnimeMatchState> animeMatchState;
+    int detailTab = 0;  // anime detail list: 0 episodes (or Find sources), 1 official watch links
+    int detailLinkSel = 0;
+    int detailLinkScroll = 0;
+    bool linkViewOpen = false;  // full link overlay on the anime detail page
+    std::string linkViewSite;
+    std::string linkViewUrl;
 
     // Search
     std::shared_ptr<SearchState> searchState;
@@ -622,8 +639,22 @@ struct App::Impl {
     void ensureSection(Screen s);
     void enterSection(int idx);
     void openSearchKeyboard();
+    bool anilistAddonEnabled() const;
+    void toggleAddon(int index);
     void handleSearchResult(const SearchResult& r);
-    void startResolveAnime(const AnimeItem& item);
+    void openAnime(const AnimeItem& item);
+    void openAnimeById(int anilistId, const std::string& title, const std::string& poster);
+    void startAnimeDetail(const AnimeItem& item);
+    AnimeItem animeDetailItem() const;
+    bool animeDetailFailed() const;
+    int animeMatchStatus() const;  // 0 pending, 1 matched, 2 no match
+    bool animeResolvedItem(MediaItem& item) const;
+    bool animeMatch(MediaItem& item, std::vector<Episode>& cinemetaEpisodes) const;
+    void activateAnimeTab(int tab);
+    void playAnimeEpisode(int index);
+    void startAnimeMovieSources();
+    void openAnimeLink(int index);
+    void toggleDetailFavorite();
     void startSearch(const std::string& query);
     void startEpisodes(const std::string& id);
     void startSources(const std::string& type, const std::string& id, const std::string& title,
@@ -702,6 +733,7 @@ struct App::Impl {
     void renderSettings();
     void renderSearch();
     void renderDetail();
+    void renderAnimeDetail();
     void renderAddons();
     void renderSources();
     void renderFavorites();
@@ -922,6 +954,7 @@ bool App::Impl::browseReady(int kind, int tab) const {
 
 void App::Impl::startAnime(int tab) {
     if (tab < 0 || tab >= kAnimeTabCount || tab >= 16) return;
+    if (!anilistAddonEnabled()) return;  // renderAnime shows the "add-on is off" notice
     std::shared_ptr<AnimeState> state = std::make_shared<AnimeState>();
     animeStates[tab] = state;
     animeSel = 0;
@@ -993,33 +1026,248 @@ void App::Impl::enterSection(int idx) {
     }
 }
 
+bool App::Impl::anilistAddonEnabled() const {
+    for (const AddonEntry& e : addons) {
+        if (isAnilistAddonId(e.manifest.id)) return e.enabled;
+    }
+    return true;  // not listed yet (boot): let the Anime tab start loading
+}
+
+void App::Impl::toggleAddon(int index) {
+    if (index < 0 || index >= static_cast<int>(addons.size())) return;
+    AddonEntry& e = addons[static_cast<size_t>(index)];
+    e.enabled = !e.enabled;
+    applog::info("addons", e.manifest.name + (e.enabled ? " enabled" : " disabled"));
+    if (isAnilistAddonId(e.manifest.id)) {
+        // Catalogue lists belong to the add-on: drop them so the next visit reloads or shows
+        // the "add-on is off" notice.
+        for (auto& st : animeStates) st.reset();
+    }
+}
+
 void App::Impl::handleSearchResult(const SearchResult& r) {
     if (r.anime) {
-        startResolveAnime(r.ani);
+        openAnime(r.ani);
     } else if (!r.item.id.empty()) {
         openItem(r.item);
     }
 }
 
-void App::Impl::startResolveAnime(const AnimeItem& item) {
-    if (resolvingAnime) return;
-    auto st = std::make_shared<ResolveState>();
-    st->title = animeTitle(item);
-    resolveState = st;
-    resolvingAnime = true;
-    applog::info("anime", "resolve: \"" + st->title + "\" (AniList " + std::to_string(item.id) + ")");
-    launch([this, st, item]() {
-        MediaItem out;
-        const bool ok = resolveAnime(http, item, out);
+void App::Impl::openAnime(const AnimeItem& item) {
+    if (item.id <= 0) return;
+    if (!anilistAddonEnabled()) {
+        hudNotice = "The AniList add-on is off. Turn it on in Library > Add-ons.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    applog::info("anime", "open detail: \"" + animeTitle(item) + "\" (AniList " + std::to_string(item.id) +
+                              ")");
+    detailReturn = screen;
+    detailAnime = true;
+    detailAnimeInfo = item;
+    detailItem = MediaItem();
+    detailItem.name = animeTitle(item);
+    detailItem.type = "anime";
+    detailItem.poster = item.poster;
+    detailSel = 0;
+    detailScroll = 0;
+    detailTab = 0;
+    detailLinkSel = 0;
+    detailLinkScroll = 0;
+    linkViewOpen = false;
+    animeDetailState = std::make_shared<AnimeDetailState>();
+    animeMatchState = std::make_shared<AnimeMatchState>();
+    screen = Screen::Detail;
+    startAnimeDetail(item);
+}
+
+void App::Impl::openAnimeById(int anilistId, const std::string& title, const std::string& poster) {
+    if (anilistId <= 0) return;
+    AnimeItem item;
+    item.id = anilistId;
+    item.title = title.empty() ? "Untitled" : title;
+    item.poster = poster;
+    openAnime(item);
+}
+
+void App::Impl::startAnimeDetail(const AnimeItem& item) {
+    std::shared_ptr<AnimeDetailState> info = animeDetailState;
+    std::shared_ptr<AnimeMatchState> match = animeMatchState;
+    if (!info || !match) return;
+    launch([this, item, info, match]() {
+        // The add-on's "meta" resource: episode list and official watch links from AniList.
+        AnimeDetail detail = fetchAnimeDetail(http, item.id);
+        const bool valid = detail.valid;
+        const size_t epCount = detail.episodes.size();
+        const size_t linkCount = detail.watchLinks.size();
+        if (!detail.valid) detail.item = item;  // keep the list title and poster on screen
+        AnimeItem media = detail.item;
         {
-            std::lock_guard<std::mutex> lk(st->m);
-            st->ok = ok;
-            st->item = out;
+            std::lock_guard<std::mutex> lk(info->m);
+            info->detail = std::move(detail);
+            info->loading = false;
         }
-        applog::info("anime", std::string("resolve ") + (ok ? "ok: \"" : "failed: \"") + st->title +
-                                  (ok ? "\" -> " + out.type + " " + out.id + " \"" + out.name + "\"" : "\""));
-        st->done.store(true);
+        // Match to Cinemeta so the stream add-ons can still find sources for episodes.
+        MediaItem resolved;
+        const bool ok = resolveAnime(http, media, resolved);
+        std::vector<Episode> eps;
+        if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
+        {
+            std::lock_guard<std::mutex> lk(match->m);
+            match->ok = ok;
+            match->item = resolved;
+            match->cinemetaEpisodes = std::move(eps);
+            match->done = true;
+        }
+        applog::info("anime", "detail ready: \"" + animeTitle(media) + "\" (AniList " +
+                                  std::to_string(media.id) + ") | anilist=" + (valid ? "ok" : "failed") +
+                                  " episodes=" + std::to_string(epCount) + " links=" +
+                                  std::to_string(linkCount) + " | stream match: " +
+                                  (ok ? resolved.type + " " + resolved.id : std::string("none")));
     });
+}
+
+AnimeItem App::Impl::animeDetailItem() const {
+    AnimeItem a = detailAnimeInfo;
+    if (animeDetailState) {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        if (animeDetailState->detail.valid) a = animeDetailState->detail.item;
+    }
+    return a;
+}
+
+bool App::Impl::animeDetailFailed() const {
+    if (!animeDetailState) return false;
+    std::lock_guard<std::mutex> lk(animeDetailState->m);
+    return !animeDetailState->loading && !animeDetailState->detail.valid;
+}
+
+int App::Impl::animeMatchStatus() const {
+    if (!animeMatchState) return 0;
+    std::lock_guard<std::mutex> lk(animeMatchState->m);
+    if (!animeMatchState->done) return 0;
+    return (animeMatchState->ok && !animeMatchState->item.id.empty()) ? 1 : 2;
+}
+
+bool App::Impl::animeResolvedItem(MediaItem& item) const {
+    if (!animeMatchState) return false;
+    std::lock_guard<std::mutex> lk(animeMatchState->m);
+    if (!animeMatchState->done || !animeMatchState->ok || animeMatchState->item.id.empty()) return false;
+    item = animeMatchState->item;
+    return true;
+}
+
+bool App::Impl::animeMatch(MediaItem& item, std::vector<Episode>& cinemetaEpisodes) const {
+    if (!animeMatchState) return false;
+    std::lock_guard<std::mutex> lk(animeMatchState->m);
+    if (!animeMatchState->done || !animeMatchState->ok || animeMatchState->item.id.empty()) return false;
+    item = animeMatchState->item;
+    cinemetaEpisodes = animeMatchState->cinemetaEpisodes;
+    return true;
+}
+
+void App::Impl::activateAnimeTab(int tab) {
+    if (tab < 0 || tab > 1 || tab == detailTab) return;
+    detailTab = tab;
+}
+
+void App::Impl::toggleDetailFavorite() {
+    MediaItem favItem = detailItem;
+    if (detailAnime) {
+        if (!animeResolvedItem(favItem)) {
+            hudNotice = "No stream match yet: My List needs a matched title";
+            hudNoticeTimer = 3.0f;
+            return;
+        }
+    }
+    if (favItem.id.empty()) return;
+    toggleFavorite(favItem);
+    hudNotice = favorites.has(favItem.id) ? "Added to My List" : "Removed from My List";
+    hudNoticeTimer = 2.0f;
+}
+
+void App::Impl::startAnimeMovieSources() {
+    MediaItem resolved;
+    std::vector<Episode> cine;
+    if (!animeMatch(resolved, cine)) {
+        hudNotice = "No stream match yet. Try the Official links tab.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    sourcesReturn = Screen::Detail;
+    screen = Screen::Sources;
+    startSources("movie", resolved.id, animeTitle(animeDetailItem()));
+}
+
+void App::Impl::playAnimeEpisode(int index) {
+    AnimeEpisode ep;
+    if (animeDetailState) {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        if (index >= 0 && index < static_cast<int>(animeDetailState->detail.episodes.size())) {
+            ep = animeDetailState->detail.episodes[static_cast<size_t>(index)];
+        }
+    }
+    if (ep.number <= 0) return;
+    MediaItem resolved;
+    std::vector<Episode> cine;
+    if (!animeMatch(resolved, cine)) {
+        hudNotice = "No stream match yet. The Official links tab has legal watch pages.";
+        hudNoticeTimer = 4.0f;
+        return;
+    }
+    int season = 1;
+    int epNo = ep.number;
+    std::string epName = ep.title;
+    if (!cine.empty()) {
+        // Use the Cinemeta season/episode numbers so the stream add-ons get the right id.
+        const Episode* hit = nullptr;
+        for (const Episode& c : cine) {
+            if (c.season == 1 && c.episode == ep.number) {
+                hit = &c;
+                break;
+            }
+        }
+        if (!hit) {
+            for (const Episode& c : cine) {
+                if (c.episode == ep.number) {
+                    hit = &c;
+                    break;
+                }
+            }
+        }
+        if (!hit && ep.number >= 1 && ep.number <= static_cast<int>(cine.size())) {
+            hit = &cine[static_cast<size_t>(ep.number - 1)];
+        }
+        if (!hit) {
+            hudNotice = "This episode is not in the stream catalogue. See Official links.";
+            hudNoticeTimer = 4.0f;
+            return;
+        }
+        season = hit->season;
+        epNo = hit->episode;
+        if (!hit->name.empty()) epName = hit->name;
+    }
+    detailSel = index;
+    sourcesReturn = Screen::Detail;
+    screen = Screen::Sources;
+    startSources("series", ProgressStore::episodeKey(resolved.id, season, epNo), animeTitle(animeDetailItem()),
+                 season, epNo, epName);
+}
+
+void App::Impl::openAnimeLink(int index) {
+    if (!animeDetailState) return;
+    AnimeWatchLink link;
+    {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        if (index < 0 || index >= static_cast<int>(animeDetailState->detail.watchLinks.size())) return;
+        link = animeDetailState->detail.watchLinks[static_cast<size_t>(index)];
+    }
+    if (link.url.empty()) return;
+    detailLinkSel = index;
+    linkViewOpen = true;
+    linkViewSite = link.site;
+    linkViewUrl = link.url;
+    applog::info("anime", "official watch link: " + link.site + " " + link.url);
 }
 
 void App::Impl::startSearch(const std::string& query) {
@@ -1028,7 +1276,8 @@ void App::Impl::startSearch(const std::string& query) {
     searchState = state;
     searchSel = 0;
     searchScroll = 0;
-    launch([this, state, query]() {
+    const bool animeOn = anilistAddonEnabled();  // add-on state is read on the UI thread
+    launch([this, state, query, animeOn]() {
         applog::info("app", "search: \"" + query + "\"");
         std::vector<SearchResult> results;
         std::vector<MediaItem> movies = fetchCatalog(http, "movie", "top", query);
@@ -1045,7 +1294,8 @@ void App::Impl::startSearch(const std::string& query) {
             r.item = std::move(m);
             results.push_back(std::move(r));
         }
-        std::vector<AnimeItem> anime = searchAnime(http, query);
+        std::vector<AnimeItem> anime;
+        if (animeOn) anime = searchAnime(http, query);
         const size_t animeCount = anime.size();
         for (AnimeItem& a : anime) {
             SearchResult r;
@@ -1095,6 +1345,15 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         id.compare(0, detailItem.id.size() + 1, detailItem.id + ":") == 0) {
         std::lock_guard<std::mutex> lk(detailState->m);
         if (!detailState->loading) sourceEpisodes = detailState->episodes;
+    }
+    // Anime detail page: the matched Cinemeta episode list feeds Up Next / auto-next.
+    if (type == "series" && sourceEpisodes.empty() && detailAnime) {
+        MediaItem resolved;
+        std::vector<Episode> cine;
+        if (animeMatch(resolved, cine) && !resolved.id.empty() &&
+            id.compare(0, resolved.id.size() + 1, resolved.id + ":") == 0) {
+            sourceEpisodes = std::move(cine);
+        }
     }
 
     std::shared_ptr<SourcesState> state = std::make_shared<SourcesState>();
@@ -1184,10 +1443,20 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
 // ---------------------------------------------------------------------------
 
 void App::Impl::openItem(const MediaItem& item) {
+    if (item.type == "anime") {
+        // Rows from the Home "Trending Anime" shelf carry the AniList id.
+        openAnimeById(std::atoi(item.id.c_str()), item.name, item.poster);
+        return;
+    }
     applog::info("app", "open " + item.type + " " + item.id + " \"" + item.name + "\"");
     // Like the Android app, every title opens a details page first (with the favorite button);
     // movies go on to sources from there, series pick an episode.
     detailReturn = screen;
+    detailAnime = false;
+    detailAnimeInfo = AnimeItem();
+    animeDetailState.reset();
+    animeMatchState.reset();
+    linkViewOpen = false;
     detailItem = item;
     detailSel = 0;
     detailScroll = 0;
@@ -1221,6 +1490,11 @@ void App::Impl::removeProgressEntry(const std::string& key) {
 }
 
 void App::Impl::openProgressEntry(const ProgressEntry& e) {
+    detailAnime = false;
+    detailAnimeInfo = AnimeItem();
+    animeDetailState.reset();
+    animeMatchState.reset();
+    linkViewOpen = false;
     std::string seriesId;
     int season = 0, episode = 0;
     if (parseEpisodeKey(e.key, seriesId, season, episode)) {
@@ -1411,6 +1685,10 @@ void App::Impl::handleTap(float tx, float ty) {
     const int y = static_cast<int>(ty);
     if (x < 0 || y < 0 || x >= kScreenW || y >= kScreenH) return;
     if (screen == Screen::Player && playerLocked) return;
+    if (linkViewOpen) {
+        linkViewOpen = false;  // tap anywhere closes the official link card
+        return;
+    }
     for (int i = static_cast<int>(touchTargets.size()) - 1; i >= 0; --i) {
         const TouchTarget& t = touchTargets[static_cast<size_t>(i)];
         if (x < t.x || y < t.y || x >= t.x + t.w || y >= t.y + t.h) continue;
@@ -1506,7 +1784,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 }
                 if (picked.id > 0) {
                     animeSel = t.a;
-                    startResolveAnime(picked);
+                    openAnime(picked);
                 }
                 return;
             }
@@ -1528,12 +1806,14 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_DetailFavorite: {
-                toggleFavorite(detailItem);
-                hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
-                hudNoticeTimer = 2.0f;
+                toggleDetailFavorite();
                 return;
             }
             case TA_DetailPlay: {
+                if (detailAnime) {
+                    startAnimeMovieSources();
+                    return;
+                }
                 if (detailItem.type == "series") {
                     std::shared_ptr<DetailState> st = detailState;
                     Episode ep;
@@ -1560,6 +1840,10 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_DetailEpisode: {
+                if (detailAnime) {
+                    playAnimeEpisode(t.a);
+                    return;
+                }
                 std::shared_ptr<DetailState> st = detailState;
                 Episode ep;
                 bool ok = false;
@@ -1578,6 +1862,12 @@ void App::Impl::handleTap(float tx, float ty) {
                              detailItem.name, ep.season, ep.episode, ep.name);
                 return;
             }
+            case TA_DetailTab:
+                activateAnimeTab(t.a);
+                return;
+            case TA_DetailLink:
+                openAnimeLink(t.a);
+                return;
             case TA_LibraryRow: {
                 if (t.a == 0) {
                     favSel = 0;
@@ -1661,7 +1951,7 @@ void App::Impl::handleTap(float tx, float ty) {
             case TA_AddonRow: {
                 if (t.a >= 0 && t.a < static_cast<int>(addons.size())) {
                     addonsSel = t.a;
-                    addons[static_cast<size_t>(t.a)].enabled = !addons[static_cast<size_t>(t.a)].enabled;
+                    toggleAddon(t.a);
                 }
                 return;
             }
@@ -2593,32 +2883,6 @@ void App::Impl::update(float dt) {
 
     if (hudNoticeTimer > 0.0f) hudNoticeTimer -= dt;
 
-    // Result of matching an AniList title to a Cinemeta entry (worker thread).
-    if (resolvingAnime && resolveState && resolveState->done.load()) {
-        bool ok = false;
-        MediaItem resolved;
-        std::string title;
-        {
-            std::lock_guard<std::mutex> lk(resolveState->m);
-            ok = resolveState->ok;
-            resolved = resolveState->item;
-            title = resolveState->title;
-        }
-        resolvingAnime = false;
-        resolveState.reset();
-        if (ok && !resolved.id.empty()) {
-            openItem(resolved);
-        } else {
-            searchQuery = title;
-            searchFilter = 0;
-            searchAutoOpened = true;
-            startSearch(title);
-            screen = Screen::Search;
-            hudNotice = "No match for \"" + title + "\" - showing search results";
-            hudNoticeTimer = 4.0f;
-        }
-    }
-
     // Refresh the downloads list while its screens are open.
     if (screen == Screen::Downloads || screen == Screen::Library) {
         dlRefreshTimer -= dt;
@@ -2629,7 +2893,7 @@ void App::Impl::update(float dt) {
     }
 
     // LB / RB switch the top-level section in every menu screen.
-    if ((lb || rb) && isSection(screen) && !resolvingAnime && !oskOpen) {
+    if ((lb || rb) && isSection(screen) && !oskOpen) {
         int idx = 0;
         for (int i = 0; i < kTabCount; ++i) {
             if (kTabs[i].screen == screen) idx = i;
@@ -2726,6 +2990,12 @@ void App::Impl::update(float dt) {
         case Screen::Boot: {
             if (manifestsState && manifestsState->done.load()) {
                 {
+                    // The anime catalogue add-on is built in: the app calls the public AniList API
+                    // directly. It sits with the other add-ons so it can be turned on or off.
+                    AddonEntry builtin;
+                    builtin.manifest = anilistAddonManifest();
+                    builtin.enabled = true;
+                    addons.push_back(builtin);
                     std::lock_guard<std::mutex> lk(manifestsState->m);
                     for (const AddonManifest& m : manifestsState->manifests) {
                         AddonEntry e;
@@ -2733,6 +3003,8 @@ void App::Impl::update(float dt) {
                         e.enabled = true;
                         addons.push_back(e);
                     }
+                    applog::info("app", "addons ready: " + std::to_string(addons.size()) +
+                                            " (AniList Anime catalogue add-on is built in)");
                 }
                 manifestsState.reset();
                 screen = Screen::Home;
@@ -2871,6 +3143,10 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Anime: {
+            if (!anilistAddonEnabled()) {
+                if (x) openSearchKeyboard();
+                break;
+            }
             if (stepX != 0 && animeChipFocus) {
                 animeTab = (animeTab + (stepX > 0 ? 1 : kAnimeTabCount - 1)) % kAnimeTabCount;
                 animeSel = 0;
@@ -2910,7 +3186,7 @@ void App::Impl::update(float dt) {
                 animeScroll = 0;
                 animeChipFocus = false;
             }
-            if (a && st && count > 0 && !loading && error.empty() && !resolvingAnime) {
+            if (a && st && count > 0 && !loading && error.empty()) {
                 AnimeItem picked;
                 {
                     std::lock_guard<std::mutex> lk(st->m);
@@ -2918,7 +3194,7 @@ void App::Impl::update(float dt) {
                         picked = st->items[static_cast<size_t>(animeSel)];
                     }
                 }
-                if (picked.id > 0) startResolveAnime(picked);
+                if (picked.id > 0) openAnime(picked);
             }
             if (x) openSearchKeyboard();
             break;
@@ -3116,8 +3392,60 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Detail: {
+            if (linkViewOpen) {
+                if (b || a || x) linkViewOpen = false;
+                break;
+            }
             if (b) {
                 screen = detailReturn;
+                break;
+            }
+            if (detailAnime) {
+                // Anime detail page: AniList episodes and official watch links, plus a
+                // Cinemeta match for the stream add-ons.
+                if (animeDetailFailed()) {
+                    if (a) {
+                        animeDetailState = std::make_shared<AnimeDetailState>();
+                        animeMatchState = std::make_shared<AnimeMatchState>();
+                        startAnimeDetail(detailAnimeInfo);
+                    }
+                    break;
+                }
+                const AnimeItem info = animeDetailItem();
+                const bool isMovie = info.isMovie;
+                if (stepX != 0) activateAnimeTab(1 - detailTab);
+                if (detailTab == 0) {
+                    if (isMovie) {
+                        if (a) startAnimeMovieSources();
+                    } else {
+                        int count = 0;
+                        if (animeDetailState) {
+                            std::lock_guard<std::mutex> lk(animeDetailState->m);
+                            count = static_cast<int>(animeDetailState->detail.episodes.size());
+                        }
+                        if (count > 0) {
+                            moveSel(detailSel, detailScroll, count, stepY, kRowsEpisodes);
+                        } else {
+                            detailSel = 0;
+                            detailScroll = 0;
+                        }
+                        if (a && count > 0) playAnimeEpisode(detailSel);
+                    }
+                } else {
+                    int count = 0;
+                    if (animeDetailState) {
+                        std::lock_guard<std::mutex> lk(animeDetailState->m);
+                        count = static_cast<int>(animeDetailState->detail.watchLinks.size());
+                    }
+                    if (count > 0) {
+                        moveSel(detailLinkSel, detailLinkScroll, count, stepY, kRowsEpisodes);
+                    } else {
+                        detailLinkSel = 0;
+                        detailLinkScroll = 0;
+                    }
+                    if (a && count > 0) openAnimeLink(detailLinkSel);
+                }
+                if (minus) toggleDetailFavorite();
                 break;
             }
             if (detailItem.type != "series") {
@@ -3127,11 +3455,7 @@ void App::Impl::update(float dt) {
                     screen = Screen::Sources;
                     startSources("movie", detailItem.id, detailItem.name);
                 }
-                if (minus) {
-                    toggleFavorite(detailItem);
-                    hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
-                    hudNoticeTimer = 2.0f;
-                }
+                if (minus) toggleDetailFavorite();
                 break;
             }
             std::shared_ptr<DetailState> st = detailState;
@@ -3161,11 +3485,7 @@ void App::Impl::update(float dt) {
                 startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
                              detailItem.name, ep.season, ep.episode, ep.name);
             }
-            if (minus) {
-                toggleFavorite(detailItem);
-                hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
-                hudNoticeTimer = 2.0f;
-            }
+            if (minus) toggleDetailFavorite();
             break;
         }
 
@@ -3177,9 +3497,7 @@ void App::Impl::update(float dt) {
                 addonsSel = 0;
                 addonsScroll = 0;
             }
-            if (a && addonsSel >= 0 && addonsSel < count) {
-                addons[addonsSel].enabled = !addons[addonsSel].enabled;
-            }
+            if (a && addonsSel >= 0 && addonsSel < count) toggleAddon(addonsSel);
             if (b) screen = Screen::Library;
             break;
         }
@@ -4051,6 +4369,12 @@ void App::Impl::renderBrowse(int kind) {
 
 void App::Impl::renderAnime() {
     drawHeader("Anime", false);
+    if (!anilistAddonEnabled()) {
+        ui.textCenter("The AniList add-on is off.", kScreenW / 2, 310, colors::warn, 26);
+        ui.textCenter("Turn it on in Library > Add-ons to browse anime.", kScreenW / 2, 354, colors::textDim, 20);
+        drawHint("LB/RB Sections   Plus Quit");
+        return;
+    }
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(kAnimeTabCount));
     for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(kAnimeTabs[i].label);
@@ -4058,15 +4382,6 @@ void App::Impl::renderAnime() {
     drawChips(labels, tab, 76, animeChipFocus, TA_AnimeTab);
     const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
-    if (resolvingAnime) {
-        const std::string title = resolveState ? resolveState->title : std::string();
-        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 320,
-                      colors::text, 24, true);
-        ui.textCenter("Matching the anime title to a movie or series entry.", kScreenW / 2, 364,
-                      colors::textDim, 20);
-        drawHint("Please wait   Plus Quit");
-        return;
-    }
     std::shared_ptr<AnimeState> st = animeStates[tab];
     if (!st) {
         ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
@@ -4301,13 +4616,6 @@ void App::Impl::renderSearch() {
         drawHint("A / X Search   B Back   Plus Quit");
         return;
     }
-    if (resolvingAnime) {
-        const std::string title = resolveState ? resolveState->title : std::string();
-        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 330,
-                      colors::text, 24, true);
-        drawHint("Please wait   Plus Quit");
-        return;
-    }
     const int total = static_cast<int>(visible.size());
     if (total > 0) {
         ui.textRight(std::to_string(total) + (total == 1 ? " result" : " results"), kScreenW - 28, 124,
@@ -4335,6 +4643,29 @@ void App::Impl::renderSearch() {
 }
 
 void App::Impl::renderDetail() {
+    if (detailAnime) {
+        renderAnimeDetail();
+        if (linkViewOpen) {
+            // Official watch link card: the full URL, because the Switch has no browser here.
+            ui.rect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 180});
+            const int bx = 140, byy = 170, bw = kScreenW - 280, bh = 320;
+            ui.roundRect(bx, byy, bw, bh, 18, SDL_Color{24, 24, 27, 255});
+            ui.roundRect(bx, byy, 6, bh, 3, colors::accent);
+            ui.text(fit("Watch officially on " + linkViewSite, bw - 64, 26, true), bx + 32, byy + 22,
+                    colors::text, 26, true);
+            std::vector<std::string> lines = ui.wrap(linkViewUrl, bw - 64, 20, false);
+            if (lines.size() > 5) lines.resize(5);
+            int ly = byy + 74;
+            for (const std::string& line : lines) {
+                ui.text(line, bx + 32, ly, SDL_Color{130, 200, 255, 255}, 20);
+                ly += 28;
+            }
+            ui.text("Open this link in a browser on your phone or PC.", bx + 32, byy + bh - 70, colors::textDim, 18);
+            ui.text("Press B or tap to close", bx + 32, byy + bh - 40, colors::textDim, 16);
+            drawHint("B / Tap Close   Plus Quit");
+        }
+        return;
+    }
     drawHeader("Details", false);
     const bool isSeries = (detailItem.type == "series");
     const bool fav = favorites.has(detailItem.id);
@@ -4427,9 +4758,192 @@ void App::Impl::renderDetail() {
     drawHint("A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
 }
 
+void App::Impl::renderAnimeDetail() {
+    drawHeader("Details", false);
+    const AnimeItem a = animeDetailItem();
+    const bool isMovie = a.isMovie;
+    MediaItem favItem;
+    const bool matched = animeResolvedItem(favItem);
+    const bool fav = matched && favorites.has(favItem.id);
+
+    // Poster on the left (same place as the normal details page).
+    const int px = 28, py = 80, pw = 196, ph = 294;
+    ui.roundRect(px, py, pw, ph, 16, {26, 26, 28, 255});
+    if (SDL_Texture* tex = posters.texture(a.poster, pw, ph)) {
+        SDL_Rect dst{px, py, pw, ph};
+        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+    } else {
+        const std::string letter = a.title.empty() ? std::string("?") : a.title.substr(0, 1);
+        ui.textCenter(letter, px + pw / 2, py + ph / 2 - 24, colors::textDim, 44, true);
+    }
+
+    // Right column: AniList title, meta line and description.
+    const int rx = 250;
+    const int rw = kScreenW - rx - 28;
+    ui.text(fit(animeTitle(a), rw, 28, true), rx, 74, colors::text, 28, true);
+    std::string meta = isMovie ? "Anime film" : "Anime series";
+    if (!a.format.empty()) meta += "  ·  " + a.format;
+    const std::string dmeta = anilistDisplayMeta(a);
+    if (!dmeta.empty() && dmeta != a.format) meta += "  ·  " + dmeta;
+    if (a.status == "RELEASING") meta += "  ·  Airing";
+    else if (a.status == "FINISHED") meta += "  ·  Finished";
+    else if (a.status == "NOT_YET_RELEASED") meta += "  ·  Upcoming";
+    else if (a.status == "HIATUS") meta += "  ·  On hiatus";
+    else if (a.status == "CANCELLED") meta += "  ·  Cancelled";
+    ui.text(fit(meta, rw, 17, true), rx, 110, colors::accent, 17, true);
+    if (!a.description.empty()) {
+        ui.paragraph(a.description, rx, 136, rw, SDL_Color{215, 215, 215, 255}, 16, 3);
+    } else {
+        ui.text("No description available.", rx, 136, colors::textDim, 16);
+    }
+
+    // My List button and the stream match status.
+    const int by = 246;
+    ui.roundRect(rx, by, 222, 44, 22, fav ? SDL_Color{229, 9, 20, 255} : SDL_Color{34, 34, 38, 255});
+    drawHeart(rx + 32, by + 21, 13, colors::text);
+    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 11, colors::text, 19, true);
+    registerTouch(rx, by, 222, 44, TA_DetailFavorite);
+    const int ms = animeMatchStatus();
+    std::string matchText;
+    SDL_Color matchColor = colors::textDim;
+    if (ms == 0) {
+        matchText = "Looking for a stream match...";
+    } else if (ms == 1) {
+        matchText = "Stream add-ons ready: " + favItem.name;
+        matchColor = colors::good;
+    } else {
+        matchText = "No stream match. Use the official links.";
+        matchColor = colors::warn;
+    }
+    ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
+
+    // Loading and failure states of the AniList detail request.
+    bool loading = true, valid = false;
+    if (animeDetailState) {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        loading = animeDetailState->loading;
+        valid = animeDetailState->detail.valid;
+    }
+    if (loading) {
+        ui.textCenter("Loading anime details...", kScreenW / 2 + 100, 430, colors::textDim, 24);
+        drawHint("Please wait   B Back   Plus Quit");
+        return;
+    }
+    if (!valid) {
+        ui.textCenter("Could not load anime details from AniList.", kScreenW / 2, 420, colors::warn, 24);
+        ui.textCenter("Check the connection, then press A to try again.", kScreenW / 2, 462, colors::textDim, 20);
+        drawHint("A Retry   B Back   Plus Quit");
+        return;
+    }
+
+    // Tabs: Episodes (or Find sources for a film) and Official links.
+    size_t epCount = 0, linkCount = 0;
+    {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        epCount = animeDetailState->detail.episodes.size();
+        linkCount = animeDetailState->detail.watchLinks.size();
+    }
+    const int tab = (detailTab == 1) ? 1 : 0;
+    std::vector<std::string> labels;
+    labels.push_back(isMovie ? std::string("Find sources") : "Episodes (" + std::to_string(epCount) + ")");
+    labels.push_back("Official links (" + std::to_string(linkCount) + ")");
+    drawChips(labels, tab, 302, false, TA_DetailTab);
+
+    const int rowY = 346;
+    if (tab == 0 && isMovie) {
+        // Film: send the matched Cinemeta id to the stream add-ons.
+        const bool canFind = (ms == 1);
+        ui.roundRect(rx, rowY, 300, 48, 24, canFind ? colors::accent : SDL_Color{60, 60, 64, 255});
+        drawPlayTriangle(ui, rx + 22, rowY + 14, 10, 20, colors::text);
+        ui.text("Find sources", rx + 44, rowY + 13, colors::text, 19, true);
+        registerTouch(rx, rowY, 300, 48, TA_DetailPlay);
+        ui.text(fit(canFind ? "Search the enabled add-ons for this film."
+                            : "No stream match yet. The official links are on the next tab.",
+                    rw - 320, 16, false),
+                rx + 320, rowY + 16, colors::textDim, 16);
+        drawHint("A Find sources   Left/Right Links   Minus Favorite   B Back   Plus Quit");
+        return;
+    }
+    if (tab == 0) {
+        // Episode list from AniList; A starts the stream add-ons for the matched episode.
+        if (epCount == 0) {
+            ui.textCenter("No episode list on AniList for this title. Check Official links.", kScreenW / 2, 430,
+                          colors::textDim, 22);
+            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
+            return;
+        }
+        const int total = static_cast<int>(epCount);
+        const int sel = std::max(0, std::min(total - 1, detailSel));
+        const int scroll = std::max(0, std::min(detailScroll, std::max(0, total - kRowsEpisodes)));
+        detailScroll = scroll;
+        std::vector<AnimeEpisode> rows;
+        {
+            std::lock_guard<std::mutex> lk(animeDetailState->m);
+            const std::vector<AnimeEpisode>& all = animeDetailState->detail.episodes;
+            for (int r = 0; r < kRowsEpisodes; ++r) {
+                const int i = scroll + r;
+                if (i >= static_cast<int>(all.size())) break;
+                rows.push_back(all[static_cast<size_t>(i)]);
+            }
+        }
+        for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
+            const int i = scroll + r;
+            const AnimeEpisode& ep = rows[static_cast<size_t>(r)];
+            const bool selected = (i == sel);
+            const int y = rowY + r * 48;
+            ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+            if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
+            char code[24];
+            std::snprintf(code, sizeof(code), "E%02d", ep.number);
+            ui.text(code, rx + 16, y + 10, colors::accent, 17, true);
+            const std::string name = ep.title.empty() ? ("Episode " + std::to_string(ep.number)) : ep.title;
+            ui.text(fit(name, rw - 190, 18, selected), rx + 90, y + 9, colors::text, 18, selected);
+            if (!ep.watchUrl.empty()) ui.textRight("Official", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
+            registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
+        }
+        drawHint("A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+        return;
+    }
+
+    // Official watch links from AniList (Crunchyroll, Netflix, HIDIVE, ...).
+    if (linkCount == 0) {
+        ui.textCenter("No official watch links are listed on AniList for this title.", kScreenW / 2, 430,
+                      colors::textDim, 22);
+        drawHint("Left/Right Episodes   Minus Favorite   B Back   Plus Quit");
+        return;
+    }
+    const int total = static_cast<int>(linkCount);
+    const int sel = std::max(0, std::min(total - 1, detailLinkSel));
+    const int scroll = std::max(0, std::min(detailLinkScroll, std::max(0, total - kRowsEpisodes)));
+    detailLinkScroll = scroll;
+    std::vector<AnimeWatchLink> rows;
+    {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        const std::vector<AnimeWatchLink>& all = animeDetailState->detail.watchLinks;
+        for (int r = 0; r < kRowsEpisodes; ++r) {
+            const int i = scroll + r;
+            if (i >= static_cast<int>(all.size())) break;
+            rows.push_back(all[static_cast<size_t>(i)]);
+        }
+    }
+    for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
+        const int i = scroll + r;
+        const AnimeWatchLink& link = rows[static_cast<size_t>(r)];
+        const bool selected = (i == sel);
+        const int y = rowY + r * 48;
+        ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
+        ui.text(fit(link.site, rw - 32, 17, selected), rx + 16, y + 2, colors::text, 17, selected);
+        ui.text(fit(link.url, rw - 32, 14, false), rx + 16, y + 23, colors::textDim, 14);
+        registerTouch(rx, y, rw, 42, TA_DetailLink, i);
+    }
+    drawHint("A Show link   Left/Right Episodes   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+}
+
 void App::Impl::renderAddons() {
     drawHeader("Add-ons", false);
-    ui.text("Enable or disable the addons that are asked for streams", 28, 74, colors::textDim, 17);
+    ui.text("Enable or disable add-ons: streams, subtitles and the AniList anime catalogue", 28, 74,
+            colors::textDim, 17);
     if (addons.empty()) {
         ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 330, colors::warn, 24);
         drawHint("B Back   LB/RB Sections   Plus Quit");

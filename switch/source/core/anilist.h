@@ -5,6 +5,7 @@
 // onto a Cinemeta (IMDb) entry, the same way the Android app maps it onto TMDB.
 #pragma once
 
+#include "addons.h"
 #include "http.h"
 #include "models.h"
 #include <string>
@@ -72,6 +73,46 @@ std::vector<AnimeItem> fetchAnimeGenre(HttpClient& http,
 std::vector<AnimeItem> searchAnime(HttpClient& http,
                                    const std::string& query,
                                    int perPage = 20);
+
+// --- Anime detail: episode list and official watch links ---
+
+// One official streaming service page for an anime (AniList externalLinks type STREAMING,
+// else the first streamingEpisodes link for that service).
+struct AnimeWatchLink {
+    std::string site;  // e.g. "Crunchyroll"
+    std::string url;   // official page on that service
+};
+
+// One episode row: number, title and the official episode page when AniList has one.
+struct AnimeEpisode {
+    int number = 0;
+    std::string title;     // streamingEpisodes title from AniList, else "Episode N"
+    std::string watchUrl;  // official episode page (may be empty)
+    std::string site;      // service for watchUrl (may be empty)
+};
+
+// Full AniList entry for the anime detail page.
+struct AnimeDetail {
+    bool valid = false;                      // false when the request or parse failed
+    AnimeItem item;
+    std::string siteUrl;                     // AniList page
+    std::vector<AnimeEpisode> episodes;      // 1..N; empty when the episode count is unknown
+    std::vector<AnimeWatchLink> watchLinks;  // official streaming services, no duplicates
+};
+
+// Parse {"data":{"Media":{...}}}. Adult titles, missing ids, unwatchable formats and
+// GraphQL errors return false. Never throws.
+bool parseAnimeDetailResponse(const std::string& json, AnimeDetail& out);
+
+// Fetch the full AniList entry (one Media GraphQL request). Invalid id gives valid=false.
+AnimeDetail fetchAnimeDetail(HttpClient& http, int anilistId);
+
+// --- Built-in in-app catalogue add-on (no URL or key: the app serves the AniList data) ---
+
+// Manifest of the "AniList Anime" add-on: resources "catalog" and "meta", types series/movie.
+AddonManifest anilistAddonManifest();
+// True when id is the AniList add-on id ("community.anilist").
+bool isAnilistAddonId(const std::string& id);
 
 // "2024 · 12 eps · 8.4" style subtitle; falls back to the format ("TV") when nothing is known.
 std::string anilistDisplayMeta(const AnimeItem& item);

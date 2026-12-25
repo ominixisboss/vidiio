@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <map>
 #include <regex>
 #include <string>
 #include <utility>
@@ -55,16 +56,67 @@ const char* const kSearchQuery = R"GQL(query ($page: Int, $perPage: Int, $search
   }
 })GQL";
 
+const char* const kDetailQuery = R"GQL(query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    __MEDIA_FIELDS__
+    siteUrl
+    streamingEpisodes { title thumbnail url site }
+    externalLinks { id site url type language }
+  }
+})GQL";
+
+const int kMaxDetailEpisodes = 2000;
+const size_t kMaxWatchLinks = 12;
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool looksLikeHttpUrl(const std::string& u) {
+    return u.compare(0, 7, "http://") == 0 || u.compare(0, 8, "https://") == 0;
+}
+
+// Episode number inside an AniList streamingEpisodes title ("Episode 12 - ...", "Ep. 3").
+// Returns 0 when the title has no episode number.
+int episodeNumberFromTitle(const std::string& title) {
+    static const std::regex re("(^|[^A-Za-z])(episode|ep)\\.?\\s*#?\\s*([0-9]+)",
+                               std::regex::ECMAScript | std::regex::icase);
+    std::smatch m;
+    if (!std::regex_search(title, m, re) || m.size() < 4) return 0;
+    int value = 0;
+    int digits = 0;
+    for (char c : m[3].str()) {
+        if (c < '0' || c > '9') break;
+        if (++digits > 6) return 0;
+        value = value * 10 + (c - '0');
+    }
+    return value;
+}
+
+// Add one official watch link. Empty or non-http(s) URLs are dropped, and every service
+// (site name, compared without case) appears once so regional duplicates stay merged.
+void addWatchLink(std::vector<AnimeWatchLink>& links,
+                  const std::string& rawSite,
+                  const std::string& rawUrl) {
+    if (links.size() >= kMaxWatchLinks) return;
+    AnimeWatchLink link;
+    link.site = strutil::trim(rawSite);
+    link.url = strutil::trim(rawUrl);
+    if (!looksLikeHttpUrl(link.url)) return;
+    if (link.site.empty()) link.site = "Official stream";
+    const std::string key = lowerAscii(link.site);
+    for (const AnimeWatchLink& l : links) {
+        if (lowerAscii(l.site) == key || l.url == link.url) return;
+    }
+    links.push_back(std::move(link));
+}
+
 std::string fillFields(const char* tmpl) {
     std::string s = tmpl;
     const std::string marker = "__MEDIA_FIELDS__";
     const size_t pos = s.find(marker);
     if (pos != std::string::npos) s.replace(pos, marker.size(), kMediaFields);
-    return s;
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
@@ -517,6 +569,119 @@ std::vector<AnimeItem> searchAnime(HttpClient& http, const std::string& query, i
     std::vector<AnimeItem> items = parseAnimeResponse(r.body);
     applog::info("anilist", "search: " + std::to_string(items.size()) + " items");
     return items;
+}
+
+bool parseAnimeDetailResponse(const std::string& json, AnimeDetail& out) {
+    if (json.empty()) return false;
+
+    nlohmann::json root = nlohmann::json::parse(json, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return false;
+
+    auto errors = root.find("errors");
+    if (errors != root.end() && errors->is_array() && !errors->empty()) return false;
+
+    auto data = root.find("data");
+    if (data == root.end() || !data->is_object()) return false;
+    auto media = data->find("Media");
+    if (media == data->end() || !media->is_object()) return false;
+    const nlohmann::json& m = *media;
+
+    AnimeDetail d;
+    if (!parseMedia(m, d.item)) return false;
+
+    const std::string siteUrl = strutil::trim(jsonString(m, "siteUrl"));
+    if (looksLikeHttpUrl(siteUrl)) d.siteUrl = siteUrl;
+
+    // Official streaming services first (AniList externalLinks with type STREAMING).
+    auto external = m.find("externalLinks");
+    if (external != m.end() && external->is_array()) {
+        for (const auto& link : *external) {
+            if (!link.is_object()) continue;
+            if (jsonString(link, "type") != "STREAMING") continue;
+            addWatchLink(d.watchLinks, jsonString(link, "site"), jsonString(link, "url"));
+        }
+    }
+
+    // Per-episode streaming pages: number comes from the title, else the array order.
+    struct StreamEpisode {
+        std::string title;
+        std::string url;
+        std::string site;
+    };
+    std::map<int, StreamEpisode> byNumber;
+    int order = 0;
+    auto streaming = m.find("streamingEpisodes");
+    if (streaming != m.end() && streaming->is_array()) {
+        for (const auto& e : *streaming) {
+            if (!e.is_object()) continue;
+            ++order;
+            StreamEpisode se;
+            se.title = strutil::trim(jsonString(e, "title"));
+            se.url = strutil::trim(jsonString(e, "url"));
+            se.site = strutil::trim(jsonString(e, "site"));
+            if (!looksLikeHttpUrl(se.url)) se.url.clear();
+            int number = episodeNumberFromTitle(se.title);
+            if (number <= 0) number = order;
+            if (number <= 0 || number > kMaxDetailEpisodes) continue;
+            if (byNumber.find(number) == byNumber.end()) byNumber[number] = se;
+            if (!se.url.empty()) addWatchLink(d.watchLinks, se.site, se.url);
+        }
+    }
+
+    int highest = 0;
+    for (const auto& kv : byNumber) highest = std::max(highest, kv.first);
+    int total = std::max(d.item.episodes, highest);
+    if (total > kMaxDetailEpisodes) total = kMaxDetailEpisodes;
+    d.episodes.reserve(static_cast<size_t>(total));
+    for (int n = 1; n <= total; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.title = "Episode " + std::to_string(n);
+        auto it = byNumber.find(n);
+        if (it != byNumber.end()) {
+            if (!it->second.title.empty()) ep.title = it->second.title;
+            ep.watchUrl = it->second.url;
+            ep.site = it->second.site;
+        }
+        d.episodes.push_back(std::move(ep));
+    }
+
+    d.valid = true;
+    out = std::move(d);
+    return true;
+}
+
+AnimeDetail fetchAnimeDetail(HttpClient& http, int anilistId) {
+    AnimeDetail out;
+    if (anilistId <= 0) return out;
+
+    nlohmann::json vars;
+    vars["id"] = anilistId;
+    const std::string what = "detail " + std::to_string(anilistId);
+    HttpResponse r = postAnilist(http, what, fillFields(kDetailQuery), vars);
+    if (r.code < 200 || r.code > 299) return out;
+    if (!parseAnimeDetailResponse(r.body, out)) {
+        applog::warn("anilist", what + " failed: invalid response");
+        return out;
+    }
+    applog::info("anilist", what + ": " + std::to_string(out.episodes.size()) + " episodes, " +
+                                std::to_string(out.watchLinks.size()) + " official links");
+    return out;
+}
+
+AddonManifest anilistAddonManifest() {
+    AddonManifest m;
+    m.id = "community.anilist";
+    m.name = "AniList Anime";
+    m.description = "Anime catalogue, episode lists and official watch links from the public AniList API.";
+    m.version = "1.0.0";
+    m.types = {"series", "movie"};
+    m.resources = {"catalog", "meta"};
+    return m;
+}
+
+bool isAnilistAddonId(const std::string& id) {
+    return id == "community.anilist";
 }
 
 std::string anilistDisplayMeta(const AnimeItem& item) {

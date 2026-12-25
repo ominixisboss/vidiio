@@ -655,11 +655,141 @@ static void testResolve() {
     }
 }
 
+static const char* const kDetailJson = R"JSON({
+  "data": {"Media": {
+    "id": 21, "idMal": 21, "isAdult": false, "format": "TV",
+    "title": {"romaji": "One Piece", "english": "One Piece"},
+    "coverImage": {"extraLarge": "https://img/op.jpg"},
+    "description": "<p>Pirates.</p>", "status": "RELEASING", "episodes": 4,
+    "seasonYear": 1999, "averageScore": 88, "siteUrl": "https://anilist.co/anime/21",
+    "externalLinks": [
+      {"id": 1, "site": "Crunchyroll", "url": "https://www.crunchyroll.com/one-piece", "type": "STREAMING"},
+      {"id": 2, "site": "Netflix", "url": "https://www.netflix.com/title/1", "type": "STREAMING"},
+      {"id": 3, "site": "Crunchyroll", "url": "https://www.crunchyroll.com/one-piece-2", "type": "STREAMING"},
+      {"id": 4, "site": "MyAnimeList", "url": "https://myanimelist.net/anime/21", "type": "INFORMATION"},
+      {"id": 5, "site": "Bad", "url": "ftp://example/x", "type": "STREAMING"}
+    ],
+    "streamingEpisodes": [
+      {"title": "Episode 1 - I'm Luffy!", "url": "https://www.crunchyroll.com/one-piece/ep-1", "site": "Crunchyroll"},
+      {"title": "Special - Beach Day", "url": "https://www.hidive.com/one-piece/2", "site": "HIDIVE"},
+      {"title": "Episode 3 - Finale", "url": "https://www.hidive.com/one-piece/3", "site": "HIDIVE"}
+    ]
+  }}
+})JSON";
+
+static void testParseDetail() {
+    AnimeDetail d;
+    CHECK(!parseAnimeDetailResponse("", d));
+    CHECK(!parseAnimeDetailResponse("not json", d));
+    CHECK(!parseAnimeDetailResponse(R"({"errors":[{"message":"boom"}]})", d));
+    CHECK(!parseAnimeDetailResponse(R"({"data":{"Media":null}})", d));
+    CHECK(!parseAnimeDetailResponse(
+        R"({"data":{"Media":{"id":9,"isAdult":true,"format":"TV","title":{"romaji":"X"}}}})", d));
+    CHECK(!parseAnimeDetailResponse(
+        R"({"data":{"Media":{"id":9,"isAdult":false,"format":"MANGA","title":{"romaji":"X"}}}})", d));
+
+    CHECK(parseAnimeDetailResponse(kDetailJson, d));
+    CHECK(d.valid);
+    if (!d.valid) return;
+    CHECK_EQ_INT(d.item.id, 21);
+    CHECK_EQ_STR(d.item.title, "One Piece");
+    CHECK_EQ_STR(d.siteUrl, "https://anilist.co/anime/21");
+    CHECK_EQ_INT(d.episodes.size(), 4);
+    CHECK_EQ_INT(d.watchLinks.size(), 3);  // Crunchyroll once, Netflix, HIDIVE (from streamingEpisodes)
+    if (d.watchLinks.size() == 3) {
+        CHECK_EQ_STR(d.watchLinks[0].site, "Crunchyroll");
+        CHECK_EQ_STR(d.watchLinks[0].url, "https://www.crunchyroll.com/one-piece");
+        CHECK_EQ_STR(d.watchLinks[1].site, "Netflix");
+        CHECK_EQ_STR(d.watchLinks[1].url, "https://www.netflix.com/title/1");
+        CHECK_EQ_STR(d.watchLinks[2].site, "HIDIVE");
+        CHECK_EQ_STR(d.watchLinks[2].url, "https://www.hidive.com/one-piece/2");
+    }
+    if (d.episodes.size() == 4) {
+        CHECK_EQ_INT(d.episodes[0].number, 1);
+        CHECK_EQ_STR(d.episodes[0].title, "Episode 1 - I'm Luffy!");
+        CHECK_EQ_STR(d.episodes[0].watchUrl, "https://www.crunchyroll.com/one-piece/ep-1");
+        CHECK_EQ_STR(d.episodes[0].site, "Crunchyroll");
+        CHECK_EQ_INT(d.episodes[1].number, 2);  // no number in the title -> array order
+        CHECK_EQ_STR(d.episodes[1].title, "Special - Beach Day");
+        CHECK_EQ_STR(d.episodes[1].site, "HIDIVE");
+        CHECK_EQ_STR(d.episodes[2].title, "Episode 3 - Finale");
+        CHECK_EQ_STR(d.episodes[3].title, "Episode 4");  // gap filled from the episode count
+        CHECK(d.episodes[3].watchUrl.empty());
+    }
+
+    // No episode count and no streaming episodes: valid entry with an empty list.
+    AnimeDetail plain;
+    CHECK(parseAnimeDetailResponse(
+        R"({"data":{"Media":{"id":5,"isAdult":false,"format":"MOVIE","title":{"english":"Film"},"episodes":null}}})",
+        plain));
+    CHECK(plain.valid);
+    CHECK(plain.episodes.empty());
+    CHECK(plain.watchLinks.empty());
+    CHECK(plain.item.isMovie);
+
+    // A huge episode count is capped so the Switch does not build a giant list.
+    AnimeDetail capped;
+    CHECK(parseAnimeDetailResponse(
+        R"({"data":{"Media":{"id":6,"isAdult":false,"format":"TV","title":{"romaji":"Long"},"episodes":99999}}})",
+        capped));
+    CHECK_EQ_INT(capped.episodes.size(), 2000);
+    CHECK_EQ_INT(capped.episodes.back().number, 2000);
+}
+
+static void testFetchDetail() {
+    MockHttpClient http;
+    http.onPost(kEndpoint, okResponse(kDetailJson));
+
+    // Invalid id: no request and an invalid result.
+    AnimeDetail none = fetchAnimeDetail(http, 0);
+    CHECK(!none.valid);
+    CHECK_EQ_STR(http.lastPostBody(kEndpoint), "");
+
+    AnimeDetail d = fetchAnimeDetail(http, 21);
+    CHECK(d.valid);
+    CHECK_EQ_INT(d.episodes.size(), 4);
+    const nlohmann::json body = parseJson(http.lastPostBody(kEndpoint));
+    const nlohmann::json vars = body["variables"];
+    CHECK_EQ_INT(vars["id"], 21);
+    const std::string queryText = body["query"].get<std::string>();
+    CHECK(queryText.find("Media(id: $id, type: ANIME)") != std::string::npos);
+    CHECK(queryText.find("streamingEpisodes") != std::string::npos);
+    CHECK(queryText.find("externalLinks") != std::string::npos);
+    CHECK(queryText.find("siteUrl") != std::string::npos);
+    CHECK(queryText.find("__MEDIA_FIELDS__") == std::string::npos);
+
+    HttpResponse fail;
+    fail.code = 500;
+    http.onPost(kEndpoint, fail);
+    CHECK(!fetchAnimeDetail(http, 21).valid);
+    http.onPost(kEndpoint, okResponse(R"({"errors":[{"message":"Not Found"}]})"));
+    CHECK(!fetchAnimeDetail(http, 21).valid);
+}
+
+static void testAddonManifest() {
+    AddonManifest m = anilistAddonManifest();
+    CHECK_EQ_STR(m.id, "community.anilist");
+    CHECK_EQ_STR(m.name, "AniList Anime");
+    CHECK(m.hasResource("catalog"));
+    CHECK(m.hasResource("meta"));
+    CHECK(!m.hasResource("stream"));  // catalogue add-on only
+    CHECK(!m.hasResource("subtitles"));
+    CHECK(m.hasType("series"));
+    CHECK(m.hasType("movie"));
+    CHECK(isAnilistAddonId(m.id));
+    CHECK(isAnilistAddonId("community.anilist"));
+    CHECK(!isAnilistAddonId("community.hdhub"));
+    CHECK(!isAnilistAddonId(""));
+}
+
 int main() {
     testParse();
     testSeasons();
     testFetchList();
     testGenreAndSearch();
+    testParseDetail();
+    testFetchDetail();
+    testAddonManifest();
     testDisplayMeta();
     testMatchingHelpers();
     testResolve();

@@ -17,9 +17,16 @@ What it does:
   2025 and genres). Left / Right switches category.
 - **Anime**: AniList (the same public API the Android anime page uses): Trending, Popular,
   Top Rated, This Season, Next Season, Airing, plus genre tabs (Action, Romance, Comedy,
-  Fantasy, Drama, Sci-Fi). Opening an anime title matches it to the Cinemeta (IMDb) entry,
-  so sources, episodes, subtitles and Up Next work the same as for other titles. When no
-  match is found, the app searches the title instead.
+  Fantasy, Drama, Sci-Fi). AniList is a built-in catalogue add-on ("AniList Anime"): it is
+  listed on the Add-ons screen and can be turned on or off there. Opening an anime title
+  shows its AniList details, the episode list (with episode titles and an "Official" mark
+  when AniList lists a streaming page) and an "Official links" tab with the legal streaming
+  services for that title (for example Crunchyroll, Netflix, HIDIVE). Left / Right switches
+  between the two tabs; **A** on a link shows the full URL (the Switch has no browser, so
+  open it on another device). In the background the title is matched to its Cinemeta (IMDb)
+  entry, so **A** on an episode still asks the stream add-ons for sources, and My List,
+  subtitles and Up Next work the same as for other titles. When no match is found, the
+  page says so and the official links stay available.
 - **Search**: a search tab with a search bar. Press **A** or **X** to open the Switch
   keyboard. If the system keyboard cannot open (some applet-mode firmware versions or
   emulators), an in-app on-screen keyboard opens instead (A types the selected key, X
@@ -91,6 +98,8 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | On-screen keyboard | A / X / Y / B | Type key / Backspace / Space / Cancel |
 | Search | Up, then Left / Right | Move to the filter chips and switch: All, Movies, TV Shows, Anime |
 | Detail | A | Series: fetch sources for the selected episode. Movie: fetch sources |
+| Detail (anime) | Left / Right | Switch between Episodes (or Find sources for an anime film) and Official links |
+| Detail (anime) | A | Play the episode through the stream add-ons / Find sources / Show the full official link |
 | Detail | Minus | Add or remove the title in My List (also the heart button by touch) |
 | Sources | A | Play the selected direct link or torrent stream |
 | Sources | X | Download the selected direct link |
@@ -198,7 +207,8 @@ The app writes `sdmc:/switch/vidiio.log` on every run. It records:
   keyboard result (`swkbdShow` return code)
 - network errors: failed addon manifests, stream requests, catalogues, AniList and curl
   errors
-- anime: each AniList section load and title match result
+- anime: each AniList section load, detail load (episode count, official links), title match
+  result and opened official links
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
 - torrents: tracker results, metadata, selected file, peers, first bytes, errors
@@ -232,7 +242,8 @@ Cinemeta catalogues/episodes/genre catalogues, the source verification rules, so
 retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers, the
-AniList anime client and Cinemeta matcher, the download helpers and index, and the torrent
+AniList anime client (catalogues, search, detail with episode lists and official watch
+links, add-on manifest) and Cinemeta matcher, the download helpers and index, and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
@@ -262,6 +273,9 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   can take a few seconds to settle.
 - Touch input uses the Switch handheld touch screen and SDL finger events; it does not use a
   mouse or a controller pointer. My List keeps at most 200 titles.
+- The Switch app has no web browser. The official watch links (AniList streaming services)
+  are shown on the anime details page; press A to see the full URL, then open it on a phone
+  or PC. AniList lists the services for each title; availability depends on your region.
 - Not checked on real Switch hardware yet: sound, speed, hardware decode, downloads, torrent
   streaming, touch, the screen lock, favorites and the button mapping were built and
   unit-tested. In the Lichii emulator (controller keys and mouse as touch) the Android-style
