@@ -83,6 +83,18 @@ public:
     bool rc4() const { return selected_ == kCryptoRc4; }
     unsigned int selected() const { return selected_; }
     const std::string& failReason() const { return failReason_; }
+    // Short name of the current handshake step (for diagnostics).
+    const char* stateName() const {
+        switch (state_) {
+            case State::Idle: return "idle";
+            case State::WaitKey: return "no key yet";
+            case State::WaitVc: return "wait vc";
+            case State::WaitSelect: return "wait select";
+            case State::WaitPadD: return "wait pad";
+            case State::Done: return "done";
+        }
+        return "?";
+    }
 
     // Encrypt application data for the wire once the handshake is done.
     void encryptOutgoing(std::string& data);

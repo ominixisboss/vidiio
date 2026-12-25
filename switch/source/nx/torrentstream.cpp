@@ -828,7 +828,8 @@ void TorrentStream::Impl::handleMseFailed(Peer& p, const std::string& why) {
     ++mseFailed;
     plainOnly.insert(peerKey(p.addr, p.port));
     applog::info("torrent", "peer " + p.addr + ":" + std::to_string(p.port) +
-                                " mse failed (" + why + "), retrying plaintext");
+                                " mse failed (" + why + ", " + p.mse.stateName() +
+                                "), retrying plaintext");
     // A peer without MSE closes, times out or answers with a plain BitTorrent
     // handshake: dial it again without MSE.
     bool dup = false;
@@ -1968,8 +1969,13 @@ void TorrentStream::Impl::run(const std::string& input) {
                     Peer& p = peers[static_cast<size_t>(r.idx)];
                     if (p.fd < 0) continue;
                     if (re & (POLLERR | POLLHUP | POLLNVAL)) {
-                        if (re & POLLIN) handlePeerReadable(p, now);
-                        else dropPeer(p, "connection closed");
+                        if (re & POLLIN) {
+                            handlePeerReadable(p, now);
+                        } else if (p.useMse && !p.mseDone) {
+                            handleMseFailed(p, "connection closed");
+                        } else {
+                            dropPeer(p, "connection closed");
+                        }
                     } else if (re & POLLIN) {
                         handlePeerReadable(p, now);
                     }
