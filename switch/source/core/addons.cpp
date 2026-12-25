@@ -167,9 +167,12 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
     const std::string externalUrl = strField(obj, "externalUrl");
     const std::string infoHash = strField(obj, "infoHash");
     const std::string title = strField(obj, "title");
+    // Newer Stremio name for `title`; Moviezz sends only `description`.
+    const std::string description = strField(obj, "description");
+    const std::string detail = !title.empty() ? title : description;
     const std::string name = strField(obj, "name");
 
-    if (isSignInPlaceholder(url, title)) return false;
+    if (isSignInPlaceholder(url, detail)) return false;
 
     const json* bh = nullptr;
     auto bhIt = obj.find("behaviorHints");
@@ -196,7 +199,7 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
         }
     }
 
-    const std::string label = strutil::trim(!title.empty() ? title : name);
+    const std::string label = strutil::trim(!detail.empty() ? detail : name);
 
     std::string streamUrl;
     bool isTorrent = false;
@@ -213,7 +216,7 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
         return false;
     }
 
-    const std::string streamTitle = !title.empty() ? title : "";
+    const std::string streamTitle = detail;
     const std::string streamName = !name.empty() ? name : "";
 
     std::string displayName;
@@ -287,6 +290,10 @@ const std::vector<std::string>& builtinAddonUrls() {
         "https://opensubtitles-v3.strem.io/manifest.json",
         "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOnRydWV9/manifest.json",
         "https://subsource.strem.top/c2tfMGE1MWViZmRmNjA0MzVmZWEwNDdlYWQzYTQ3ZmFmYTZjNGRjY2E3NWE3OTMyZTQ0NDVlMWJlZTIwMGQ2NTcyYy9lbmdsaXNoL2hpSW5jbHVkZS90eXBlOjAv/manifest.json",
+        // FreeClaw: all-in-one addon with 33 P2P stream feeds, catalogs and subtitles.
+        "https://freeclaw.duckbuck812.workers.dev/c/eyJ0IjoiM3M1YTBzM2Y1YyJ9/manifest.json",
+        // Moviezz: movies, anime and live TV from many providers, with a few catalog rows.
+        "https://moviezz.pxxl.pro/u/b798e3d0c4e1041950e826f0818899d4/manifest.json",
     };
     return urls;
 }

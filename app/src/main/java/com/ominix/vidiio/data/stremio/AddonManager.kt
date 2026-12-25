@@ -510,7 +510,11 @@ class AddonManager(
             "https://addon.notorrent2.workers.dev/manifest.json",
             "https://opensubtitles-v3.strem.io/manifest.json",
             "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOnRydWV9/manifest.json",
-            "https://subsource.strem.top/c2tfMGE1MWViZmRmNjA0MzVmZWEwNDdlYWQzYTQ3ZmFmYTZjNGRjY2E3NWE3OTMyZTQ0NDVlMWJlZTIwMGQ2NTcyYy9lbmdsaXNoL2hpSW5jbHVkZS90eXBlOjAv/manifest.json"
+            "https://subsource.strem.top/c2tfMGE1MWViZmRmNjA0MzVmZWEwNDdlYWQzYTQ3ZmFmYTZjNGRjY2E3NWE3OTMyZTQ0NDVlMWJlZTIwMGQ2NTcyYy9lbmdsaXNoL2hpSW5jbHVkZS90eXBlOjAv/manifest.json",
+            // FreeClaw: P2P stream feeds plus catalog, meta and subtitle resources.
+            "https://freeclaw.duckbuck812.workers.dev/c/eyJ0IjoiM3M1YTBzM2Y1YyJ9/manifest.json",
+            // Moviezz: direct provider streams up to 4K, plus catalog, meta and stream resources.
+            "https://moviezz.pxxl.pro/u/b798e3d0c4e1041950e826f0818899d4/manifest.json"
         )
     }
 }

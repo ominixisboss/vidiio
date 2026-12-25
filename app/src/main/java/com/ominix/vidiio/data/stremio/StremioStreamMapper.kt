@@ -69,7 +69,9 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
 
     val filename = (bh["filename"] as? String)?.takeIf { it.isNotBlank() }
     val sizeBytes = (bh["videoSize"] as? Number)?.toLong()
-    val label = (title ?: name ?: "").trim()
+    // `description` is the newer Stremio name for `title` (Moviezz sends only `description`).
+    val detail = title?.takeIf { it.isNotBlank() } ?: description?.takeIf { it.isNotBlank() }
+    val label = (detail ?: name ?: "").trim()
 
     val streamUrl = when {
         !url.isNullOrBlank() -> url!!
@@ -77,7 +79,7 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
         else -> return null
     }
 
-    val streamTitle = title?.takeIf { it.isNotBlank() }
+    val streamTitle = detail
     val streamName = name?.takeIf { it.isNotBlank() }
     
     val titleFirstLine = (streamName ?: streamTitle?.substringBefore('\n') ?: filename ?: "Stremio").replace('\n', ' ').trim()

@@ -124,14 +124,22 @@ static void testBuiltinUrls() {
     bool hasTorrentio = false;
     bool hasPlavio = false;
     bool hasPengu = false;
+    bool hasFreeClaw = false;
+    bool hasMoviezz = false;
+    const std::string freeClawUrl = "https://freeclaw.duckbuck812.workers.dev/c/eyJ0IjoiM3M1YTBzM2Y1YyJ9/manifest.json";
+    const std::string moviezzUrl = "https://moviezz.pxxl.pro/u/b798e3d0c4e1041950e826f0818899d4/manifest.json";
     for (const auto& u : urls) {
         if (u.find("torrentio.strem.fun") != std::string::npos) hasTorrentio = true;
         if (u.find("hd.plavio.site") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPlavio = true;
         if (u.find("pengu.uk") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPengu = true;
+        if (u == freeClawUrl) hasFreeClaw = true;
+        if (u == moviezzUrl) hasMoviezz = true;
     }
     CHECK(hasTorrentio);
     CHECK(hasPlavio);
     CHECK(hasPengu);
+    CHECK(hasFreeClaw);
+    CHECK(hasMoviezz);
 }
 
 static void testStreamsResponse() {
@@ -145,13 +153,14 @@ static void testStreamsResponse() {
         {"title": "PPV Feed", "externalUrl": "https://example.com/watch?url=https%3A%2F%2Fplayer.example%2Fstream"},
         {"name": "Torrentio", "title": "Interstellar 2014 1080p", "infoHash": "ABC123DEF", "fileIdx": 0},
         {"name": "HLS", "title": "Live channel", "url": "https://cdn.example/live/master.m3u8?token=abc"},
-        {"name": "Stremio", "title": "Some Movie 1080p", "url": "https://cdn.example/movie.mkv"}
+        {"name": "Stremio", "title": "Some Movie 1080p", "url": "https://cdn.example/movie.mkv"},
+        {"name": "Moviezz 4K VidLink", "description": "Ray Gunn (2026)\n4K\nSource: VidLink", "url": "https://cdn.example/moviezz.mkv"}
     ]})";
 
     std::vector<StreamSource> out = parseStreamsResponse(body, "HDHub");
     // Two sign-in clips and the web-page-only entry are dropped.
-    CHECK_EQ_INT(out.size(), 5);
-    if (out.size() != 5) return;
+    CHECK_EQ_INT(out.size(), 6);
+    if (out.size() != 6) return;
 
     const StreamSource& direct = out[0];
     CHECK_EQ_STR(direct.sourceName, "HDHub");
@@ -182,6 +191,12 @@ static void testStreamsResponse() {
 
     const StreamSource& fromTitle = out[4];
     CHECK_EQ_STR(fromTitle.quality, "1080P");
+
+    // Moviezz sends only `description` for the stream text.
+    const StreamSource& described = out[5];
+    CHECK(described.serverName.find("Moviezz") != std::string::npos);
+    CHECK(described.serverName.find("Ray Gunn") != std::string::npos);
+    CHECK_EQ_STR(described.quality, "4K");
 
     // A bad body yields nothing instead of throwing.
     CHECK(parseStreamsResponse("{ nope", "HDHub").empty());

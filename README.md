@@ -19,7 +19,7 @@
 * **CAM / TS Rip Filter:** Toggle in Playback Settings automatically hides low-quality CAM and theater recordings.
 
 ### 🍿 Bundled Stremio Addons & Stream Integration
-* **Bundled Addons:** Pre-configured with authenticated **PenguPlay** (`pengu.uk`), **PlavioHD** (`hd.plavio.site`), Torrentio, KnightCrawler, CyberFlix, Comet, MediaFusion, and One Pace out-of-the-box.
+* **Bundled Addons:** Pre-configured with authenticated **PenguPlay** (`pengu.uk`), **PlavioHD** (`hd.plavio.site`), Torrentio, KnightCrawler, CyberFlix, Comet, MediaFusion, One Pace, **FreeClaw** (`freeclaw.duckbuck812.workers.dev`) and **Moviezz** (`moviezz.pxxl.pro`) out-of-the-box.
 * **Prioritize Settings Toggles:** Enable **"Prioritize PlavioHD links"** or **"Prioritize Pengu links"** under **Settings -> Addons** to list their streams at the top.
 * **Community Addon Store:** Browse and install community Stremio addons with 1 tap.
 * **Add from Computer/Phone:** Paste addon manifest links or M3U playlists remotely from any phone or PC browser using a local URL and 4-digit PIN.

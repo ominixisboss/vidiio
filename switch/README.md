@@ -33,7 +33,8 @@ What it does:
   backspace, Y space, B cancel). It searches movies, TV shows (Cinemeta) and anime
   (AniList) at the same time. Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
-  HDHub direct-stream addon (PixelDrain/R2 links).
+  HDHub direct-stream addon (PixelDrain/R2 links), plus the bundled FreeClaw and Moviezz
+  addons.
 - **Check every source** before you pick it: each direct link is probed for a media
   response, and results are sorted like the Android app: working direct links first, then
   torrents, then unverified, then dead.

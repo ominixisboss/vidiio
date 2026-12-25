@@ -127,6 +127,8 @@ data class StremioVideo(
 data class StremioStream(
     val name: String? = null,
     val title: String? = null,
+    /** Newer name for `title`; some addons send only this. */
+    val description: String? = null,
     val url: String? = null,
     val infoHash: String? = null,
     val fileIdx: Int? = null,
