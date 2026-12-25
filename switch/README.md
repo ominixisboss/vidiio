@@ -38,7 +38,8 @@ What it does:
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
 - **Torrents**: magnet links from Torrentio (and other addons) stream inside the NRO. The
-  torrent engine connects to HTTP(S) trackers (plaintext peer wire, BEP 9 metadata), picks
+  torrent engine connects to HTTP(S) trackers (MSE/PE protocol encryption with plaintext
+  fallback, BEP 9 metadata), picks
   the largest video file, verifies every piece, and serves it to mpv through a local HTTP
   Range server on `127.0.0.1`. The player screen shows phase, peers, percent and speed.
   There is no DHT, no UDP tracker and no uTP.
@@ -203,12 +204,14 @@ retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
 thresholds, next-episode / Up Next / Skip Intro logic, the poster cache helpers, the
 AniList anime client and Cinemeta matcher, the download helpers and index, and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
-mapping, HTTP Range helpers).
+mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 ## Limitations
 
-- Torrent streaming uses HTTP(S) trackers only (no DHT, no UDP trackers, no uTP, no
-  encrypted peers). A magnet with only UDP trackers will not find peers. The cache is in
+- Torrent streaming uses HTTP(S) trackers only (no DHT, no UDP trackers, no uTP). Outgoing
+  peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
+  not accept it; incoming encrypted connections are not accepted. A magnet with only UDP
+  trackers will not find peers. The cache is in
   RAM (64 MB, or four pieces when pieces are larger); seeking far outside the downloaded
   range waits for new pieces.
 - The torrent file picker takes the best video file automatically; there is no file list

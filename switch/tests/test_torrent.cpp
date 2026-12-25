@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "core/mse.h"
 #include "core/torrent.h"
 
 static int g_checks = 0;
@@ -625,13 +626,14 @@ static void testTrackers() {
     CHECK(url.find("&peer_id=-VD0001-abcdefghijkl") != std::string::npos);
     CHECK(url.find("&port=18765") != std::string::npos);
     CHECK(url.find("&uploaded=0&downloaded=0&left=5000") != std::string::npos);
-    CHECK(url.find("&compact=1&numwant=50&event=started") != std::string::npos);
+    CHECK(url.find("&compact=1&numwant=50&supportcrypto=1&event=started") != std::string::npos);
     CHECK(url.find(' ') == std::string::npos);
 
     // Regular announces have no event key and can ask for more peers.
     const std::string urlAgain = buildAnnounceUrl("http://t.example/announce", hashHex, peerId,
                                                   18765, 5000, "", 100);
     CHECK(urlAgain.find("&compact=1&numwant=100") != std::string::npos);
+    CHECK(urlAgain.find("&supportcrypto=1") != std::string::npos);
     CHECK(urlAgain.find("event=") == std::string::npos);
 
     // Existing query string is kept, negative left becomes 0, bad port falls back to 6881.
@@ -760,6 +762,12 @@ static void testBep9() {
             if (pex) pexId = pex->i;
         }
         CHECK_EQ_INT(pexId, 2);
+    }
+    // The extended handshake advertises MSE/PE support with e = 1.
+    {
+        const BValue* e = hs.get("e");
+        CHECK(e != nullptr && e->type == BValue::Type::Int);
+        if (e) CHECK_EQ_INT(e->i, 1);
     }
 
     // ut_pex: "added" is a compact IPv4 peer list; missing/garbage gives no peers.
@@ -1072,6 +1080,371 @@ static void testPlanStreamPieces() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// MSE/PE (protocol encryption)
+// ---------------------------------------------------------------------------
+
+static std::string fromHexStr(const std::string& hex) {
+    std::string raw;
+    hexToBytes(hex, raw);
+    return raw;
+}
+
+static void appendBe16(std::string& s, unsigned int v) {
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+    s.push_back(static_cast<char>(v & 0xFF));
+}
+
+static void appendBe32(std::string& s, unsigned int v) {
+    s.push_back(static_cast<char>((v >> 24) & 0xFF));
+    s.push_back(static_cast<char>((v >> 16) & 0xFF));
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+    s.push_back(static_cast<char>(v & 0xFF));
+}
+
+static std::string plusOneBe96(std::string b) {
+    for (int i = static_cast<int>(b.size()) - 1; i >= 0; --i) {
+        const size_t pos = static_cast<size_t>(i);
+        if (static_cast<unsigned char>(b[pos]) == 0xFF) {
+            b[pos] = '\0';
+            continue;
+        }
+        b[pos] = static_cast<char>(static_cast<unsigned char>(b[pos]) + 1);
+        break;
+    }
+    return b;
+}
+
+static const char* const kMsePubAHex =
+    "39d9ec44281d2e5ee3e81f11bc600293e32e6fe21bf4a8d82a918cd92429f339"
+    "cfc86a83d144360f60944f1081c632e73f1b4e1916fa98ad18ddf39d1279b70b"
+    "bdded9d119c93710877253c1ff2a61970eca4db07216d6d140b8c3182f76e172";
+static const char* const kMsePubBHex =
+    "fe9aac142f64ad4d5bca7e30bea17d62c709de9e4c5694e2b27e8c6ed82510bb"
+    "57952fcce38f6a5084b9699ec34b033ed1a0dbd51d70274bff40ae493f0ce2cd"
+    "bd3cbd6055c9677a7eb70d29f4d8ecfbc2625316a7ae1a0d3d6605f0406bad79";
+static const char* const kMseSecretHex =
+    "f6f8f7077d4cc04727fc1f7f5aa37d3bd379193a8136da6d76398b3e82bae83d"
+    "cb362891da12000a3259c203157b9c4e516f46933426a93c9f450a22e1e470de"
+    "c334b857d34a399b5badb474093055704a8768c99f825d33f2be3261cd89c3f5";
+static const char* const kMsePMinus2Hex =
+    "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74"
+    "020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f1437"
+    "4fe1356d6d51c245e485b576625e7ec6f44c42e9a63a36210000000000090561";
+
+static void testMsePrimitives() {
+    // RC4 classic test vector (no discard).
+    {
+        mse::Rc4 rc4;
+        rc4.init("Key");
+        std::string data = "Plaintext";
+        rc4.process(data);
+        CHECK_EQ_STR(bytesToHex(data), "bbf316e8d940af0ad3");
+    }
+    // MSE RC4 drops the first 1024 keystream bytes (reference: Python RC4).
+    {
+        mse::Rc4 rc4;
+        rc4.init("0123456789abcdefghij", 1024);
+        std::string data(16, '\0');
+        rc4.process(data);
+        CHECK_EQ_STR(bytesToHex(data), "42861493da94a7b8d7d48356c41e26be");
+        mse::Rc4 enc;
+        enc.init("0123456789abcdefghij", 1024);
+        std::string msg = "hello mse";
+        enc.process(msg);
+        CHECK_EQ_STR(bytesToHex(msg), "2ae378ffb5b4cacbb2");
+    }
+    // Empty key leaves data untouched.
+    {
+        mse::Rc4 rc4;
+        rc4.init("");
+        std::string s = "abc";
+        rc4.process(s);
+        CHECK_EQ_STR(s, "abc");
+    }
+
+    // DH-768 known-answer vectors (generated independently with Python pow()).
+    const std::string privA = fromHexStr("8000000000000000000000000000000000000001");
+    const std::string privB(20, static_cast<char>(0xFF));
+    std::string pubA, pubB, sA, sB;
+    CHECK(mse::dhPublicKey(privA, pubA));
+    CHECK(mse::dhPublicKey(privB, pubB));
+    CHECK_EQ_STR(bytesToHex(pubA), kMsePubAHex);
+    CHECK_EQ_STR(bytesToHex(pubB), kMsePubBHex);
+    CHECK_EQ_INT(pubA.size(), 96);
+    CHECK(mse::dhSharedSecret(privA, pubB, sA));
+    CHECK(mse::dhSharedSecret(privB, pubA, sB));
+    CHECK_EQ_STR(bytesToHex(sA), kMseSecretHex);
+    CHECK_EQ_STR(bytesToHex(sB), kMseSecretHex);
+
+    // Private key rules: 20 bytes with the high bit set.
+    CHECK(mse::validPrivateKey(privA));
+    CHECK(!mse::validPrivateKey(std::string(20, '\x01')));
+    CHECK(!mse::validPrivateKey("short"));
+    CHECK(!mse::dhPublicKey("short", pubA));
+    std::string privLow = privA;
+    privLow[0] = static_cast<char>(0x7F);
+    CHECK(!mse::dhPublicKey(privLow, pubA));
+
+    // Remote public key must be in [2, P-2].
+    const std::string pMinus2 = fromHexStr(kMsePMinus2Hex);
+    const std::string pMinus1 = plusOneBe96(pMinus2);
+    const std::string pBytes = plusOneBe96(pMinus1);
+    const std::string pPlus1 = plusOneBe96(pBytes);
+    std::string two(96, '\0');
+    two[95] = 2;
+    std::string one(96, '\0');
+    one[95] = 1;
+    CHECK(mse::validPublicKey(pubA));
+    CHECK(mse::validPublicKey(two));
+    CHECK(mse::validPublicKey(pMinus2));
+    CHECK(!mse::validPublicKey(one));
+    CHECK(!mse::validPublicKey(std::string(96, '\0')));
+    CHECK(!mse::validPublicKey(pMinus1));
+    CHECK(!mse::validPublicKey(pBytes));
+    CHECK(!mse::validPublicKey(pPlus1));
+    CHECK(!mse::validPublicKey(std::string(96, static_cast<char>(0xFF))));
+    CHECK(!mse::validPublicKey("short"));
+    CHECK(!mse::dhSharedSecret(privA, one, sA));
+    CHECK(!mse::dhSharedSecret(privA, pMinus1, sA));
+    CHECK(!mse::dhSharedSecret(privA, pBytes, sA));
+
+    // Handshake hash derivation vectors (keyA/keyB/req1/req2/req3).
+    std::string skey;
+    for (int i = 0; i < 20; ++i) skey.push_back(static_cast<char>(i));
+    const std::string secret = fromHexStr(kMseSecretHex);
+    CHECK_EQ_STR(bytesToHex(mse::hashReq1(secret)), "75a243490222cd0c99a0d224424d2e8e77d79f48");
+    CHECK_EQ_STR(bytesToHex(mse::hashReq2(skey)), "4321b2c3fbde0a4fa12ca762484f5b8dc9cf4b5f");
+    CHECK_EQ_STR(bytesToHex(mse::hashReq3(secret)), "1280e8672d336edd2e4da41c16cc539c9684c70e");
+    CHECK_EQ_STR(bytesToHex(mse::hashKeyA(secret, skey)), "28c1b992cb187abb63e023682dda675b4a4fa7e5");
+    CHECK_EQ_STR(bytesToHex(mse::hashKeyB(secret, skey)), "efc4ecb90c7edad0395795f9d3b91e3fb40cf1ca");
+}
+
+// Runs the initiator against a scripted responder that follows the MSE wire
+// contract. select is the method the responder picks (0x01 or 0x02); padB and
+// padD are the responder's pad lengths; bytewise feeds every byte separately.
+static void testMseHandshakeCase(unsigned int select, int padB, int padD, bool bytewise) {
+    TorrentInfo info;
+    info.infoHash = "0123456789abcdef0123456789abcdef01234567";
+    const std::string peerId = "-VD0001-abcdefghijkl";
+    const std::string btHs = buildHandshake(info, peerId);
+    std::string skey;
+    CHECK(hexToBytes(info.infoHash, skey));
+    const std::string privA = fromHexStr("8000000000000000000000000000000000000001");
+    const std::string privB(20, static_cast<char>(0xFF));
+    const std::string padA = makeData(static_cast<size_t>(17 + (padB % 7)), 5);
+    const std::string padC = makeData(31, 9);
+
+    mse::Initiator init;
+    CHECK(init.start(skey, btHs, privA, padA, padC));
+    const std::string pkt1 = init.takeWire();
+    CHECK_EQ_INT(pkt1.size(), 96 + padA.size());
+    CHECK_EQ_STR(bytesToHex(pkt1.substr(0, 96)), kMsePubAHex);
+    CHECK_EQ_STR(pkt1.substr(96), padA);
+
+    // Responder: packet 2 = Yb + PadB.
+    std::string pubB;
+    CHECK(mse::dhPublicKey(privB, pubB));
+    std::string secret;
+    CHECK(mse::dhSharedSecret(privB, pkt1.substr(0, 96), secret));
+    CHECK_EQ_STR(bytesToHex(secret), kMseSecretHex);
+    const std::string pkt2 = pubB + makeData(static_cast<size_t>(padB), 13);
+    if (bytewise) {
+        for (size_t i = 0; i < pkt2.size(); ++i) {
+            const mse::Initiator::Status st = init.feed(pkt2.substr(i, 1));
+            CHECK(st == mse::Initiator::Status::NeedMore);
+            if (i + 1 < 96) CHECK(init.takeWire().empty());
+        }
+    } else {
+        CHECK(init.feed(pkt2) == mse::Initiator::Status::NeedMore);
+    }
+
+    // Responder: packet 3 = req1 hash, obfuscated SKEY hash, RC4(keyA) block.
+    const std::string pkt3 = init.takeWire();
+    CHECK(!pkt3.empty());
+    CHECK(pkt3.size() > 40);
+    if (pkt3.size() > 40) {
+        CHECK_EQ_STR(pkt3.substr(0, 20), mse::hashReq1(secret));
+        std::string obf = mse::hashReq2(skey);
+        const std::string req3 = mse::hashReq3(secret);
+        CHECK_EQ_INT(obf.size(), 20);
+        for (size_t i = 0; i < 20; ++i) obf[i] = static_cast<char>(obf[i] ^ req3[i]);
+        CHECK_EQ_STR(pkt3.substr(20, 20), obf);
+
+        mse::Rc4 rx;
+        rx.init(mse::hashKeyA(secret, skey), 1024);
+        std::string enc = pkt3.substr(40);
+        rx.process(enc);
+        CHECK(enc.size() >= 8 + 4 + 2 + 2);
+        if (enc.size() >= 8 + 4 + 2 + 2) {
+            CHECK_EQ_STR(enc.substr(0, 8), std::string(8, '\0'));
+            const unsigned int provide = (static_cast<unsigned char>(enc[8]) << 24) |
+                                         (static_cast<unsigned char>(enc[9]) << 16) |
+                                         (static_cast<unsigned char>(enc[10]) << 8) |
+                                         static_cast<unsigned char>(enc[11]);
+            CHECK_EQ_INT(provide, mse::kCryptoBoth);
+            const int lenC = (static_cast<unsigned char>(enc[12]) << 8) |
+                             static_cast<unsigned char>(enc[13]);
+            CHECK_EQ_INT(lenC, static_cast<int>(padC.size()));
+            CHECK_EQ_STR(enc.substr(14, padC.size()), padC);
+            const size_t iaOff = 14 + padC.size();
+            CHECK(enc.size() >= iaOff + 2);
+            if (enc.size() >= iaOff + 2) {
+                const int lenIA = (static_cast<unsigned char>(enc[iaOff]) << 8) |
+                                  static_cast<unsigned char>(enc[iaOff + 1]);
+                CHECK_EQ_INT(lenIA, 68);
+                CHECK_EQ_INT(enc.size(), iaOff + 2 + 68);
+                CHECK_EQ_STR(enc.substr(iaOff + 2, 68), btHs);
+            }
+        }
+
+        // Responder: packet 4 = RC4(keyB)(VC + crypto_select + len(PadD) + PadD).
+        mse::Rc4 tx;
+        tx.init(mse::hashKeyB(secret, skey), 1024);
+        std::string p4;
+        p4.append(8, '\0');
+        appendBe32(p4, select);
+        appendBe16(p4, static_cast<unsigned int>(padD));
+        p4 += makeData(static_cast<size_t>(padD), 17);
+        tx.process(p4);
+
+        const std::string respPlain =
+            buildHandshake(info, peerId) + buildUnchokeMsg() + buildHaveMsg(7);
+        std::string respTail = respPlain;
+        if (select == mse::kCryptoRc4) tx.process(respTail);
+
+        const std::string wire = p4 + respTail;
+        if (bytewise) {
+            for (size_t i = 0; i < wire.size(); ++i) {
+                CHECK(init.feed(wire.substr(i, 1)) != mse::Initiator::Status::Failed);
+            }
+        } else {
+            CHECK(init.feed(wire) == mse::Initiator::Status::Done);
+        }
+        CHECK(init.done());
+        CHECK_EQ_INT(init.selected(), select);
+        CHECK(init.rc4() == (select == mse::kCryptoRc4));
+        CHECK(init.takeWire().empty());
+        CHECK_EQ_STR(init.takePayload(), respPlain);
+
+        // Initiator -> responder data continues the keyA keystream.
+        const std::string req = buildRequestMsg(3, 16384, 16384);
+        std::string frame = req;
+        init.encryptOutgoing(frame);
+        if (select == mse::kCryptoRc4) {
+            CHECK(frame != req);
+            rx.process(frame);
+            CHECK_EQ_STR(frame, req);
+        } else {
+            CHECK_EQ_STR(frame, req);
+        }
+
+        // Later responder bytes: RC4 when selected, plaintext otherwise.
+        std::string more = buildHaveMsg(9);
+        if (select == mse::kCryptoRc4) tx.process(more);
+        CHECK(init.feed(more) == mse::Initiator::Status::Done);
+        CHECK_EQ_STR(init.takePayload(), buildHaveMsg(9));
+    }
+}
+
+static void testMseHandshake() {
+    testMseHandshakeCase(mse::kCryptoRc4, 0, 0, false);
+    testMseHandshakeCase(mse::kCryptoPlaintext, 0, 0, false);
+    testMseHandshakeCase(mse::kCryptoRc4, 512, 512, false);
+    testMseHandshakeCase(mse::kCryptoPlaintext, 512, 512, true);
+    testMseHandshakeCase(mse::kCryptoRc4, 77, 200, true);
+}
+
+static void testMseFailures() {
+    TorrentInfo info;
+    info.infoHash = "0123456789abcdef0123456789abcdef01234567";
+    const std::string peerId = "-VD0001-abcdefghijkl";
+    const std::string btHs = buildHandshake(info, peerId);
+    std::string skey;
+    CHECK(hexToBytes(info.infoHash, skey));
+    const std::string privA = fromHexStr("8000000000000000000000000000000000000001");
+    const std::string privB(20, static_cast<char>(0xFF));
+    std::string pubA, pubB, secret;
+    CHECK(mse::dhPublicKey(privA, pubA));
+    CHECK(mse::dhPublicKey(privB, pubB));
+    CHECK(mse::dhSharedSecret(privB, pubA, secret));
+
+    // Bad start inputs.
+    {
+        mse::Initiator init;
+        CHECK(!init.start(std::string(19, 's'), btHs, privA, "", ""));
+        CHECK(!init.start(skey, "", privA, "", ""));
+        CHECK(!init.start(skey, btHs, std::string(20, '\x01'), "", ""));
+        CHECK(!init.start(skey, btHs, privA, std::string(513, 'p'), ""));
+        CHECK(!init.start(skey, btHs, privA, "", std::string(513, 'p')));
+        CHECK(!init.done());
+    }
+    auto startedInit = [&](mse::Initiator& init) {
+        CHECK(init.start(skey, btHs, privA, "", ""));
+        CHECK_EQ_INT(init.takeWire().size(), 96);
+    };
+    // Remote DH key 0 is rejected.
+    {
+        mse::Initiator init;
+        startedInit(init);
+        CHECK(init.feed(std::string(96, '\0')) == mse::Initiator::Status::Failed);
+        CHECK_EQ_STR(init.failReason(), "bad dh key");
+        CHECK(init.feed(pubB) == mse::Initiator::Status::Failed);
+        CHECK(init.takeWire().empty());
+    }
+    // No sync marker within the 512-byte padding bound.
+    {
+        mse::Initiator init;
+        startedInit(init);
+        CHECK(init.feed(pubB) == mse::Initiator::Status::NeedMore);
+        CHECK(!init.takeWire().empty());
+        CHECK(init.feed(std::string(600, '\0')) == mse::Initiator::Status::Failed);
+        CHECK_EQ_STR(init.failReason(), "no sync marker");
+    }
+    auto packet4 = [&](unsigned int select, int padDDeclared, const std::string& body) {
+        mse::Rc4 rc;
+        rc.init(mse::hashKeyB(secret, skey), 1024);
+        std::string p;
+        p.append(8, '\0');
+        appendBe32(p, select);
+        appendBe16(p, static_cast<unsigned int>(padDDeclared));
+        p += body;
+        rc.process(p);
+        return p;
+    };
+    // crypto_select must be exactly one method we offered.
+    const unsigned int badSelects[] = {0x00u, 0x03u, 0x04u, 0x06u};
+    for (unsigned int bad : badSelects) {
+        mse::Initiator init;
+        startedInit(init);
+        CHECK(init.feed(pubB) == mse::Initiator::Status::NeedMore);
+        CHECK(!init.takeWire().empty());
+        CHECK(init.feed(packet4(bad, 0, "")) == mse::Initiator::Status::Failed);
+        CHECK_EQ_STR(init.failReason(), "bad crypto select");
+    }
+    // Declared PadD over the 512-byte limit.
+    {
+        mse::Initiator init;
+        startedInit(init);
+        CHECK(init.feed(pubB) == mse::Initiator::Status::NeedMore);
+        CHECK(!init.takeWire().empty());
+        CHECK(init.feed(packet4(mse::kCryptoRc4, 513, std::string(513, 'x'))) ==
+              mse::Initiator::Status::Failed);
+        CHECK_EQ_STR(init.failReason(), "pad too long");
+    }
+    // Truncated packet 4 waits for more data.
+    {
+        mse::Initiator init;
+        startedInit(init);
+        CHECK(init.feed(pubB) == mse::Initiator::Status::NeedMore);
+        CHECK(!init.takeWire().empty());
+        const std::string full = packet4(mse::kCryptoRc4, 5, "abcde");
+        CHECK(init.feed(full.substr(0, full.size() - 1)) == mse::Initiator::Status::NeedMore);
+        CHECK(init.feed(full.substr(full.size() - 1)) == mse::Initiator::Status::Done);
+        CHECK_EQ_INT(init.selected(), mse::kCryptoRc4);
+    }
+}
+
 int main() {
     testBencode();
     testTorrentFile();
@@ -1082,6 +1455,9 @@ int main() {
     testBep9();
     testPeerWire();
     testPlanStreamPieces();
+    testMsePrimitives();
+    testMseHandshake();
+    testMseFailures();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

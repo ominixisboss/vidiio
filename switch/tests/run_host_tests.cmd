@@ -43,7 +43,7 @@ if errorlevel 1 exit /b 1
 build_host\test_downloads.exe
 if errorlevel 1 exit /b 1
 
-cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_torrent.exe test_torrent.cpp ..\source\core\torrent.cpp
+cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_torrent.exe test_torrent.cpp ..\source\core\torrent.cpp ..\source\core\mse.cpp
 if errorlevel 1 exit /b 1
 build_host\test_torrent.exe
 exit /b %errorlevel%

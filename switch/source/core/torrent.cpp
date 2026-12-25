@@ -942,6 +942,7 @@ std::string buildAnnounceUrl(const std::string& trackerUrl,
     if (numwant > 200) numwant = 200;
     url += "&uploaded=0&downloaded=0&left=" + std::to_string(left);
     url += "&compact=1&numwant=" + std::to_string(numwant);
+    url += "&supportcrypto=1";  // tell the tracker we can do MSE/PE
     if (!event.empty()) url += "&event=" + event;
     return url;
 }
@@ -1049,6 +1050,7 @@ std::string buildExtHandshake(int utMetadataId, int metadataSize) {
     m.dict["ut_metadata"] = BValue::makeInt(utMetadataId);
     m.dict["ut_pex"] = BValue::makeInt(2);  // BEP 11 peer exchange, our extension id
     d.dict["m"] = std::move(m);
+    d.dict["e"] = BValue::makeInt(1);  // we support MSE/PE protocol encryption
     if (metadataSize >= 0) d.dict["metadata_size"] = BValue::makeInt(metadataSize);
     d.dict["p"] = BValue::makeInt(6881);
     d.dict["v"] = BValue::makeString("Vidiio");

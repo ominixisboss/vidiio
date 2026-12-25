@@ -232,7 +232,8 @@ std::string guessVideoContentType(const std::string& path);
 // BEP 9 (ut_metadata) and BEP 10 extended messages
 // ---------------------------------------------------------------------------
 
-// Bencoded extended handshake: d{ m: { ut_metadata: id, ut_pex: 2 }, metadata_size, p, v }.
+// Bencoded extended handshake: d{ e: 1, m: { ut_metadata: id, ut_pex: 2 }, metadata_size, p, v }.
+// e = 1 advertises MSE/PE protocol encryption support.
 // metadataSize < 0 leaves metadata_size out (we do not have the metadata yet).
 std::string buildExtHandshake(int utMetadataId, int metadataSize = -1);
 

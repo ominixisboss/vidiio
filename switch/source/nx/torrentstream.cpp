@@ -6,6 +6,7 @@
 
 #include "../core/curl_http.h"
 #include "../core/log.h"
+#include "../core/mse.h"
 #include "../core/strutil.h"
 #include "../core/torrent.h"
 
@@ -42,6 +43,7 @@ constexpr int kMaxHttpClients = 8;
 constexpr int kPipelineBlocks = 32;  // first in-flight limit; grows with peer speed
 constexpr int kMaxPipelineBlocks = 128;
 constexpr long long kConnectTimeoutMs = 6000;
+constexpr long long kMseHandshakeTimeoutMs = 8000;  // MSE has one more round trip
 constexpr long long kConnectRetryMs = 10000;
 constexpr long long kPeerIdleMs = 180000;  // keep choked peers: they may get an upload slot
 constexpr long long kBlockStallMs = 15000;
@@ -196,6 +198,9 @@ struct TorrentStream::Impl {
         long long connectStartMs = 0;
         long long lastRecvMs = 0;
         long long lastBlockMs = 0;
+        bool useMse = false;   // outgoing connection runs MSE/PE first
+        bool mseDone = false;  // MSE handshake finished
+        mse::Initiator mse;
         bool handshaked = false;
         bool supportsExt = false;
         bool choking = true;
@@ -278,6 +283,7 @@ struct TorrentStream::Impl {
     std::vector<std::string> trackers;  // http(s) only
     std::vector<std::pair<std::string, int>> candidates;
     std::map<std::string, long long> triedAt;
+    std::set<std::string> plainOnly;  // MSE failed here: dial this peer plain next time
     std::shared_ptr<AnnounceQueue> announceQ;  // written by the worker; read by the announcer copy
     // Announcer threads stay joinable: std::thread::detach() throws on devkitA64 because
     // pthread_detach() returns ENOSYS. Finished ones are joined here (start, cleanup, stop).
@@ -332,6 +338,11 @@ struct TorrentStream::Impl {
     int preHsBad = 0;
     int preHsTimeout = 0;
     int pexPeers = 0;
+    int mseOk = 0;
+    int mseRc4Count = 0;
+    int msePlainCount = 0;
+    int mseFailed = 0;
+    unsigned long long rngState = 0;
 
     // Stats.
     long long lastProgressMs = 0;
@@ -364,7 +375,11 @@ struct TorrentStream::Impl {
     void startConnects();
     void sweepConnecting();
     void logConnectStats(long long now);
+    unsigned long long nextRandom64();
+    std::string randomBytes(int n);
     void openPeer(int fd, const std::string& addr, int port);
+    void handleMseFailed(Peer& p, const std::string& why);
+    void queuePeer(Peer& p, const std::string& data);
     void dropPeer(Peer& p, const std::string& why);
     void sweepPeers();
     void closeClient(HttpClientState& c);
@@ -403,6 +418,8 @@ void TorrentStream::Impl::resetSession() {
     trackers.clear();
     candidates.clear();
     triedAt.clear();
+    plainOnly.clear();
+    rngState = 0;
     if (announceQ) announceQ->stop.store(true);
     announceQ.reset();
     peers.clear();
@@ -446,6 +463,10 @@ void TorrentStream::Impl::resetSession() {
     preHsBad = 0;
     preHsTimeout = 0;
     pexPeers = 0;
+    mseOk = 0;
+    mseRc4Count = 0;
+    msePlainCount = 0;
+    mseFailed = 0;
     lastProgressMs = 0;
     bytesWindow = 0;
     speedKBps = 0.0;
@@ -738,9 +759,34 @@ void TorrentStream::Impl::logConnectStats(long long now) {
                                 ", closed before handshake " + std::to_string(preHsClosed) +
                                 ", bad handshake " + std::to_string(preHsBad) +
                                 ", handshake timeout " + std::to_string(preHsTimeout) +
-                                " | pex peers " + std::to_string(pexPeers) +
+                                " | mse ok " + std::to_string(mseOk) + " (rc4 " +
+                                std::to_string(mseRc4Count) + ", plaintext " +
+                                std::to_string(msePlainCount) + "), mse failed " +
+                                std::to_string(mseFailed) +
+                                ", pex peers " + std::to_string(pexPeers) +
                                 ", candidates " + std::to_string(candidates.size()) +
                                 ", connecting " + std::to_string(connecting.size()));
+}
+
+unsigned long long TorrentStream::Impl::nextRandom64() {
+    if (rngState == 0) {
+        rngState = static_cast<unsigned long long>(nowMs()) ^ 0x9E3779B97F4A7C15ULL;
+        rngState ^= static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(this));
+        rngState ^= static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&rngState));
+        if (rngState == 0) rngState = 0x2545F4914F6CDD1DULL;
+    }
+    rngState ^= rngState >> 12;
+    rngState ^= rngState << 25;
+    rngState ^= rngState >> 27;
+    return rngState * 2685821657736338717ULL;
+}
+
+std::string TorrentStream::Impl::randomBytes(int n) {
+    std::string out(static_cast<size_t>(n), '\0');
+    for (int i = 0; i < n; ++i) {
+        out[static_cast<size_t>(i)] = static_cast<char>((nextRandom64() >> 24) & 0xFF);
+    }
+    return out;
 }
 
 void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
@@ -754,8 +800,58 @@ void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
     p.connectStartMs = nowMs();
     p.lastRecvMs = p.connectStartMs;
     p.lastBlockMs = p.connectStartMs;
-    p.outBuf = buildHandshake(info, peerId);
+    // Try MSE/PE (protocol encryption) first so peers that refuse plaintext
+    // handshakes can connect. Peers where MSE fails are retried in plaintext.
+    if (plainOnly.find(peerKey(addr, port)) == plainOnly.end()) {
+        std::string skey;
+        if (hexToBytes(info.infoHash, skey) && skey.size() == 20) {
+            std::string priv = randomBytes(20);
+            priv[0] = static_cast<char>(static_cast<unsigned char>(priv[0]) | 0x80);
+            const unsigned long long range = static_cast<unsigned long long>(mse::kMaxPad + 1);
+            const int padALen = static_cast<int>(nextRandom64() % range);
+            const int padCLen = static_cast<int>(nextRandom64() % range);
+            if (p.mse.start(skey, buildHandshake(info, peerId), priv, randomBytes(padALen),
+                            randomBytes(padCLen))) {
+                p.useMse = true;
+            }
+        }
+    }
+    if (p.useMse) {
+        p.outBuf = p.mse.takeWire();  // packet 1: DH public key + random pad
+    } else {
+        p.outBuf = buildHandshake(info, peerId);
+    }
     peers.push_back(std::move(p));
+}
+
+void TorrentStream::Impl::handleMseFailed(Peer& p, const std::string& why) {
+    ++mseFailed;
+    plainOnly.insert(peerKey(p.addr, p.port));
+    // A peer without MSE usually closes or answers with a plain BitTorrent
+    // handshake at once: dial it again without MSE. Timed-out peers come back
+    // through the trackers as plaintext peers.
+    if (why != "mse timeout") {
+        bool dup = false;
+        for (const auto& c : candidates) {
+            if (c.first == p.addr && c.second == p.port) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup && candidates.size() < 150) candidates.emplace_back(p.addr, p.port);
+    }
+    dropPeer(p, "");
+}
+
+void TorrentStream::Impl::queuePeer(Peer& p, const std::string& data) {
+    if (data.empty()) return;
+    if (p.useMse && p.mseDone && p.mse.rc4()) {
+        std::string enc = data;
+        p.mse.encryptOutgoing(enc);
+        p.outBuf += enc;
+    } else {
+        p.outBuf += data;
+    }
 }
 
 void TorrentStream::Impl::releaseCurrentPiece(Peer& p) {
@@ -839,7 +935,7 @@ void TorrentStream::Impl::scheduleMetadataRequests(long long now) {
             if (metaHave[static_cast<size_t>(i)]) continue;
             if (metaRequested.count(i)) continue;
             if (p.metaRejected.count(i)) continue;
-            p.outBuf += buildExtendedMsg(p.theirUtMetadataId, buildMetadataRequest(kOurUtMetadataId, i));
+            queuePeer(p, buildExtendedMsg(p.theirUtMetadataId, buildMetadataRequest(kOurUtMetadataId, i)));
             metaRequested.insert(i);
             metaRequestedAt[i] = now;
             p.pendingMeta = i;
@@ -1018,7 +1114,7 @@ void TorrentStream::Impl::requestMoreBlocks(Peer& p) {
         ap.blockReqMs[static_cast<size_t>(block)] = now;
         --ap.freeBlocks;
         p.pendingBlocks.insert(block);
-        p.outBuf += buildRequestMsg(p.curPiece, begin, len);
+        queuePeer(p, buildRequestMsg(p.curPiece, begin, len));
     }
 }
 
@@ -1182,8 +1278,25 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
     for (;;) {
         const ssize_t n = recv(p.fd, buf, sizeof(buf), 0);
         if (n > 0) {
-            p.inBuf.append(buf, static_cast<size_t>(n));
             p.lastRecvMs = now;
+            if (p.useMse) {
+                const mse::Initiator::Status st = p.mse.feed(std::string(buf, static_cast<size_t>(n)));
+                const std::string wire = p.mse.takeWire();
+                if (!wire.empty()) p.outBuf += wire;  // packet 3
+                if (st == mse::Initiator::Status::Failed) {
+                    handleMseFailed(p, p.mse.failReason());
+                    return;
+                }
+                const std::string payload = p.mse.takePayload();
+                if (!payload.empty()) p.inBuf += payload;
+                if (!p.mseDone && st == mse::Initiator::Status::Done) {
+                    p.mseDone = true;
+                    ++mseOk;
+                    if (p.mse.rc4()) ++mseRc4Count; else ++msePlainCount;
+                }
+            } else {
+                p.inBuf.append(buf, static_cast<size_t>(n));
+            }
             // Parse after ~512 KiB instead of draining the socket into memory: a fast
             // peer with a deep pipeline can send several MiB in one burst.
             if (p.inBuf.size() >= 512 * 1024) break;
@@ -1200,6 +1313,7 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
     }
 
     if (!p.handshaked) {
+        if (p.useMse && !p.mseDone) return;  // wait for the MSE handshake first
         if (p.inBuf.size() < 68) return;
         const std::string hs = p.inBuf.substr(0, 68);
         if (!parseHandshake(hs, info.infoHash)) {
@@ -1213,16 +1327,18 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
         p.rateMs = now;
         p.blocksRecv = 0;
         if (p.supportsExt) {
-            p.outBuf += buildExtendedMsg(0, buildExtHandshake(kOurUtMetadataId, metaSize > 0 ? metaSize : -1));
+            queuePeer(p, buildExtendedMsg(0, buildExtHandshake(kOurUtMetadataId, metaSize > 0 ? metaSize : -1)));
         }
-        p.outBuf += buildInterestedMsg();
+        queuePeer(p, buildInterestedMsg());
         int live = 0;
         for (const Peer& q : peers) {
             if (q.fd >= 0 && q.handshaked) ++live;
         }
         applog::info("torrent", "peer ready " + p.addr + ":" + std::to_string(p.port) + " (" +
                                     std::to_string(live) + " connected" +
-                                    (p.supportsExt ? ", ext" : "") + ")");
+                                    (p.supportsExt ? ", ext" : "") +
+                                    (p.useMse ? (p.mse.rc4() ? ", mse rc4" : ", mse plaintext") : "") +
+                                    ")");
     }
 
     while (p.fd >= 0) {
@@ -1891,7 +2007,12 @@ void TorrentStream::Impl::run(const std::string& input) {
         // Timeouts.
         for (Peer& p : peers) {
             if (p.fd < 0) continue;
-            if (!p.handshaked && now - p.connectStartMs > kConnectTimeoutMs) {
+            const long long hsLimit = p.useMse ? kMseHandshakeTimeoutMs : kConnectTimeoutMs;
+            if (!p.handshaked && now - p.connectStartMs > hsLimit) {
+                if (p.useMse && !p.mseDone) {
+                    handleMseFailed(p, "mse timeout");
+                    continue;
+                }
                 dropPeer(p, "handshake timeout");
                 continue;
             }
