@@ -6,10 +6,13 @@ is needed.
 
 What it does:
 
-- **Menus like the Android app**: the header tab strip has Home, Movies, TV Shows, Anime,
-  Search and Library (Downloads, Addons, Settings). **LB / RB** switch sections.
-- **Home**: Continue Watching, from the watch-progress store on the SD card (saved after
-  30 seconds, completed at 92 %).
+- **Layout like the Android app**: a dark theme with poster cards, chips, a hero carousel and
+  a bottom navigation bar: Home, Movies, TV Shows, Anime, Search and Library (My List,
+  Downloads, Add-ons, Settings). **LB / RB** switch sections.
+- **Home**: like the Android home page: a Featured hero carousel, Continue Watching (from
+  the watch-progress store on the SD card, saved after 30 seconds, completed at 92 %),
+  Popular Movies, Popular TV Shows, Trending Anime and My List shelves. **Y** or the touch
+  X button removes the selected Continue Watching item.
 - **Movies and TV Shows**: Cinemeta catalogues with category tabs (Popular, New Releases,
   2025 and genres). Left / Right switches category.
 - **Anime**: AniList (the same public API the Android anime page uses): Trending, Popular,
@@ -49,6 +52,15 @@ What it does:
 - **Up Next** and **Skip Intro** for series, as in the Android player: the next episode
   plays automatically at the end of an episode, with a 10 second "Up Next" card, and a
   "Skip Intro" button (+85 s) appears near the start of an episode.
+- **My List (favorites)**: press **Minus** on the Details page (or in Home, Movies, TV Shows,
+  Search or Sources) to add or remove a movie or show. Library > My List shows the saved
+  posters with All / Movies / TV Shows filters; **Y** or **Minus** removes the selected title.
+  Favorites are saved in `sdmc:/switch/vidiio_favorites.json`.
+- **Screen lock in the player**: press **Minus** during playback to lock the screen. The HUD
+  is hidden and every button is ignored. Hold **A** or touch and hold the screen for 1.5
+  seconds to unlock; a progress bar fills while you hold.
+- **Touch screen**: tap cards, buttons and nav tabs, drag to move or seek, and use the
+  on-screen keyboard by touch. Touch works in handheld mode on the console screen.
 
 ## Controls
 
@@ -62,20 +74,28 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Menus | A | Select / open / play (also resume a download paused or failed) |
 | Menus | B | Back (from a section: Home; from Home: nothing) |
 | Menus | X | Open Search with the keyboard |
+| Menus | Minus | Add or remove the selected favorite (Movies, TV Shows, Home shelves, Search, Detail, Sources) |
+| Menus | Touch | Tap cards, chips, rows and tabs; drag to scroll or move |
 | Menus | Up / Down | Move selection |
-| Home | A | Resume the selected title or episode |
+| Home | A | Open the selected title (every title opens Details) or resume a Continue Watching item |
+| Home | Y | Remove the selected Continue Watching item |
+| Home | Left / Right | Move along the selected shelf (Featured slides, Continue Watching, rails) |
 | Movies / TV Shows / Anime | Left / Right | Switch category tab |
-| Movies / TV Shows / Anime / Search | A | Open the selected title (movies go to Sources, series to the episode list, anime is matched first) |
+| Movies / TV Shows / Anime / Search | A | Open the selected title (every title opens Details; anime is matched first) |
 | Movies / TV Shows / Anime | A on an error | Try to load the list again |
 | Search | A / X | Open the keyboard (the search bar; system keyboard or in-app fallback) |
 | On-screen keyboard | A / X / Y / B | Type key / Backspace / Space / Cancel |
-| Search | Left / Right | Filter: All, Movies, TV Shows, Anime |
-| Detail | A | Fetch sources for the selected episode |
+| Search | Up, then Left / Right | Move to the filter chips and switch: All, Movies, TV Shows, Anime |
+| Detail | A | Series: fetch sources for the selected episode. Movie: fetch sources |
+| Detail | Minus | Add or remove the title in My List (also the heart button by touch) |
 | Sources | A | Play the selected direct link or torrent stream |
 | Sources | X | Download the selected direct link |
 | Sources | Y | Fetch and check sources again |
 | Sources | B | Back |
-| Library | A | Open Downloads, Addons or Settings |
+| Library | A | Open My List, Downloads, Add-ons or Settings |
+| My List | A | Open the selected title Details |
+| My List | Y / Minus | Remove the selected title from My List |
+| My List | Left / Right | Move between All / Movies / TV Shows chips when the chips are focused |
 | Downloads | A | Play (Done) / Pause / Resume |
 | Downloads | X | Cancel and delete the partial file / Delete a finished file |
 | Addons | A | Turn an addon on or off |
@@ -85,6 +105,9 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Player | LB | Skip Intro (while the button is shown) |
 | Player | RB | Play the next episode now |
 | Player | Y | Show or hide the controls overlay (dismisses Up Next while shown) |
+| Player | Minus | Lock the screen (playback continues) |
+| Player (locked) | Hold A or hold touch | Unlock after 1.5 seconds |
+| Player | Touch | Tap to show/hide controls; round buttons for Back, -10 s, Play/Pause, +10 s, CC, Lock; swipe left/right to seek 10 s |
 | Player | Left / Right | Seek back / forward 10 seconds |
 | Player | Up / Down | Volume up / down |
 | Player | Start (+) | Quit the app (also works on every other screen) |
@@ -173,19 +196,21 @@ The app writes `sdmc:/switch/vidiio.log` on every run. It records:
   errors
 - anime: each AniList section load and title match result
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
+- favorites: My List add/remove; progress: item removed from Continue Watching
 - torrents: tracker results, metadata, selected file, peers, first bytes, errors
 - source checks: each direct link with its status, note, latency and host
 - subtitles: tracks found and the selected track
 - player: mpv options, audio output (ao_hos or null), hwdec state, video and audio codec,
   first frame and render time, buffer size changes, software decode retries, dropped
-  frames, end of file
+  frames, end of file, screen lock and unlock
 
 At each start the old log is moved to `sdmc:/switch/vidiio.prev.log`, so the last two runs
 are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed before writing.
 Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failure) to
 report a problem.
 
-Files the app writes on the SD card: `sdmc:/switch/vidiio_progress.json` (watch progress),
+Files the app writes on the SD card: `sdmc:/switch/vidiio_favorites.json` (My List
+favorites), `sdmc:/switch/vidiio_progress.json` (watch progress),
 `sdmc:/switch/vidiio_posters/*.bin` (poster image cache in a folder next to the NRO), `sdmc:/switch/vidiio_sub_a/b.*`
 (the loaded subtitle file) and `sdmc:/switch/vidiio_downloads/` (downloaded videos and
 `index.json`).
@@ -201,7 +226,8 @@ switch\tests\run_host_tests.cmd
 The tests cover manifest parsing, the stream-to-source mapping (including HDHub links),
 Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
 retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
-thresholds, next-episode / Up Next / Skip Intro logic, the poster cache helpers, the
+thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
+Skip Intro logic, the poster cache helpers, the
 AniList anime client and Cinemeta matcher, the download helpers and index, and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
@@ -227,6 +253,10 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   settings yet).
 - Source checks run on the console: a probe uses a 2047-byte ranged request, so slow hosts
   can take a few seconds to settle.
+- Touch input uses the Switch handheld touch screen and SDL finger events; it does not use a
+  mouse or a controller pointer. My List keeps at most 200 titles.
 - Not checked on real Switch hardware yet: sound, speed, hardware decode, downloads, torrent
-  streaming and the button mapping were built and unit-tested, and some flows were checked
-  in the Lichii emulator.
+  streaming, touch, the screen lock, favorites and the button mapping were built and
+  unit-tested, and some flows were checked in the Lichii emulator. The Android-style layout,
+  touch input, screen lock, My List and Continue Watching removal were not tried in the
+  emulator or on hardware yet.

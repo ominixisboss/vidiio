@@ -63,8 +63,8 @@ inline std::string cachePath(const std::string& url) {
 }
 
 // Key for one sized SDL texture in the in-memory LRU.
-inline std::string textureKey(const std::string& url, int w, int h) {
-    return url + "|" + std::to_string(w) + "x" + std::to_string(h);
+inline std::string textureKey(const std::string& url, int w, int h, bool cover = false) {
+    return url + "|" + std::to_string(w) + "x" + std::to_string(h) + (cover ? "|cover" : "");
 }
 
 // On-card cache blob: "VP01" + little-endian u32 width + u32 height + RGBA bytes.
@@ -185,10 +185,11 @@ public:
     void request(const std::string& url);
 
     // Returns a ready w x h texture for url, or nullptr while the image loads.
+    // With cover = true the image fills w x h and the middle is cropped (no stretching).
     // Queues the download itself when nobody called request() yet. The texture stays
     // owned by the cache: do not destroy it; it is reused every frame and released when
     // the least recently used one is evicted or on shutdown().
-    SDL_Texture* texture(const std::string& url, int w, int h);
+    SDL_Texture* texture(const std::string& url, int w, int h, bool cover = false);
 
     // Call once per frame; drops the least recently used textures over the cap.
     void poll();

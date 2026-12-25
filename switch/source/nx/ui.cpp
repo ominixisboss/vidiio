@@ -1,6 +1,7 @@
 // Drawing primitives for the Switch UI: SDL2 renderer + SDL2_ttf text.
 #include "ui.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -23,6 +24,7 @@ bool isContinuationByte(unsigned char c) { return (c & 0xC0) == 0x80; }
 bool Ui::init(SDL_Renderer* renderer) {
     renderer_ = renderer;
     if (!renderer_) return false;
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 
     if (!g_ttfInit) {
         if (TTF_Init() != 0) return false;
@@ -84,6 +86,62 @@ void Ui::rect(int x, int y, int w, int h, SDL_Color c, bool filled) {
         SDL_RenderFillRect(renderer_, &r);
     } else {
         SDL_RenderDrawRect(renderer_, &r);
+    }
+}
+
+void Ui::roundRect(int x, int y, int w, int h, int r, SDL_Color c) {
+    if (!renderer_ || w <= 0 || h <= 0) return;
+    if (r <= 0) {
+        rect(x, y, w, h, c);
+        return;
+    }
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    for (int dy = 0; dy < h; ++dy) {
+        int inset = 0;
+        const int edge = dy < h - 1 - dy ? dy : h - 1 - dy;
+        if (edge < r) {
+            const double d = static_cast<double>(r - edge) - 0.5;
+            const double v = static_cast<double>(r) * static_cast<double>(r) - d * d;
+            const int cut = r - static_cast<int>(std::sqrt(v > 0.0 ? v : 0.0));
+            inset = cut > 0 ? cut : 0;
+        }
+        SDL_Rect row{x + inset, y + dy, w - 2 * inset, 1};
+        if (row.w > 0) SDL_RenderFillRect(renderer_, &row);
+    }
+}
+
+void Ui::circle(int cx, int cy, int r, SDL_Color c) {
+    if (!renderer_ || r <= 0) return;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    for (int dy = -r; dy <= r; ++dy) {
+        const double v = static_cast<double>(r) * static_cast<double>(r) - static_cast<double>(dy) * dy;
+        const int dx = static_cast<int>(std::sqrt(v > 0.0 ? v : 0.0));
+        SDL_Rect row{cx - dx, cy + dy, 2 * dx + 1, 1};
+        SDL_RenderFillRect(renderer_, &row);
+    }
+}
+
+void Ui::triangle(int cx, int topY, int baseW, int height, SDL_Color c) {
+    if (!renderer_ || baseW <= 0 || height <= 0) return;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    for (int i = 0; i < height; ++i) {
+        const int half = static_cast<int>((static_cast<long long>(baseW) * (i + 1)) / (2LL * height));
+        SDL_Rect row{cx - half, topY + i, 2 * half + 1, 1};
+        SDL_RenderFillRect(renderer_, &row);
+    }
+}
+
+void Ui::line(int x1, int y1, int x2, int y2, int thickness, SDL_Color c) {
+    if (!renderer_) return;
+    if (thickness < 1) thickness = 1;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    const int half = thickness / 2;
+    for (int dx = -half; dx <= half; ++dx) {
+        for (int dy = -half; dy <= half; ++dy) {
+            SDL_RenderDrawLine(renderer_, x1 + dx, y1 + dy, x2 + dx, y2 + dy);
+        }
     }
 }
 

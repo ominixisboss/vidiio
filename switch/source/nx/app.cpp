@@ -14,6 +14,7 @@
 #include "core/cinemeta.h"
 #include "core/curl_http.h"
 #include "core/downloads.h"
+#include "core/favorites.h"
 #include "core/log.h"
 #include "core/progress.h"
 #include "core/strutil.h"
@@ -46,27 +47,26 @@ namespace {
 
 constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
-constexpr int kHeaderH = 72;
-constexpr int kFooterY = 654;
-constexpr int kFooterH = 66;
+constexpr int kHeaderH = 64;
+constexpr int kNavH = 74;            // Android-style bottom navigation bar
+constexpr int kContentBottom = 612;  // content stops above the hint line and nav bar
 
-constexpr int kRowsHome = 8;
-constexpr int kRowsBrowse = 8;
-constexpr int kRowsAnime = 8;
-constexpr int kRowsSearch = 7;
-constexpr int kRowsEpisodes = 7;
+constexpr int kRowsEpisodes = 5;
 constexpr int kRowsLibrary = 6;
 constexpr int kRowsDownloads = 8;
 constexpr int kRowsAddons = 8;
-constexpr int kRowsSources = 7;
+constexpr int kRowsSources = 6;
+constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
+constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
 
 constexpr float kRepeatDelay = 0.35f;
 constexpr float kRepeatRate = 0.09f;
 
 enum class Screen {
-    Boot, Home, Movies, TvShows, Anime, Search, Library, Downloads, Addons, Settings, Detail, Sources, Player
+    Boot, Home, Movies, TvShows, Anime, Search, Library, Downloads, Addons, Settings, Detail, Sources,
+    Favorites, Player
 };
 
 // Top-level sections in the header tab strip (same order as the Android phone bottom bar).
@@ -85,6 +85,82 @@ bool isSection(Screen s) {
         if (kTabs[i].screen == s) return true;
     }
     return false;
+}
+
+// One tappable area on the screen. The render pass records them every frame; a touch tap
+// walks the list backwards (last drawn = on top) and runs the action.
+enum TouchAction : int {
+    TA_None = 0,
+    TA_Nav,
+    TA_SearchBar,
+    TA_HomeCard,
+    TA_RemoveProgress,
+    TA_BrowseTab,
+    TA_BrowseCard,
+    TA_AnimeTab,
+    TA_AnimeCard,
+    TA_SearchFilter,
+    TA_SearchCard,
+    TA_DetailFavorite,
+    TA_DetailPlay,
+    TA_DetailEpisode,
+    TA_LibraryRow,
+    TA_FavFilter,
+    TA_FavCard,
+    TA_FavRemove,
+    TA_DlRow,
+    TA_AddonRow,
+    TA_SourcesCard,
+    TA_RefreshSources,
+    TA_OskKey,
+    TA_OskAction,
+    TA_PlayerToggleHud,
+    TA_PlayerPlay,
+    TA_PlayerBack,
+    TA_PlayerSubtitles,
+    TA_PlayerLock,
+    TA_PlayerBack10,
+    TA_PlayerFwd10,
+    TA_PlayerSkipIntro,
+    TA_PlayerNext,
+    TA_SubRow,
+    TA_SubClose,
+    TA_UpNextPlay,
+    TA_UpNextDismiss
+};
+
+struct TouchTarget {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    int action = TA_None;
+    int a = 0;
+    int b = 0;
+};
+
+FavoriteEntry favoriteFromItem(const MediaItem& item) {
+    FavoriteEntry e;
+    e.id = item.id;
+    e.type = (item.type == "series" || item.type == "anime") ? "series" : "movie";
+    e.name = item.name;
+    e.poster = item.poster;
+    e.releaseInfo = item.releaseInfo;
+    e.imdbRating = item.imdbRating;
+    e.description = item.description;
+    return e;
+}
+
+MediaItem mediaFromFavorite(const FavoriteEntry& f) {
+    MediaItem it;
+    it.id = f.id;
+    it.type = f.type.empty() ? "movie" : f.type;
+    it.name = f.name;
+    it.poster = f.poster;
+    it.releaseInfo = f.releaseInfo;
+    it.imdbRating = f.imdbRating;
+    it.description = f.description;
+    return it;
 }
 
 // One catalogue tab of the Movies or TV Shows sections (Cinemeta).
@@ -285,6 +361,7 @@ const char* screenName(Screen s) {
         case Screen::Settings: return "Settings";
         case Screen::Detail: return "Detail";
         case Screen::Sources: return "Sources";
+        case Screen::Favorites: return "MyList";
         case Screen::Player: return "Player";
     }
     return "?";
@@ -317,6 +394,8 @@ struct App::Impl {
     PosterCache posters;
     ProgressStore progress;
     bool progressDirty = false;
+    FavoriteStore favorites;
+    bool favoritesDirty = false;
     SDL_Texture* videoTex = nullptr;
     int videoTexW = 0;
     int videoTexH = 0;
@@ -355,15 +434,26 @@ struct App::Impl {
     std::shared_ptr<BrowseState> browseStates[2][32];
     int browseTab[2] = {0, 0};
     int browseSel[2] = {0, 0};
-    int browseScroll[2] = {0, 0};
+    int browseScroll[2] = {0, 0};  // top visible grid row
+    bool browseChipFocus[2] = {false, false};
     std::shared_ptr<AnimeState> animeStates[16];
     int animeTab = 0;
     int animeSel = 0;
     int animeScroll = 0;
+    bool animeChipFocus = false;
 
-    // Home: Continue Watching from the watch-progress store.
-    int continueSel = 0;
-    int continueScroll = 0;
+    // Home shelves, in Android order: 0 hero, 1 Continue Watching, 2 Popular Movies,
+    // 3 Popular TV Shows, 4 Trending Anime, 5 My List.
+    int homeRowKind = 0;
+    int homeSel[6] = {0, 0, 0, 0, 0, 0};
+    int homeScroll[6] = {0, 0, 0, 0, 0, 0};
+    float homeViewY = 0.0f;
+
+    // My List (Favorites) screen.
+    int favSel = 0;
+    int favScroll = 0;
+    int favFilter = 0;  // 0 All, 1 Movies, 2 TV Shows
+    bool favChipFocus = false;
 
     // Anime -> Cinemeta matching runs in a worker thread.
     std::shared_ptr<ResolveState> resolveState;
@@ -375,6 +465,7 @@ struct App::Impl {
     int searchFilter = 0;  // 0 All, 1 Movies, 2 TV Shows, 3 Anime
     int searchSel = 0;
     int searchScroll = 0;
+    bool searchChipFocus = false;
     bool searchAutoOpened = false;
 
     // In-app on-screen keyboard: fallback when the system keyboard (swkbd) cannot open.
@@ -416,8 +507,27 @@ struct App::Impl {
     std::string playerError;
     int volume = 100;
     bool showHud = true;
+    bool playerLocked = false;  // screen lock: ignore every control except the unlock gesture
+    float unlockHold = 0.0f;    // seconds the unlock gesture has been held
     float eofTimer = 0.0f;
     Screen playerReturn = Screen::Sources;
+
+    // Touch input (SDL_FINGER events from the Switch touchscreen, handheld mode).
+    std::vector<TouchTarget> touchTargets;
+    bool touchActive = false;
+    bool touchMoved = false;
+    float touchStartX = 0.0f;
+    float touchStartY = 0.0f;
+    float touchLastX = 0.0f;
+    float touchLastY = 0.0f;
+    Uint32 touchDownMs = 0;
+    float swipeAccX = 0.0f;
+    float swipeAccY = 0.0f;
+    int pendingSwipeX = 0;
+    int pendingSwipeY = 0;
+    bool tapPending = false;
+    float tapX = 0.0f;
+    float tapY = 0.0f;
 
     // Torrent streaming: TorrentStream -> local HTTP Range server -> mpv
     bool torrentActive = false;
@@ -497,6 +607,22 @@ struct App::Impl {
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
     void goToNextEpisode();
 
+    // Favorites, Continue Watching removal and home shelves.
+    void saveFavoritesNow();
+    void toggleFavorite(const MediaItem& item);
+    void removeProgressEntry(const std::string& key);
+    void openProgressEntry(const ProgressEntry& e);
+    MediaItem currentTitleItem() const;
+    bool homeShelfAvailable(int kind) const;
+    std::vector<MediaItem> homeShelfItems(int kind);
+    std::vector<SearchResult> visibleSearchResults() const;
+
+    // Touch input.
+    void registerTouch(int x, int y, int w, int h, int action, int a = 0, int b = 0);
+    void handleTap(float x, float y);
+    void applySwipe(int sx, int sy);
+    void oskActivate(int row, int col);
+
     // Input helpers
     void openPad();
     bool pressed(SDL_GameControllerButton b);
@@ -507,13 +633,21 @@ struct App::Impl {
     // Drawing helpers
     std::string fit(const std::string& s, int maxW, int size, bool bold = false);
     int activeTabIndex() const;
-    void drawHeader();
-    void drawFooter(const std::string& hints, SDL_Color color = colors::textDim);
-    void drawItemRow(const MediaItem& it, bool selected, int y, bool tagType);
-    void drawTabStrip(const std::vector<std::string>& labels, int active, int y, int size = 22);
+    void drawNavBar();
+    void drawNavIcon(int idx, int cx, int cy, SDL_Color c);
+    void drawHeader(const std::string& title, bool homeLogo);
+    void drawHint(const std::string& hints);
+    void drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
+                        int b);
+    void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, int x0, int y0, int cols,
+                        int visibleRows, int cardW, int cardH, int gapX, int gapY, int action, int param);
+    void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action);
+    void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
     void renderHome();
+    void renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index);
+    void renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot);
     void renderBrowse(int kind);
     void renderAnime();
     void renderLibrary();
@@ -523,6 +657,7 @@ struct App::Impl {
     void renderDetail();
     void renderAddons();
     void renderSources();
+    void renderFavorites();
     void renderOsk();
     void renderPlayer();
 };
@@ -550,6 +685,7 @@ bool App::Impl::init() {
     }
 
     progress.load(kProgressPath);
+    favorites.load(kFavoritesPath);
     vidiio::downloads::init();
     openPad();
     screen = Screen::Boot;
@@ -578,12 +714,61 @@ void App::Impl::handleEvent(const SDL_Event& ev) {
                 applog::info("input", "controller removed");
             }
         }
+    } else if (ev.type == SDL_FINGERDOWN) {
+        touchActive = true;
+        touchMoved = false;
+        touchStartX = touchLastX = ev.tfinger.x * kScreenW;
+        touchStartY = touchLastY = ev.tfinger.y * kScreenH;
+        touchDownMs = SDL_GetTicks();
+        swipeAccX = 0.0f;
+        swipeAccY = 0.0f;
+        pendingSwipeX = 0;
+        pendingSwipeY = 0;
+    } else if (ev.type == SDL_FINGERMOTION) {
+        if (!touchActive) return;
+        const float tx = ev.tfinger.x * kScreenW;
+        const float ty = ev.tfinger.y * kScreenH;
+        const float dx = tx - touchLastX;
+        const float dy = ty - touchLastY;
+        touchLastX = tx;
+        touchLastY = ty;
+        if (std::fabs(tx - touchStartX) > 18.0f || std::fabs(ty - touchStartY) > 18.0f) touchMoved = true;
+        if (touchMoved) {
+            swipeAccX += dx;
+            swipeAccY += dy;
+            while (swipeAccX >= 90.0f) {
+                ++pendingSwipeX;
+                swipeAccX -= 90.0f;
+            }
+            while (swipeAccX <= -90.0f) {
+                --pendingSwipeX;
+                swipeAccX += 90.0f;
+            }
+            while (swipeAccY >= 90.0f) {
+                ++pendingSwipeY;
+                swipeAccY -= 90.0f;
+            }
+            while (swipeAccY <= -90.0f) {
+                --pendingSwipeY;
+                swipeAccY += 90.0f;
+            }
+        }
+    } else if (ev.type == SDL_FINGERUP) {
+        if (!touchActive) return;
+        touchActive = false;
+        const Uint32 heldMs = SDL_GetTicks() - touchDownMs;
+        if (!touchMoved && heldMs < 700 && !(screen == Screen::Player && playerLocked)) {
+            tapPending = true;
+            tapX = touchLastX;
+            tapY = touchLastY;
+        }
     }
 }
 
 void App::Impl::shutdown() {
     applog::info("app", "shutting down");
     saveProgressNow(true);
+    saveFavoritesNow();
     stopTorrent();
     joinAll();
     vidiio::downloads::shutdown();
@@ -953,17 +1138,759 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
 
 void App::Impl::openItem(const MediaItem& item) {
     applog::info("app", "open " + item.type + " " + item.id + " \"" + item.name + "\"");
-    if (item.type == "series") {
-        detailReturn = screen;
-        detailItem = item;
-        detailSel = 0;
-        detailScroll = 0;
-        screen = Screen::Detail;
-        startEpisodes(item.id);
+    // Like the Android app, every title opens a details page first (with the favorite button);
+    // movies go on to sources from there, series pick an episode.
+    detailReturn = screen;
+    detailItem = item;
+    detailSel = 0;
+    detailScroll = 0;
+    detailState.reset();
+    screen = Screen::Detail;
+    if (item.type == "series") startEpisodes(item.id);
+}
+
+void App::Impl::saveFavoritesNow() {
+    if (!favoritesDirty) return;
+    if (favorites.save(kFavoritesPath)) favoritesDirty = false;
+}
+
+void App::Impl::toggleFavorite(const MediaItem& item) {
+    if (item.id.empty()) return;
+    if (favorites.has(item.id)) {
+        favorites.remove(item.id);
     } else {
-        sourcesReturn = screen;
+        FavoriteEntry e = favoriteFromItem(item);
+        favorites.add(e, nowEpoch());
+    }
+    favoritesDirty = true;
+    saveFavoritesNow();
+}
+
+void App::Impl::removeProgressEntry(const std::string& key) {
+    if (key.empty()) return;
+    progress.remove(key);
+    if (progress.save(kProgressPath)) progressDirty = false;
+    applog::info("progress", "removed from Continue Watching: " + key);
+}
+
+void App::Impl::openProgressEntry(const ProgressEntry& e) {
+    std::string seriesId;
+    int season = 0, episode = 0;
+    if (parseEpisodeKey(e.key, seriesId, season, episode)) {
+        // Load the series' episode list in the background so Up Next and Skip Intro work.
+        detailItem = MediaItem();
+        detailItem.id = seriesId;
+        detailItem.type = "series";
+        detailItem.name = e.title;
+        detailState.reset();
+        startEpisodes(seriesId);
+        sourcesReturn = Screen::Home;
         screen = Screen::Sources;
-        startSources("movie", item.id, item.name);
+        startSources("series", e.key, e.title, season, episode);
+    } else if (!e.key.empty()) {
+        detailItem = MediaItem();
+        detailItem.id = e.key;
+        detailItem.type = "movie";
+        detailItem.name = e.title;
+        sourcesReturn = Screen::Home;
+        screen = Screen::Sources;
+        startSources("movie", e.key, e.title);
+    }
+}
+
+MediaItem App::Impl::currentTitleItem() const {
+    MediaItem it = detailItem;
+    if (sourceType == "movie") {
+        if (it.id != sourceId) {
+            it = MediaItem();
+            it.id = sourceId;
+            it.name = sourceTitle;
+        }
+        it.type = "movie";
+    } else {
+        const std::string sid = sourceId.substr(0, sourceId.find(':'));
+        if (it.id != sid) {
+            it = MediaItem();
+            it.id = sid;
+            it.name = sourceTitle;
+        }
+        it.type = "series";
+    }
+    if (it.name.empty()) it.name = sourceTitle;
+    return it;
+}
+
+bool App::Impl::homeShelfAvailable(int kind) const {
+    if (kind == 1) return progress.size() > 0;
+    if (kind == 2 || kind == 0) {
+        std::shared_ptr<BrowseState> st = browseStates[0][0];
+        if (!st) return false;
+        std::lock_guard<std::mutex> lk(st->m);
+        return !st->items.empty();
+    }
+    if (kind == 3) {
+        std::shared_ptr<BrowseState> st = browseStates[1][0];
+        if (!st) return false;
+        std::lock_guard<std::mutex> lk(st->m);
+        return !st->items.empty();
+    }
+    if (kind == 4) {
+        std::shared_ptr<AnimeState> st = animeStates[0];
+        if (!st) return false;
+        std::lock_guard<std::mutex> lk(st->m);
+        return !st->items.empty();
+    }
+    if (kind == 5) return favorites.size() > 0;
+    return false;
+}
+
+std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
+    std::vector<MediaItem> out;
+    if (kind == 1) {
+        for (const ProgressEntry& e : progress.recent(20)) {
+            MediaItem it;
+            it.id = e.key;
+            it.name = e.title.empty() ? e.key : e.title;
+            std::string sid;
+            int s = 0, ep = 0;
+            if (parseEpisodeKey(e.key, sid, s, ep)) {
+                it.type = "series";
+                it.name += " " + upnext::seasonEpisodeCode(s, ep);
+            } else {
+                it.type = "movie";
+            }
+            it.releaseInfo = "Resume " + fmtTime(e.positionSec) + " / " + fmtTime(e.durationSec);
+            out.push_back(std::move(it));
+        }
+        return out;
+    }
+    if (kind == 0 || kind == 2) {
+        std::shared_ptr<BrowseState> st = browseStates[0][0];
+        if (st) {
+            std::lock_guard<std::mutex> lk(st->m);
+            const size_t want = kind == 0 ? 5u : 20u;
+            const size_t n = std::min(want, st->items.size());
+            out.assign(st->items.begin(), st->items.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+    } else if (kind == 3) {
+        std::shared_ptr<BrowseState> st = browseStates[1][0];
+        if (st) {
+            std::lock_guard<std::mutex> lk(st->m);
+            const size_t n = std::min<size_t>(20, st->items.size());
+            out.assign(st->items.begin(), st->items.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+    } else if (kind == 4) {
+        std::shared_ptr<AnimeState> st = animeStates[0];
+        if (st) {
+            std::lock_guard<std::mutex> lk(st->m);
+            const size_t n = std::min<size_t>(20, st->items.size());
+            for (size_t i = 0; i < n; ++i) out.push_back(animeAsRow(st->items[i]));
+        }
+    } else if (kind == 5) {
+        for (const FavoriteEntry& f : favorites.recent()) out.push_back(mediaFromFavorite(f));
+    }
+    return out;
+}
+
+std::vector<SearchResult> App::Impl::visibleSearchResults() const {
+    std::vector<SearchResult> visible;
+    std::shared_ptr<SearchState> st = searchState;
+    if (!st) return visible;
+    std::lock_guard<std::mutex> lk(st->m);
+    visible.reserve(st->results.size());
+    for (const SearchResult& r : st->results) {
+        if (searchFilter == 0 ||
+            (searchFilter == 1 && !r.anime && r.item.type == "movie") ||
+            (searchFilter == 2 && !r.anime && r.item.type == "series") ||
+            (searchFilter == 3 && r.anime)) {
+            visible.push_back(r);
+        }
+    }
+    return visible;
+}
+
+void App::Impl::registerTouch(int x, int y, int w, int h, int action, int a, int b) {
+    TouchTarget t;
+    t.x = x;
+    t.y = y;
+    t.w = w;
+    t.h = h;
+    t.action = action;
+    t.a = a;
+    t.b = b;
+    touchTargets.push_back(t);
+}
+
+void App::Impl::oskActivate(int row, int col) {
+    if (row < 0) return;
+    if (row < kOskLetterRows) {
+        if (col >= 0 && col < oskRowLen(row) && oskText.size() < 80) {
+            oskText.push_back(kOskRows[row][col]);
+        }
+        return;
+    }
+    if (col < 0 || col >= kOskActionCount) return;
+    switch (col) {
+        case 0:
+            if (oskText.size() < 80) oskText.push_back(' ');
+            break;
+        case 1:
+            if (!oskText.empty()) oskText.pop_back();
+            break;
+        case 2:
+            oskText.clear();
+            break;
+        case 3: {
+            const std::string q = strutil::trim(oskText);
+            if (!q.empty()) {
+                oskOpen = false;
+                searchQuery = q;
+                searchFilter = 0;
+                searchSel = 0;
+                searchScroll = 0;
+                startSearch(q);
+                screen = Screen::Search;
+            }
+            break;
+        }
+        default:
+            oskOpen = false;
+            break;
+    }
+}
+
+void App::Impl::handleTap(float tx, float ty) {
+    const int x = static_cast<int>(tx);
+    const int y = static_cast<int>(ty);
+    if (x < 0 || y < 0 || x >= kScreenW || y >= kScreenH) return;
+    if (screen == Screen::Player && playerLocked) return;
+    for (int i = static_cast<int>(touchTargets.size()) - 1; i >= 0; --i) {
+        const TouchTarget& t = touchTargets[static_cast<size_t>(i)];
+        if (x < t.x || y < t.y || x >= t.x + t.w || y >= t.y + t.h) continue;
+        if (oskOpen) {
+            if (t.action == TA_OskKey) oskActivate(t.a, t.b);
+            else if (t.action == TA_OskAction) oskActivate(kOskLetterRows, t.a);
+            return;
+        }
+        switch (t.action) {
+            case TA_Nav:
+                enterSection(t.a);
+                return;
+            case TA_SearchBar:
+                openSearchKeyboard();
+                return;
+            case TA_HomeCard: {
+                // a = index in the shelf (or hero slide), b = shelf kind (0..5).
+                const int kind = t.b;
+                const int idx = t.a;
+                if (kind == 1) {
+                    std::vector<ProgressEntry> recent = progress.recent(20);
+                    if (idx >= 0 && idx < static_cast<int>(recent.size())) {
+                        homeSel[1] = idx;
+                        openProgressEntry(recent[static_cast<size_t>(idx)]);
+                    }
+                } else if (kind >= 0 && kind < 6) {
+                    std::vector<MediaItem> items = homeShelfItems(kind);
+                    if (idx >= 0 && idx < static_cast<int>(items.size())) {
+                        homeRowKind = kind;
+                        homeSel[kind] = idx;
+                        openItem(items[static_cast<size_t>(idx)]);
+                    }
+                }
+                return;
+            }
+            case TA_RemoveProgress: {
+                std::vector<ProgressEntry> recent = progress.recent(20);
+                if (t.a >= 0 && t.a < static_cast<int>(recent.size())) {
+                    removeProgressEntry(recent[static_cast<size_t>(t.a)].key);
+                    hudNotice = "Removed from Continue Watching";
+                    hudNoticeTimer = 2.5f;
+                }
+                return;
+            }
+            case TA_BrowseTab: {
+                const int kind = screen == Screen::Movies ? 0 : (screen == Screen::TvShows ? 1 : -1);
+                if (kind < 0) return;
+                const int tabCount = kind == 0 ? kMovieTabCount : kSeriesTabCount;
+                if (t.a >= 0 && t.a < tabCount) {
+                    browseTab[kind] = t.a;
+                    browseSel[kind] = 0;
+                    browseScroll[kind] = 0;
+                    browseChipFocus[kind] = false;
+                    ensureSection(screen);
+                }
+                return;
+            }
+            case TA_BrowseCard: {
+                const int kind = screen == Screen::Movies ? 0 : (screen == Screen::TvShows ? 1 : -1);
+                if (kind < 0) return;
+                std::shared_ptr<BrowseState> st = browseStates[kind][browseTab[kind]];
+                if (!st) return;
+                MediaItem item;
+                {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    if (t.a >= 0 && t.a < static_cast<int>(st->items.size())) {
+                        item = st->items[static_cast<size_t>(t.a)];
+                    }
+                }
+                if (item.id.empty()) return;
+                browseSel[kind] = t.a;
+                openItem(item);
+                return;
+            }
+            case TA_AnimeTab: {
+                if (t.a >= 0 && t.a < kAnimeTabCount) {
+                    animeTab = t.a;
+                    animeSel = 0;
+                    animeScroll = 0;
+                    animeChipFocus = false;
+                    ensureSection(Screen::Anime);
+                }
+                return;
+            }
+            case TA_AnimeCard: {
+                std::shared_ptr<AnimeState> st = animeStates[animeTab];
+                AnimeItem picked;
+                if (st) {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    if (t.a >= 0 && t.a < static_cast<int>(st->items.size())) {
+                        picked = st->items[static_cast<size_t>(t.a)];
+                    }
+                }
+                if (picked.id > 0) {
+                    animeSel = t.a;
+                    startResolveAnime(picked);
+                }
+                return;
+            }
+            case TA_SearchFilter: {
+                if (t.a >= 0 && t.a < kSearchFilterCount) {
+                    searchFilter = t.a;
+                    searchSel = 0;
+                    searchScroll = 0;
+                    searchChipFocus = false;
+                }
+                return;
+            }
+            case TA_SearchCard: {
+                const std::vector<SearchResult> vis = visibleSearchResults();
+                if (t.a >= 0 && t.a < static_cast<int>(vis.size())) {
+                    searchSel = t.a;
+                    handleSearchResult(vis[static_cast<size_t>(t.a)]);
+                }
+                return;
+            }
+            case TA_DetailFavorite: {
+                toggleFavorite(detailItem);
+                hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
+                hudNoticeTimer = 2.0f;
+                return;
+            }
+            case TA_DetailPlay: {
+                if (detailItem.type == "series") {
+                    std::shared_ptr<DetailState> st = detailState;
+                    Episode ep;
+                    bool ok = false;
+                    if (st) {
+                        std::lock_guard<std::mutex> lk(st->m);
+                        if (!st->episodes.empty()) {
+                            const int sel = std::max(0, std::min(static_cast<int>(st->episodes.size()) - 1, detailSel));
+                            ep = st->episodes[static_cast<size_t>(sel)];
+                            ok = true;
+                        }
+                    }
+                    if (ok && !detailItem.id.empty()) {
+                        sourcesReturn = Screen::Detail;
+                        screen = Screen::Sources;
+                        startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
+                                     detailItem.name, ep.season, ep.episode, ep.name);
+                    }
+                } else if (!detailItem.id.empty()) {
+                    sourcesReturn = Screen::Detail;
+                    screen = Screen::Sources;
+                    startSources("movie", detailItem.id, detailItem.name);
+                }
+                return;
+            }
+            case TA_DetailEpisode: {
+                std::shared_ptr<DetailState> st = detailState;
+                Episode ep;
+                bool ok = false;
+                if (st) {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    if (t.a >= 0 && t.a < static_cast<int>(st->episodes.size())) {
+                        ep = st->episodes[static_cast<size_t>(t.a)];
+                        ok = true;
+                    }
+                }
+                if (!ok || detailItem.id.empty()) return;
+                detailSel = t.a;
+                sourcesReturn = Screen::Detail;
+                screen = Screen::Sources;
+                startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
+                             detailItem.name, ep.season, ep.episode, ep.name);
+                return;
+            }
+            case TA_LibraryRow: {
+                if (t.a == 0) {
+                    favSel = 0;
+                    favScroll = 0;
+                    favFilter = 0;
+                    favChipFocus = false;
+                    screen = Screen::Favorites;
+                } else if (t.a == 1) {
+                    dlSel = 0;
+                    dlScroll = 0;
+                    refreshDownloads();
+                    dlRefreshTimer = 0.4f;
+                    screen = Screen::Downloads;
+                } else if (t.a == 2) {
+                    addonsSel = 0;
+                    addonsScroll = 0;
+                    screen = Screen::Addons;
+                } else {
+                    screen = Screen::Settings;
+                }
+                return;
+            }
+            case TA_FavFilter: {
+                if (t.a >= 0 && t.a < 3) {
+                    favFilter = t.a;
+                    favSel = 0;
+                    favScroll = 0;
+                    favChipFocus = false;
+                }
+                return;
+            }
+            case TA_FavCard: {
+                std::vector<FavoriteEntry> filtered;
+                for (const FavoriteEntry& f : favorites.recent()) {
+                    if (favFilter == 1 && f.type != "movie") continue;
+                    if (favFilter == 2 && f.type == "movie") continue;
+                    filtered.push_back(f);
+                }
+                if (t.a >= 0 && t.a < static_cast<int>(filtered.size())) {
+                    favSel = t.a;
+                    openItem(mediaFromFavorite(filtered[static_cast<size_t>(t.a)]));
+                }
+                return;
+            }
+            case TA_FavRemove: {
+                std::vector<FavoriteEntry> filtered;
+                for (const FavoriteEntry& f : favorites.recent()) {
+                    if (favFilter == 1 && f.type != "movie") continue;
+                    if (favFilter == 2 && f.type == "movie") continue;
+                    filtered.push_back(f);
+                }
+                const int idx = t.a >= 0 ? t.a : favSel;
+                if (idx >= 0 && idx < static_cast<int>(filtered.size())) {
+                    favorites.remove(filtered[static_cast<size_t>(idx)].id);
+                    favoritesDirty = true;
+                    saveFavoritesNow();
+                    hudNotice = "Removed from My List";
+                    hudNoticeTimer = 2.0f;
+                }
+                return;
+            }
+            case TA_DlRow: {
+                if (t.a >= 0 && t.a < static_cast<int>(dlEntries.size())) {
+                    dlSel = t.a;
+                    const DownloadEntry e = dlEntries[static_cast<size_t>(t.a)];
+                    if (e.state == DownloadState::Done) {
+                        if (!e.filePath.empty()) beginPlayLocal(e.filePath, e.title);
+                    } else if (e.state == DownloadState::Downloading || e.state == DownloadState::Queued) {
+                        if (vidiio::downloads::pause(e.id)) {
+                            hudNotice = "Download paused";
+                            hudNoticeTimer = 2.5f;
+                        }
+                    } else if (vidiio::downloads::resume(e.id)) {
+                        hudNotice = "Download resumed";
+                        hudNoticeTimer = 2.5f;
+                    }
+                    refreshDownloads();
+                }
+                return;
+            }
+            case TA_AddonRow: {
+                if (t.a >= 0 && t.a < static_cast<int>(addons.size())) {
+                    addonsSel = t.a;
+                    addons[static_cast<size_t>(t.a)].enabled = !addons[static_cast<size_t>(t.a)].enabled;
+                }
+                return;
+            }
+            case TA_SourcesCard: {
+                std::shared_ptr<SourcesState> st = sourcesState;
+                StreamSource src;
+                bool ok = false;
+                if (st) {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    if (t.a >= 0 && t.a < static_cast<int>(st->sources.size())) {
+                        src = st->sources[static_cast<size_t>(t.a)];
+                        ok = true;
+                    }
+                }
+                if (ok && !src.url.empty()) {
+                    sourcesSel = t.a;
+                    if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
+                    else beginPlay(src);
+                }
+                return;
+            }
+            case TA_RefreshSources:
+                autoPlayNextSource = false;
+                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
+                return;
+            case TA_PlayerToggleHud:
+                if (subMenuOpen) {
+                    subMenuOpen = false;
+                    return;
+                }
+                showHud = !showHud;
+                return;
+            case TA_PlayerPlay:
+                player.togglePause();
+                showHud = true;
+                return;
+            case TA_PlayerBack:
+                saveProgressNow(true);
+                autoPlayNextSource = false;
+                upNext.stop();
+                skipIntro.reset();
+                player.stop();
+                stopTorrent();
+                screen = playerReturn;
+                return;
+            case TA_PlayerSubtitles: {
+                subMenuOpen = true;
+                subMenuSel = subtitleIndex + 1;
+                subMenuScroll = std::max(0, subMenuSel - 7);
+                showHud = true;
+                if (subtitleTracks.empty() && subtitleState) {
+                    bool done = false;
+                    {
+                        std::lock_guard<std::mutex> lk(subtitleState->m);
+                        done = subtitleState->done;
+                    }
+                    if (done) {
+                        hudNotice = "No subtitles found for this stream";
+                        hudNoticeTimer = 3.0f;
+                    }
+                }
+                return;
+            }
+            case TA_PlayerLock:
+                playerLocked = true;
+                showHud = false;
+                subMenuOpen = false;
+                unlockHold = 0.0f;
+                pendingSwipeX = 0;
+                pendingSwipeY = 0;
+                tapPending = false;
+                applog::info("play", "screen locked (touch)");
+                return;
+            case TA_PlayerBack10:
+                player.seekRelative(-10.0);
+                showHud = true;
+                return;
+            case TA_PlayerFwd10:
+                player.seekRelative(10.0);
+                showHud = true;
+                return;
+            case TA_PlayerSkipIntro:
+                if (skipIntro.visible()) {
+                    player.seekAbsolute(skipIntro.skip(player.position(), player.duration()));
+                    hudNotice = "Skipped intro";
+                    hudNoticeTimer = 2.0f;
+                }
+                return;
+            case TA_PlayerNext:
+                goToNextEpisode();
+                return;
+            case TA_SubRow:
+                applySubtitle(t.a - 1);
+                subMenuOpen = false;
+                hudNotice = "Subtitles: " + subtitleLabel;
+                hudNoticeTimer = 3.0f;
+                return;
+            case TA_SubClose:
+                subMenuOpen = false;
+                return;
+            case TA_UpNextPlay:
+                goToNextEpisode();
+                return;
+            case TA_UpNextDismiss:
+                upNext.dismiss();
+                hudNotice = "Up Next cancelled";
+                hudNoticeTimer = 3.0f;
+                return;
+            default:
+                return;
+        }
+    }
+}
+
+void App::Impl::applySwipe(int sx, int sy) {
+    if (oskOpen) return;
+    if (screen == Screen::Player) {
+        if (playerLocked || subMenuOpen) return;
+        if (sx != 0) {
+            player.seekRelative(sx > 0 ? 10.0 : -10.0);
+            showHud = true;
+        }
+        return;
+    }
+    const int dirX = sx > 0 ? 1 : (sx < 0 ? -1 : 0);
+    const int dirY = sy > 0 ? 1 : (sy < 0 ? -1 : 0);
+    switch (screen) {
+        case Screen::Home: {
+            std::vector<int> avail;
+            for (int k = 0; k < 6; ++k) {
+                if (homeShelfAvailable(k)) avail.push_back(k);
+            }
+            if (avail.empty()) break;
+            if (dirY != 0) {
+                auto it = std::find(avail.begin(), avail.end(), homeRowKind);
+                int idx = static_cast<int>(it - avail.begin());
+                idx = std::max(0, std::min(static_cast<int>(avail.size()) - 1, idx + dirY));
+                homeRowKind = avail[static_cast<size_t>(idx)];
+            }
+            if (dirX != 0) {
+                const int count = static_cast<int>(homeShelfItems(homeRowKind).size());
+                if (count > 0) {
+                    homeSel[homeRowKind] = std::max(0, std::min(count - 1, homeSel[homeRowKind] + dirX));
+                }
+            }
+            break;
+        }
+        case Screen::Movies:
+        case Screen::TvShows: {
+            const int kind = screen == Screen::Movies ? 0 : 1;
+            const int tabCount = kind == 0 ? kMovieTabCount : kSeriesTabCount;
+            std::shared_ptr<BrowseState> st = browseStates[kind][browseTab[kind]];
+            int count = 0;
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->m);
+                count = static_cast<int>(st->items.size());
+            }
+            if (browseChipFocus[kind] && dirX != 0) {
+                browseTab[kind] = (browseTab[kind] + (dirX > 0 ? 1 : tabCount - 1)) % tabCount;
+                browseSel[kind] = 0;
+                browseScroll[kind] = 0;
+                browseChipFocus[kind] = false;
+                ensureSection(screen);
+                break;
+            }
+            if (count <= 0) break;
+            if (dirY != 0) {
+                const int nsel = browseSel[kind] + dirY * kGridCols;
+                if (nsel < 0) browseChipFocus[kind] = true;
+                else browseSel[kind] = std::max(0, std::min(count - 1, nsel));
+            }
+            if (dirX != 0) browseSel[kind] = std::max(0, std::min(count - 1, browseSel[kind] + dirX));
+            break;
+        }
+        case Screen::Anime: {
+            std::shared_ptr<AnimeState> st = animeStates[animeTab];
+            int count = 0;
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->m);
+                count = static_cast<int>(st->items.size());
+            }
+            if (animeChipFocus && dirX != 0) {
+                animeTab = (animeTab + (dirX > 0 ? 1 : kAnimeTabCount - 1)) % kAnimeTabCount;
+                animeSel = 0;
+                animeScroll = 0;
+                animeChipFocus = false;
+                ensureSection(Screen::Anime);
+                break;
+            }
+            if (count <= 0) break;
+            if (dirY != 0) {
+                const int nsel = animeSel + dirY * kGridCols;
+                if (nsel < 0) animeChipFocus = true;
+                else animeSel = std::max(0, std::min(count - 1, nsel));
+            }
+            if (dirX != 0) animeSel = std::max(0, std::min(count - 1, animeSel + dirX));
+            break;
+        }
+        case Screen::Search: {
+            const int count = static_cast<int>(visibleSearchResults().size());
+            if (searchChipFocus && dirX != 0) {
+                searchFilter = (searchFilter + (dirX > 0 ? 1 : kSearchFilterCount - 1)) % kSearchFilterCount;
+                searchSel = 0;
+                searchScroll = 0;
+                searchChipFocus = false;
+                break;
+            }
+            if (count <= 0) break;
+            if (dirY != 0) {
+                const int nsel = searchSel + dirY * kGridCols;
+                if (nsel < 0) searchChipFocus = true;
+                else searchSel = std::max(0, std::min(count - 1, nsel));
+            }
+            if (dirX != 0) searchSel = std::max(0, std::min(count - 1, searchSel + dirX));
+            break;
+        }
+        case Screen::Favorites: {
+            std::vector<FavoriteEntry> filtered;
+            for (const FavoriteEntry& f : favorites.recent()) {
+                if (favFilter == 1 && f.type != "movie") continue;
+                if (favFilter == 2 && f.type == "movie") continue;
+                filtered.push_back(f);
+            }
+            const int count = static_cast<int>(filtered.size());
+            if (favChipFocus && dirX != 0) {
+                favFilter = (favFilter + (dirX > 0 ? 1 : 2)) % 3;
+                favSel = 0;
+                favScroll = 0;
+                favChipFocus = false;
+                break;
+            }
+            if (count <= 0) break;
+            if (dirY != 0) {
+                const int nsel = favSel + dirY * kGridCols;
+                if (nsel < 0) favChipFocus = true;
+                else favSel = std::max(0, std::min(count - 1, nsel));
+            }
+            if (dirX != 0) favSel = std::max(0, std::min(count - 1, favSel + dirX));
+            break;
+        }
+        case Screen::Detail: {
+            if (detailItem.type != "series") break;
+            std::shared_ptr<DetailState> st = detailState;
+            int count = 0;
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->m);
+                count = static_cast<int>(st->episodes.size());
+            }
+            if (dirY != 0 && count > 0) moveSel(detailSel, detailScroll, count, dirY, kRowsEpisodes);
+            break;
+        }
+        case Screen::Sources: {
+            std::shared_ptr<SourcesState> st = sourcesState;
+            int count = 0;
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->m);
+                count = static_cast<int>(st->sources.size());
+            }
+            if (dirY != 0 && count > 0) moveSel(sourcesSel, sourcesScroll, count, dirY, kRowsSources);
+            break;
+        }
+        case Screen::Downloads:
+            if (dirY != 0 && !dlEntries.empty()) {
+                moveSel(dlSel, dlScroll, static_cast<int>(dlEntries.size()), dirY, kRowsDownloads);
+            }
+            break;
+        case Screen::Addons:
+            if (dirY != 0 && !addons.empty()) {
+                moveSel(addonsSel, addonsScroll, static_cast<int>(addons.size()), dirY, kRowsAddons);
+            }
+            break;
+        case Screen::Library:
+            if (dirY != 0) moveSel(librarySel, libraryScroll, 4, dirY, kRowsLibrary);
+            break;
+        default:
+            break;
     }
 }
 
@@ -992,6 +1919,8 @@ void App::Impl::beginPlay(const StreamSource& src) {
         playerSub += src.quality;
     }
     showHud = true;
+    playerLocked = false;
+    unlockHold = 0.0f;
     eofTimer = 0.0f;
     hudNotice.clear();
     hudNoticeTimer = 0.0f;
@@ -1057,6 +1986,8 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     playerSub = src.sourceName.empty() ? std::string("Torrent") : "Torrent · " + src.sourceName;
     if (!src.quality.empty()) playerSub += " · " + src.quality;
     showHud = true;
+    playerLocked = false;
+    unlockHold = 0.0f;
     eofTimer = 0.0f;
     hudNotice.clear();
     hudNoticeTimer = 0.0f;
@@ -1112,6 +2043,8 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     playerTitle = title;
     playerSub = "Downloaded";
     showHud = true;
+    playerLocked = false;
+    unlockHold = 0.0f;
     eofTimer = 0.0f;
     hudNotice.clear();
     hudNoticeTimer = 0.0f;
@@ -1360,6 +2293,20 @@ void App::Impl::update(float dt) {
     reapTasks();
     syncSourceEpisodes();
 
+    // Touch: run the pending tap on the targets drawn last frame, then any drag steps.
+    if (tapPending) {
+        tapPending = false;
+        handleTap(tapX, tapY);
+    }
+    if (pendingSwipeX != 0 || pendingSwipeY != 0) {
+        const int sx = -pendingSwipeX;
+        const int sy = -pendingSwipeY;
+        pendingSwipeX = 0;
+        pendingSwipeY = 0;
+        applySwipe(sx, sy);
+    }
+    if (favoritesDirty) saveFavoritesNow();
+
     if (pad && !SDL_GameControllerGetAttached(pad)) {
         SDL_GameControllerClose(pad);
         pad = nullptr;
@@ -1393,21 +2340,23 @@ void App::Impl::update(float dt) {
     bool x = pressed(SDL_CONTROLLER_BUTTON_Y);   // physical X: search / subtitles / download
     bool y = pressed(SDL_CONTROLLER_BUTTON_X);   // physical Y: secondary action
     const bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
-    const bool lb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-    const bool rb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+    const bool minus = pressed(SDL_CONTROLLER_BUTTON_BACK);  // physical Minus button
+    bool lb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    bool rb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
 
     if (inputLockTimer > 0.0f) {
         // The on-screen keyboard was just closed: ignore buttons until they are released.
         inputLockTimer -= dt;
         a = b = x = y = false;
     }
-    if (a || b || x || y || plus || lb || rb) {
+    if (a || b || x || y || plus || minus || lb || rb) {
         std::string buttons;
         if (a) buttons += "A";
         if (b) buttons += "B";
         if (x) buttons += "X";
         if (y) buttons += "Y";
         if (plus) buttons += "Plus";
+        if (minus) buttons += "Minus";
         if (lb) buttons += "LB";
         if (rb) buttons += "RB";
         applog::info("input", std::string("screen=") + screenName(screen) + " button=" + buttons);
@@ -1502,7 +2451,7 @@ void App::Impl::update(float dt) {
     }
 
     if (oskOpen) {
-        // In-app on-screen keyboard: type with the controller only.
+        // In-app on-screen keyboard: controller or touch.
         const int rowLen = oskRowLen(oskRow);
         if (oskCol >= rowLen) oskCol = rowLen - 1;
         if (oskCol < 0) oskCol = 0;
@@ -1515,46 +2464,39 @@ void App::Impl::update(float dt) {
             const int len = oskRowLen(oskRow);
             oskCol = (oskCol + (stepX > 0 ? 1 : len - 1)) % len;
         }
-        if (b) {
-            oskOpen = false;
-        } else if (x) {
+        if (b) oskOpen = false;
+        else if (x) {
             if (!oskText.empty()) oskText.pop_back();
         } else if (y) {
             if (oskText.size() < 80) oskText.push_back(' ');
         } else if (a) {
-            if (oskRow < kOskLetterRows) {
-                if (oskText.size() < 80) oskText.push_back(kOskRows[oskRow][oskCol]);
-            } else {
-                switch (oskCol) {
-                    case 0:
-                        if (oskText.size() < 80) oskText.push_back(' ');
-                        break;
-                    case 1:
-                        if (!oskText.empty()) oskText.pop_back();
-                        break;
-                    case 2:
-                        oskText.clear();
-                        break;
-                    case 3: {
-                        const std::string q = strutil::trim(oskText);
-                        if (!q.empty()) {
-                            oskOpen = false;
-                            searchQuery = q;
-                            searchFilter = 0;
-                            searchSel = 0;
-                            searchScroll = 0;
-                            startSearch(q);
-                            screen = Screen::Search;
-                        }
-                        break;
-                    }
-                    default:
-                        oskOpen = false;
-                        break;
-                }
-            }
+            oskActivate(oskRow, oskCol);
         }
         return;
+    }
+
+    // Player screen lock: ignore every control except holding A or touching the screen.
+    if (screen == Screen::Player && playerLocked) {
+        const bool padAHeld = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) == SDL_PRESSED;
+        if (padAHeld || touchActive) {
+            unlockHold += dt;
+            if (unlockHold >= 1.5f) {
+                playerLocked = false;
+                unlockHold = 0.0f;
+                pendingSwipeX = 0;
+                pendingSwipeY = 0;
+                tapPending = false;
+                showHud = true;
+                hudNotice = "Screen unlocked";
+                hudNoticeTimer = 2.0f;
+                applog::info("play", "screen unlocked");
+            }
+        } else {
+            unlockHold = 0.0f;
+        }
+        a = b = x = y = lb = rb = false;
+        stepX = 0;
+        stepY = 0;
     }
 
     switch (screen) {
@@ -1580,35 +2522,59 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Home: {
-            // Continue Watching (from the watch-progress store).
-            std::vector<ProgressEntry> recent = progress.recent(20);
-            const int count = static_cast<int>(recent.size());
-            if (count > 0) {
-                moveSel(continueSel, continueScroll, count, stepY, kRowsHome);
-            } else {
-                continueSel = 0;
-                continueScroll = 0;
+            // Android-style shelves: 0 hero, 1 Continue Watching, 2 Popular Movies,
+            // 3 Popular TV Shows, 4 Trending Anime, 5 My List.
+            std::vector<int> avail;
+            for (int k = 0; k < 6; ++k) {
+                if (homeShelfAvailable(k)) avail.push_back(k);
             }
-            if (a && count > 0 && continueSel >= 0 && continueSel < count) {
-                const ProgressEntry& e = recent[static_cast<size_t>(continueSel)];
-                std::string seriesId;
-                int season = 0, episode = 0;
-                if (parseEpisodeKey(e.key, seriesId, season, episode)) {
-                    // Load the series' episode list in the background so Up Next and
-                    // Skip Intro work for episodes resumed from Continue Watching.
-                    detailItem = MediaItem();
-                    detailItem.id = seriesId;
-                    detailItem.type = "series";
-                    detailItem.name = e.title;
-                    detailState.reset();
-                    startEpisodes(seriesId);
-                    sourcesReturn = Screen::Home;
-                    screen = Screen::Sources;
-                    startSources("series", e.key, e.title, season, episode);
-                } else if (!e.key.empty()) {
-                    sourcesReturn = Screen::Home;
-                    screen = Screen::Sources;
-                    startSources("movie", e.key, e.title);
+            if (!avail.empty()) {
+                if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end()) {
+                    homeRowKind = avail.front();
+                }
+                if (stepY != 0) {
+                    auto it = std::find(avail.begin(), avail.end(), homeRowKind);
+                    const int idx = static_cast<int>(it - avail.begin());
+                    const int ni = std::max(0, std::min(static_cast<int>(avail.size()) - 1, idx + stepY));
+                    homeRowKind = avail[static_cast<size_t>(ni)];
+                }
+                const std::vector<MediaItem> items = homeShelfItems(homeRowKind);
+                const int count = static_cast<int>(items.size());
+                if (count > 0) {
+                    if (stepX != 0) homeSel[homeRowKind] += stepX;
+                    homeSel[homeRowKind] = std::max(0, std::min(count - 1, homeSel[homeRowKind]));
+                    const int vis = homeRowKind == 1 ? 5 : 8;
+                    if (homeSel[homeRowKind] < homeScroll[homeRowKind]) homeScroll[homeRowKind] = homeSel[homeRowKind];
+                    if (homeSel[homeRowKind] >= homeScroll[homeRowKind] + vis) {
+                        homeScroll[homeRowKind] = homeSel[homeRowKind] - vis + 1;
+                    }
+                    homeScroll[homeRowKind] = std::max(0, std::min(homeScroll[homeRowKind], std::max(0, count - vis)));
+                } else {
+                    homeSel[homeRowKind] = 0;
+                    homeScroll[homeRowKind] = 0;
+                }
+                const int sel = count > 0 ? std::max(0, std::min(count - 1, homeSel[homeRowKind])) : -1;
+                if (a && sel >= 0) {
+                    if (homeRowKind == 1) {
+                        std::vector<ProgressEntry> recent = progress.recent(20);
+                        if (sel < static_cast<int>(recent.size())) openProgressEntry(recent[static_cast<size_t>(sel)]);
+                    } else {
+                        openItem(items[static_cast<size_t>(sel)]);
+                    }
+                }
+                if (y && homeRowKind == 1 && sel >= 0) {
+                    std::vector<ProgressEntry> recent = progress.recent(20);
+                    if (sel < static_cast<int>(recent.size())) {
+                        removeProgressEntry(recent[static_cast<size_t>(sel)].key);
+                        hudNotice = "Removed from Continue Watching";
+                        hudNoticeTimer = 2.5f;
+                    }
+                }
+                if (minus && sel >= 0 && homeRowKind != 1) {
+                    toggleFavorite(items[static_cast<size_t>(sel)]);
+                    hudNotice = favorites.has(items[static_cast<size_t>(sel)].id) ? "Added to My List"
+                                                                                  : "Removed from My List";
+                    hudNoticeTimer = 2.0f;
                 }
             }
             if (x) openSearchKeyboard();
@@ -1619,12 +2585,11 @@ void App::Impl::update(float dt) {
         case Screen::TvShows: {
             const int kind = screen == Screen::Movies ? 0 : 1;
             const int tabCount = kind == 0 ? kMovieTabCount : kSeriesTabCount;
-            if (b) {
-                screen = Screen::Home;
-                break;
-            }
-            if (stepX != 0) {
+            if (stepX != 0 && browseChipFocus[kind]) {
                 browseTab[kind] = (browseTab[kind] + (stepX > 0 ? 1 : tabCount - 1)) % tabCount;
+                browseSel[kind] = 0;
+                browseScroll[kind] = 0;
+                browseChipFocus[kind] = false;
                 ensureSection(screen);
             }
             std::shared_ptr<BrowseState> st = browseStates[kind][browseTab[kind]];
@@ -1643,32 +2608,47 @@ void App::Impl::update(float dt) {
                 count = 0;
             }
             if (count > 0) {
-                moveSel(browseSel[kind], browseScroll[kind], count, stepY, kRowsBrowse);
+                int& sel = browseSel[kind];
+                sel = std::max(0, std::min(count - 1, sel));
+                if (browseChipFocus[kind]) {
+                    if (stepY > 0) browseChipFocus[kind] = false;
+                } else {
+                    if (stepY != 0) {
+                        const int nsel = sel + stepY * kGridCols;
+                        if (nsel < 0) browseChipFocus[kind] = true;
+                        else sel = std::max(0, std::min(count - 1, nsel));
+                    }
+                    if (stepX != 0) sel = std::max(0, std::min(count - 1, sel + stepX));
+                }
             } else {
                 browseSel[kind] = 0;
                 browseScroll[kind] = 0;
+                browseChipFocus[kind] = false;
             }
-            if (a && st && count > 0 && !loading && error.empty()) {
+            if (st && count > 0 && !loading && error.empty()) {
                 MediaItem item;
                 {
                     std::lock_guard<std::mutex> lk(st->m);
-                    if (browseSel[kind] >= 0 && browseSel[kind] < static_cast<int>(st->items.size())) {
-                        item = st->items[browseSel[kind]];
-                    }
+                    const int sel = std::max(0, std::min(count - 1, browseSel[kind]));
+                    if (sel < static_cast<int>(st->items.size())) item = st->items[static_cast<size_t>(sel)];
                 }
-                if (!item.id.empty()) openItem(item);
+                if (a && !item.id.empty()) openItem(item);
+                if (minus && !item.id.empty()) {
+                    toggleFavorite(item);
+                    hudNotice = favorites.has(item.id) ? "Added to My List" : "Removed from My List";
+                    hudNoticeTimer = 2.0f;
+                }
             }
             if (x) openSearchKeyboard();
             break;
         }
 
         case Screen::Anime: {
-            if (b) {
-                screen = Screen::Home;
-                break;
-            }
-            if (stepX != 0) {
+            if (stepX != 0 && animeChipFocus) {
                 animeTab = (animeTab + (stepX > 0 ? 1 : kAnimeTabCount - 1)) % kAnimeTabCount;
+                animeSel = 0;
+                animeScroll = 0;
+                animeChipFocus = false;
                 ensureSection(Screen::Anime);
             }
             std::shared_ptr<AnimeState> st = animeStates[animeTab];
@@ -1687,17 +2667,28 @@ void App::Impl::update(float dt) {
                 count = 0;
             }
             if (count > 0) {
-                moveSel(animeSel, animeScroll, count, stepY, kRowsAnime);
+                animeSel = std::max(0, std::min(count - 1, animeSel));
+                if (animeChipFocus) {
+                    if (stepY > 0) animeChipFocus = false;
+                } else {
+                    if (stepY != 0) {
+                        const int nsel = animeSel + stepY * kGridCols;
+                        if (nsel < 0) animeChipFocus = true;
+                        else animeSel = std::max(0, std::min(count - 1, nsel));
+                    }
+                    if (stepX != 0) animeSel = std::max(0, std::min(count - 1, animeSel + stepX));
+                }
             } else {
                 animeSel = 0;
                 animeScroll = 0;
+                animeChipFocus = false;
             }
             if (a && st && count > 0 && !loading && error.empty() && !resolvingAnime) {
                 AnimeItem picked;
                 {
                     std::lock_guard<std::mutex> lk(st->m);
                     if (animeSel >= 0 && animeSel < static_cast<int>(st->items.size())) {
-                        picked = st->items[animeSel];
+                        picked = st->items[static_cast<size_t>(animeSel)];
                     }
                 }
                 if (picked.id > 0) startResolveAnime(picked);
@@ -1707,18 +2698,24 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Library: {
-            // Hub for Downloads, Addons and Settings (like the Android Library tab).
-            const int count = 3;
+            // Hub for My List, Downloads, Add-ons and Settings (same rows as the Android Library tab).
+            const int count = 4;
             moveSel(librarySel, libraryScroll, count, stepY, kRowsLibrary);
             if (b) screen = Screen::Home;
             if (a) {
                 if (librarySel == 0) {
+                    favSel = 0;
+                    favScroll = 0;
+                    favFilter = 0;
+                    favChipFocus = false;
+                    screen = Screen::Favorites;
+                } else if (librarySel == 1) {
                     dlSel = 0;
                     dlScroll = 0;
                     refreshDownloads();
                     dlRefreshTimer = 0.4f;
                     screen = Screen::Downloads;
-                } else if (librarySel == 1) {
+                } else if (librarySel == 2) {
                     addonsSel = 0;
                     addonsScroll = 0;
                     screen = Screen::Addons;
@@ -1726,6 +2723,52 @@ void App::Impl::update(float dt) {
                     screen = Screen::Settings;
                 }
             }
+            break;
+        }
+
+        case Screen::Favorites: {
+            std::vector<FavoriteEntry> filtered;
+            for (const FavoriteEntry& f : favorites.recent()) {
+                if (favFilter == 1 && f.type != "movie") continue;
+                if (favFilter == 2 && f.type == "movie") continue;
+                filtered.push_back(f);
+            }
+            const int count = static_cast<int>(filtered.size());
+            if (stepX != 0 && favChipFocus) {
+                favFilter = (favFilter + (stepX > 0 ? 1 : 2)) % 3;
+                favSel = 0;
+                favScroll = 0;
+                favChipFocus = false;
+            }
+            if (count > 0) {
+                favSel = std::max(0, std::min(count - 1, favSel));
+                if (favChipFocus) {
+                    if (stepY > 0) favChipFocus = false;
+                } else {
+                    if (stepY != 0) {
+                        const int nsel = favSel + stepY * kGridCols;
+                        if (nsel < 0) favChipFocus = true;
+                        else favSel = std::max(0, std::min(count - 1, nsel));
+                    }
+                    if (stepX != 0) favSel = std::max(0, std::min(count - 1, favSel + stepX));
+                }
+            } else {
+                favSel = 0;
+                favScroll = 0;
+                favChipFocus = false;
+            }
+            if (a && count > 0) {
+                openItem(mediaFromFavorite(filtered[static_cast<size_t>(favSel)]));
+            }
+            if ((y || minus) && count > 0) {
+                const FavoriteEntry f = filtered[static_cast<size_t>(favSel)];
+                favorites.remove(f.id);
+                favoritesDirty = true;
+                saveFavoritesNow();
+                hudNotice = "Removed from My List";
+                hudNoticeTimer = 2.0f;
+            }
+            if (b) screen = Screen::Library;
             break;
         }
 
@@ -1787,41 +2830,58 @@ void App::Impl::update(float dt) {
                 screen = Screen::Home;
                 break;
             }
-            if (stepX != 0) {
-                searchFilter =
-                    (searchFilter + (stepX > 0 ? 1 : kSearchFilterCount - 1)) % kSearchFilterCount;
+            bool loading = false;
+            bool hasState = false;
+            if (searchState) {
+                std::lock_guard<std::mutex> lk(searchState->m);
+                loading = searchState->loading;
+                hasState = true;
+            }
+            if (stepX != 0 && searchChipFocus) {
+                searchFilter = (searchFilter + (stepX > 0 ? 1 : kSearchFilterCount - 1)) % kSearchFilterCount;
                 searchSel = 0;
                 searchScroll = 0;
+                searchChipFocus = false;
                 applog::info("app", std::string("search filter: ") + kSearchFilters[searchFilter]);
             }
-            std::shared_ptr<SearchState> st = searchState;
-            std::vector<SearchResult> visible;
-            bool loading = false;
-            if (st) {
-                std::lock_guard<std::mutex> lk(st->m);
-                loading = st->loading;
-                visible.reserve(st->results.size());
-                for (const SearchResult& r : st->results) {
-                    if (searchFilter == 0 ||
-                        (searchFilter == 1 && !r.anime && r.item.type == "movie") ||
-                        (searchFilter == 2 && !r.anime && r.item.type == "series") ||
-                        (searchFilter == 3 && r.anime)) {
-                        visible.push_back(r);
-                    }
-                }
-            }
+            const std::vector<SearchResult> visible = visibleSearchResults();
             const int count = static_cast<int>(visible.size());
             if (count > 0) {
-                moveSel(searchSel, searchScroll, count, stepY, kRowsSearch);
+                searchSel = std::max(0, std::min(count - 1, searchSel));
+                if (searchChipFocus) {
+                    if (stepY > 0) searchChipFocus = false;
+                } else {
+                    if (stepY != 0) {
+                        const int nsel = searchSel + stepY * kGridCols;
+                        if (nsel < 0) searchChipFocus = true;
+                        else searchSel = std::max(0, std::min(count - 1, nsel));
+                    }
+                    if (stepX != 0) searchSel = std::max(0, std::min(count - 1, searchSel + stepX));
+                }
             } else {
                 searchSel = 0;
                 searchScroll = 0;
+                searchChipFocus = false;
             }
             if (a) {
                 if (count > 0 && !loading) {
-                    handleSearchResult(visible[static_cast<size_t>(searchSel)]);
-                } else if (!st || (!loading && count == 0)) {
+                    const SearchResult& picked = visible[static_cast<size_t>(searchSel)];
+                    if (minus && !picked.anime && !picked.item.id.empty()) {
+                        toggleFavorite(picked.item);
+                        hudNotice = favorites.has(picked.item.id) ? "Added to My List" : "Removed from My List";
+                        hudNoticeTimer = 2.0f;
+                    } else {
+                        handleSearchResult(picked);
+                    }
+                } else if (!hasState || (!loading && count == 0)) {
                     openSearchKeyboard();
+                }
+            } else if (minus && count > 0 && !loading) {
+                const SearchResult& picked = visible[static_cast<size_t>(searchSel)];
+                if (!picked.anime && !picked.item.id.empty()) {
+                    toggleFavorite(picked.item);
+                    hudNotice = favorites.has(picked.item.id) ? "Added to My List" : "Removed from My List";
+                    hudNoticeTimer = 2.0f;
                 }
             }
             if (x) openSearchKeyboard();
@@ -1829,6 +2889,24 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Detail: {
+            if (b) {
+                screen = detailReturn;
+                break;
+            }
+            if (detailItem.type != "series") {
+                // Movie details page: favorite button (Minus) and Find sources (A).
+                if (a && !detailItem.id.empty()) {
+                    sourcesReturn = Screen::Detail;
+                    screen = Screen::Sources;
+                    startSources("movie", detailItem.id, detailItem.name);
+                }
+                if (minus) {
+                    toggleFavorite(detailItem);
+                    hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
+                    hudNoticeTimer = 2.0f;
+                }
+                break;
+            }
             std::shared_ptr<DetailState> st = detailState;
             int count = 0;
             bool loading = true;
@@ -1848,7 +2926,7 @@ void App::Impl::update(float dt) {
                 {
                     std::lock_guard<std::mutex> lk(st->m);
                     if (detailSel >= 0 && detailSel < static_cast<int>(st->episodes.size())) {
-                        ep = st->episodes[detailSel];
+                        ep = st->episodes[static_cast<size_t>(detailSel)];
                     }
                 }
                 sourcesReturn = Screen::Detail;
@@ -1856,7 +2934,11 @@ void App::Impl::update(float dt) {
                 startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
                              detailItem.name, ep.season, ep.episode, ep.name);
             }
-            if (b) screen = detailReturn;
+            if (minus) {
+                toggleFavorite(detailItem);
+                hudNotice = favorites.has(detailItem.id) ? "Added to My List" : "Removed from My List";
+                hudNoticeTimer = 2.0f;
+            }
             break;
         }
 
@@ -1967,6 +3049,12 @@ void App::Impl::update(float dt) {
                     hudNoticeTimer = 3.0f;
                 }
             }
+            if (minus && !sourceId.empty()) {
+                const MediaItem favItem = currentTitleItem();
+                toggleFavorite(favItem);
+                hudNotice = favorites.has(favItem.id) ? "Added to My List" : "Removed from My List";
+                hudNoticeTimer = 2.0f;
+            }
             if (y) {
                 autoPlayNextSource = false;
                 startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
@@ -1988,11 +3076,26 @@ void App::Impl::update(float dt) {
             }
             if (!playerError.empty()) {
                 if (b) {
+                    playerLocked = false;
+                    unlockHold = 0.0f;
                     player.stop();
                     stopTorrent();
                     playerError.clear();
                     screen = playerReturn;
                 }
+                break;
+            }
+
+            // Minus locks the screen: playback continues, but controls do nothing until unlocked.
+            if (minus && !playerLocked) {
+                playerLocked = true;
+                showHud = false;
+                subMenuOpen = false;
+                unlockHold = 0.0f;
+                pendingSwipeX = 0;
+                pendingSwipeY = 0;
+                tapPending = false;
+                applog::info("play", "screen locked");
                 break;
             }
 
@@ -2123,6 +3226,8 @@ void App::Impl::update(float dt) {
                     autoPlayNextSource = false;
                     upNext.stop();
                     skipIntro.reset();
+                    playerLocked = false;
+                    unlockHold = 0.0f;
                     player.stop();
                     stopTorrent();
                     screen = playerReturn;
@@ -2160,6 +3265,8 @@ void App::Impl::update(float dt) {
                     if (volume < 0) volume = 0;
                     if (volume > 100) volume = 100;
                     player.setVolume(volume);
+                    hudNotice = "Volume " + std::to_string(volume);
+                    hudNoticeTimer = 1.5f;
                 }
                 if (pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && skipIntro.visible()) {
                     player.seekAbsolute(skipIntro.skip(pos, dur));
@@ -2239,105 +3346,192 @@ std::string App::Impl::fit(const std::string& s, int maxW, int size, bool bold) 
     return out + "...";
 }
 
+namespace {
+
+void drawPlayTriangle(Ui& ui, int x, int y, int w, int h, SDL_Color c) {
+    for (int dx = 0; dx < w; ++dx) {
+        const int hh = static_cast<int>((static_cast<long long>(h) * (dx + 1)) / (2 * w));
+        ui.rect(x + dx, y + h / 2 - hh, 1, 2 * hh + 1, c);
+    }
+}
+
+}  // namespace
+
 int App::Impl::activeTabIndex() const {
     Screen s = screen;
     if (s == Screen::Detail) s = detailReturn;
     else if (s == Screen::Sources) s = sourcesReturn == Screen::Detail ? detailReturn : sourcesReturn;
-    else if (s == Screen::Downloads || s == Screen::Addons || s == Screen::Settings) s = Screen::Library;
+    else if (s == Screen::Downloads || s == Screen::Addons || s == Screen::Settings || s == Screen::Favorites) {
+        s = Screen::Library;
+    }
     for (int i = 0; i < kTabCount; ++i) {
         if (kTabs[i].screen == s) return i;
     }
     return -1;
 }
 
-void App::Impl::drawHeader() {
-    ui.rect(0, 0, kScreenW, kHeaderH, colors::panel);
-    ui.rect(0, kHeaderH - 3, kScreenW, 3, colors::accent);
-    ui.text("Vidiio", 30, 21, colors::accent, 28, true);
-    int tx = 146;
-    const int active = activeTabIndex();
-    for (int i = 0; i < kTabCount; ++i) {
-        const bool on = (i == active);
-        const int w = ui.textWidth(kTabs[i].label, 21, true);
-        ui.text(kTabs[i].label, tx, 27, on ? colors::text : colors::textDim, 21, true);
-        if (on) ui.rect(tx, 58, w, 4, colors::accent);
-        tx += w + 26;
-    }
-    if (appletMode) {
-        ui.textRight(fit("Applet mode: no sound - hold R on a game to open full mode", 470, 16, false),
-                     kScreenW - 30, 29, colors::warn, 16);
+void App::Impl::drawNavIcon(int idx, int cx, int cy, SDL_Color c) {
+    switch (idx) {
+        case 0:  // Home: roof + body
+            ui.triangle(cx, cy - 12, 26, 12, c);
+            ui.roundRect(cx - 11, cy, 22, 13, 2, c);
+            ui.rect(cx - 3, cy + 5, 6, 8, colors::bg);
+            break;
+        case 1:  // Movies: screen with a play mark
+            ui.roundRect(cx - 13, cy - 10, 26, 20, 4, c);
+            drawPlayTriangle(ui, cx - 5, cy - 6, 10, 12, colors::bg);
+            break;
+        case 2:  // TV Shows: screen + stand
+            ui.roundRect(cx - 13, cy - 11, 26, 18, 3, c);
+            ui.rect(cx - 4, cy + 9, 8, 3, c);
+            ui.rect(cx - 9, cy + 12, 18, 2, c);
+            ui.rect(cx - 9, cy - 7, 18, 10, colors::bg);
+            break;
+        case 3:  // Anime: sparkle
+            ui.line(cx, cy - 12, cx, cy + 12, 3, c);
+            ui.line(cx - 12, cy, cx + 12, cy, 3, c);
+            ui.line(cx - 7, cy - 7, cx + 7, cy + 7, 2, c);
+            ui.line(cx - 7, cy + 7, cx + 7, cy - 7, 2, c);
+            break;
+        case 4:  // Search: magnifier
+            ui.circle(cx - 2, cy - 3, 9, c);
+            ui.circle(cx - 2, cy - 3, 6, colors::bg);
+            ui.line(cx + 3, cy + 2, cx + 11, cy + 10, 3, c);
+            break;
+        case 5:  // Library: four tiles
+            ui.roundRect(cx - 11, cy - 11, 9, 9, 2, c);
+            ui.roundRect(cx + 2, cy - 11, 9, 9, 2, c);
+            ui.roundRect(cx - 11, cy + 2, 9, 9, 2, c);
+            ui.roundRect(cx + 2, cy + 2, 9, 9, 2, c);
+            break;
+        default:
+            break;
     }
 }
 
-void App::Impl::drawTabStrip(const std::vector<std::string>& labels, int active, int y, int size) {
-    if (labels.empty()) return;
-    constexpr int kShown = 7;
-    std::vector<int> widths(labels.size());
-    for (size_t i = 0; i < labels.size(); ++i) {
-        widths[i] = ui.textWidth(labels[i], size, true) + 30;
+void App::Impl::drawHeart(int cx, int cy, int r, SDL_Color c) {
+    ui.circle(cx - r / 2, cy - r / 4, (r + 1) / 2 + 1, c);
+    ui.circle(cx + r / 2, cy - r / 4, (r + 1) / 2 + 1, c);
+    const int top = cy - r / 4;
+    const int h = r + r / 2;
+    for (int i = 0; i < h; ++i) {
+        const int half = static_cast<int>((static_cast<long long>(r + 1) * (h - i)) / h);
+        ui.rect(cx - half, top + i, 2 * half + 1, 1, c);
     }
+}
+
+void App::Impl::drawNavBar() {
+    const int y = kScreenH - kNavH;
+    ui.rect(0, y, kScreenW, kNavH, {12, 12, 13, 255});
+    ui.rect(0, y, kScreenW, 1, {32, 32, 34, 255});
+    const int active = activeTabIndex();
+    const int itemW = kScreenW / kTabCount;
+    for (int i = 0; i < kTabCount; ++i) {
+        const int x = i * itemW;
+        const int cx = x + itemW / 2;
+        const bool on = (i == active);
+        if (on) ui.roundRect(cx - 32, y + 7, 64, 30, 15, {229, 9, 20, 70});
+        drawNavIcon(i, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255});
+        ui.textCenter(kTabs[i].label, cx, y + 42, on ? colors::accent : SDL_Color{145, 145, 145, 255}, 16, on);
+        registerTouch(x, y, itemW, kNavH, TA_Nav, i);
+    }
+}
+
+void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
+    if (homeLogo) {
+        ui.text("Vidiio", 28, 14, colors::accent, 30, true);
+    } else {
+        ui.text(fit(title, 900, 27, true), 28, 16, colors::text, 27, true);
+    }
+    const int bs = 40;
+    const int by = 12;
+    const int lx = kScreenW - 28 - bs;
+    const int sx = lx - 10 - bs;
+    ui.roundRect(sx, by, bs, bs, 20, {24, 24, 27, 255});
+    drawNavIcon(4, sx + 20, by + 20, colors::text);
+    registerTouch(sx, by, bs, bs, TA_SearchBar);
+    ui.roundRect(lx, by, bs, bs, 20, {24, 24, 27, 255});
+    drawNavIcon(5, lx + 20, by + 20, colors::text);
+    registerTouch(lx, by, bs, bs, TA_Nav, 5);
+    if (appletMode) {
+        ui.textRight("Applet mode: no sound", sx - 16, 25, colors::warn, 14);
+    }
+}
+
+void App::Impl::drawHint(const std::string& hints) {
+    if (hints.empty()) return;
+    ui.text(fit(hints, kScreenW - 56, 14, false), 28, kContentBottom + 4, SDL_Color{140, 140, 140, 255}, 14);
+}
+
+void App::Impl::drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
+                               int b) {
+    if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 18, colors::accent);
+    ui.roundRect(x, y, w, h, 14, {28, 28, 30, 255});
+    SDL_Texture* tex = posters.texture(it.poster, w, h);
+    if (tex) {
+        SDL_Rect dst{x, y, w, h};
+        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+    } else {
+        const std::string letter = it.name.empty() ? std::string("?") : it.name.substr(0, 1);
+        ui.textCenter(letter, x + w / 2, y + h / 2 - 18, colors::textDim, 32, true);
+    }
+    if (!it.imdbRating.empty()) {
+        const std::string rating = it.imdbRating;
+        const int tw = ui.textWidth(rating, 14, true);
+        const int bw = tw + 26;
+        ui.roundRect(x + w - bw - 6, y + 6, bw, 22, 6, {0, 0, 0, 190});
+        ui.circle(x + w - bw + 9, y + 17, 4, colors::accent);
+        ui.text(rating, x + w - bw + 16, y + 8, colors::text, 14, true);
+    }
+    if (action >= 0) registerTouch(x - 4, y - 4, w + 8, h + 8, action, a, b);
+}
+
+void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, int x0, int y0,
+                               int cols, int visibleRows, int cardW, int cardH, int gapX, int gapY,
+                               int action, int param) {
+    const int total = static_cast<int>(items.size());
+    if (total <= 0) return;
+    sel = std::max(0, std::min(total - 1, sel));
+    const int selRow = sel / cols;
+    int top = scrollRow;
+    if (selRow < top) top = selRow;
+    if (selRow >= top + visibleRows) top = selRow - visibleRows + 1;
+    const int maxTop = std::max(0, (total + cols - 1) / cols - visibleRows);
+    if (top > maxTop) top = maxTop;
+    if (top < 0) top = 0;
+    scrollRow = top;
+    const int rowH = cardH + gapY;
+    for (int r = 0; r < visibleRows; ++r) {
+        const int row = top + r;
+        for (int c = 0; c < cols; ++c) {
+            const int i = row * cols + c;
+            if (i >= total) return;
+            drawPosterCard(items[static_cast<size_t>(i)], i == sel, x0 + c * (cardW + gapX), y0 + r * rowH, cardW,
+                           cardH, action, i, param);
+        }
+    }
+}
+
+void App::Impl::drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action) {
+    if (labels.empty()) return;
+    const int maxShown = 7;
     const int n = static_cast<int>(labels.size());
     const int clamped = std::max(0, std::min(n - 1, active));
     int first = 0;
-    if (n > kShown) first = std::max(0, std::min(clamped - kShown / 2, n - kShown));
-    const int last = std::min(n, first + kShown);
-    int tx = 36;
-    for (int i = first; i < last; ++i) {
+    if (n > maxShown) first = std::max(0, std::min(clamped - maxShown / 2, n - maxShown));
+    int x = 28;
+    int shown = 0;
+    for (int i = first; i < n && shown < maxShown; ++i, ++shown) {
         const bool on = (i == clamped);
-        ui.text(labels[static_cast<size_t>(i)], tx, y, on ? colors::text : colors::textDim, size, on);
-        if (on) ui.rect(tx, y + 34, widths[static_cast<size_t>(i)] - 30, 3, colors::accent);
-        tx += widths[static_cast<size_t>(i)];
+        const int tw = ui.textWidth(labels[static_cast<size_t>(i)], 16, on);
+        const int cw = tw + 30;
+        if (focused && on) ui.roundRect(x - 2, y - 2, cw + 4, 36, 18, colors::accent);
+        ui.roundRect(x, y, cw, 32, 16, on ? SDL_Color{66, 14, 18, 255} : SDL_Color{26, 26, 28, 255});
+        ui.text(labels[static_cast<size_t>(i)], x + 15, y + 6, on ? colors::accent : SDL_Color{225, 225, 225, 255}, 16,
+                on);
+        registerTouch(x, y, cw, 32, action, i);
+        x += cw + 8;
     }
-    if (n > 1) {
-        ui.textRight(std::to_string(clamped + 1) + " / " + std::to_string(n), kScreenW - 36, y + 2,
-                     colors::textDim, 18);
-    }
-}
-
-void App::Impl::drawFooter(const std::string& hints, SDL_Color color) {
-    ui.rect(0, kFooterY, kScreenW, kFooterH, colors::panel);
-    ui.text(fit(hints, kScreenW - 72, 18, false), 36, kFooterY + 22, color, 18);
-}
-
-void App::Impl::drawItemRow(const MediaItem& it, bool selected, int y, bool tagType) {
-    const int x = 36;
-    const int w = kScreenW - 72;
-    const int h = 56;
-    ui.rect(x, y, w, h, selected ? colors::panelHi : colors::panel);
-    if (selected) ui.rect(x, y, 6, h, colors::accent);
-
-    // Poster thumbnail (loaded in the background; a placeholder shows until it is ready).
-    const int posterX = x + 12;
-    const int posterY = y + 2;
-    const int posterW = 35;
-    const int posterH = 52;
-    ui.rect(posterX, posterY, posterW, posterH, {30, 34, 46, 255});
-    SDL_Texture* poster = posters.texture(it.poster, posterW, posterH);
-    if (poster) {
-        SDL_Rect dst = {posterX, posterY, posterW, posterH};
-        SDL_RenderCopy(renderer, poster, nullptr, &dst);
-    }
-
-    std::string meta;
-    if (tagType) {
-        meta += (it.type == "series" ? "[Series]" : (it.type == "anime" ? "[Anime]" : "[Movie]"));
-    }
-    if (!it.releaseInfo.empty()) {
-        if (!meta.empty()) meta += "  ";
-        meta += it.releaseInfo;
-    }
-    if (!it.imdbRating.empty()) {
-        if (!meta.empty()) meta += "  ";
-        meta += "IMDb " + it.imdbRating;
-    }
-    int metaW = 0;
-    if (!meta.empty()) {
-        metaW = ui.textWidth(meta, 18, false);
-        ui.textRight(meta, x + w - 18, y + 19, colors::textDim, 18);
-    }
-    int maxTitleW = w - 94 - (metaW > 0 ? metaW + 24 : 0);
-    std::string title = fit(it.name, maxTitleW, 24, selected);
-    ui.text(title, x + 60, y + 13, colors::text, 24, selected);
 }
 
 // ---------------------------------------------------------------------------
@@ -2346,6 +3540,7 @@ void App::Impl::drawItemRow(const MediaItem& it, bool selected, int y, bool tagT
 
 void App::Impl::render() {
     posters.poll();
+    touchTargets.clear();
     if (screen == Screen::Player) {
         renderPlayer();
         return;
@@ -2364,177 +3559,321 @@ void App::Impl::render() {
         case Screen::Settings: renderSettings(); break;
         case Screen::Detail: renderDetail(); break;
         case Screen::Sources: renderSources(); break;
+        case Screen::Favorites: renderFavorites(); break;
         default: break;
     }
     if (hudNoticeTimer > 0.0f && !hudNotice.empty()) {
         const std::string notice = fit(hudNotice, 1000, 20, true);
         const int w = ui.textWidth(notice, 20, true) + 44;
         const int x = (kScreenW - w) / 2;
-        ui.rect(x, 602, w, 40, {16, 18, 24, 245});
-        ui.rect(x, 602, 4, 40, colors::accent);
-        ui.text(notice, x + 22, 610, colors::text, 20, true);
+        ui.roundRect(x, 560, w, 40, 10, {24, 24, 27, 245});
+        ui.rect(x, 560, 4, 40, colors::accent);
+        ui.text(notice, x + 22, 568, colors::text, 20, true);
     }
+    if (screen != Screen::Boot) drawNavBar();
     if (oskOpen) renderOsk();
 }
 
 void App::Impl::renderBoot() {
-    ui.textCenter("Vidiio", kScreenW / 2, 260, colors::accent, 64, true);
-    ui.textCenter("Loading addons...", kScreenW / 2, 366, colors::textDim, 24);
+    ui.textCenter("Vidiio", kScreenW / 2, 250, colors::accent, 64, true);
+    ui.textCenter("Loading addons...", kScreenW / 2, 356, colors::textDim, 24);
     if (appletMode) {
-        ui.textCenter("Applet mode: no sound and slow video.", kScreenW / 2, 428, colors::warn, 22, true);
-        ui.textCenter("Quit, then hold R on a game to open Home Menu in full mode.", kScreenW / 2, 460,
+        ui.textCenter("Applet mode: no sound and slow video.", kScreenW / 2, 418, colors::warn, 22, true);
+        ui.textCenter("Quit, then hold R on a game to open Home Menu in full mode.", kScreenW / 2, 450,
                       colors::textDim, 20);
     }
-    drawFooter("Plus Quit");
+    drawHint("Plus Quit");
 }
 
 void App::Impl::renderHome() {
-    drawHeader();
-    std::vector<ProgressEntry> recent = progress.recent(20);
-    ui.text("Continue Watching", 36, 86, colors::text, 24, true);
-    if (!recent.empty()) {
-        const int n = static_cast<int>(recent.size());
-        ui.textRight(std::to_string(n) + (n == 1 ? " title" : " titles"), kScreenW - 36, 90,
-                     colors::textDim, 18);
+    drawHeader("", true);
+    std::vector<int> avail;
+    for (int k = 0; k < 6; ++k) {
+        if (homeShelfAvailable(k)) avail.push_back(k);
     }
-    if (recent.empty()) {
-        ui.textCenter("Nothing in Continue Watching yet.", kScreenW / 2, 300, colors::textDim, 24);
-        ui.textCenter("Start a film or episode and it will show up here.", kScreenW / 2, 342,
-                      colors::textDim, 20);
-        ui.textCenter("LB / RB switch between Home, Movies, TV Shows, Anime, Search and Library.",
-                      kScreenW / 2, 398, colors::textDim, 18);
-        drawFooter("LB/RB Switch Section   X Search   Plus Quit");
+    if (avail.empty()) {
+        ui.textCenter("Loading...", kScreenW / 2, 320, colors::textDim, 26);
+        drawHint("A/X Search   LB/RB Sections   Minus Favorite   Plus Quit");
         return;
     }
-    const int total = static_cast<int>(recent.size());
-    const int sel = std::max(0, std::min(total - 1, continueSel));
-    const int scroll = continueScroll;
-    for (int r = 0; r < kRowsHome; ++r) {
-        const int i = scroll + r;
-        if (i >= total) break;
-        const ProgressEntry& e = recent[static_cast<size_t>(i)];
-        MediaItem it;
-        it.id = e.key;
-        std::string seriesId;
-        int season = 0, episode = 0;
-        const bool isEpisode = parseEpisodeKey(e.key, seriesId, season, episode);
-        it.type = isEpisode ? "series" : "movie";
-        it.name = e.title.empty() ? e.key : e.title;
-        if (isEpisode) it.name += " " + upnext::seasonEpisodeCode(season, episode);
-        it.releaseInfo = "Resume " + fmtTime(e.positionSec) + " / " + fmtTime(e.durationSec);
-        const int y = 128 + r * 62;
-        drawItemRow(it, i == sel, y, true);
-        double frac = e.durationSec > 0.0 ? e.positionSec / e.durationSec : 0.0;
-        if (frac < 0.0) frac = 0.0;
-        if (frac > 1.0) frac = 1.0;
-        const int barX = 98;
-        const int barY = y + 46;
-        const int barW = kScreenW - 72 - 110;
-        ui.rect(barX, barY, barW, 4, colors::panelHi);
-        ui.rect(barX, barY, static_cast<int>(barW * frac), 4, colors::accent);
+    if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end()) homeRowKind = avail.front();
+    static const char* kShelfTitle[6] = {"Featured", "Continue Watching", "Popular Movies", "Popular TV Shows",
+                                         "Trending Anime", "My List"};
+    auto shelfH = [](int k) { return k == 0 ? 238 : (k == 1 ? 200 : 262); };
+    const int gap = 10;
+    const int viewTop = kHeaderH;
+    const int viewH = kContentBottom - viewTop;
+    int selTop = 0;
+    int totalH = 0;
+    for (int k : avail) {
+        if (k == homeRowKind) selTop = totalH;
+        totalH += shelfH(k) + gap;
     }
-    drawFooter("A Play   LB/RB Switch Section   X Search   Plus Quit");
+    if (totalH > 0) totalH -= gap;
+    const int selH = shelfH(homeRowKind);
+    int viewY = 0;
+    if (selTop + selH > viewH) viewY = selTop + selH - viewH;
+    viewY = std::max(0, std::min(viewY, std::max(0, totalH - viewH)));
+    homeViewY = viewY;
+
+    // Clip the shelves to the content area so a scrolling row never covers the header or nav bar.
+    SDL_Rect clip{0, viewTop, kScreenW, viewH};
+    SDL_RenderSetClipRect(renderer, &clip);
+    int sy = 0;
+    for (int k : avail) {
+        const int y = viewTop + sy - viewY;
+        const int h = shelfH(k);
+        auto fullyVisible = [&](int cy, int ch) { return cy >= viewTop && cy + ch <= viewTop + viewH; };
+        const std::vector<MediaItem> items = homeShelfItems(k);
+        const int count = static_cast<int>(items.size());
+        if (k == 0) {
+            if (count > 0) {
+                const int hs = std::max(0, std::min(count - 1, homeSel[0]));
+                renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, 238, count, hs);
+            }
+        } else {
+            const bool isCont = (k == 1);
+            const int cardW = isCont ? 232 : 134;
+            const int cardH = isCont ? 131 : 201;
+            const int cgap = 14;
+            const int railY = y + 32;
+            const int maxCards = isCont ? 5 : 8;
+            ui.text(kShelfTitle[k], 28, y + 2, colors::text, 20, true);
+            const int sel = count > 0 ? std::max(0, std::min(count - 1, homeSel[k])) : -1;
+            const int scroll = std::max(0, std::min(homeScroll[k], std::max(0, count - maxCards)));
+            if (count > maxCards) {
+                ui.textRight(std::to_string(sel + 1) + " / " + std::to_string(count), kScreenW - 28, y + 4,
+                             colors::textDim, 15);
+            }
+            if (isCont) {
+                const std::vector<ProgressEntry> recent = progress.recent(20);
+                for (int c = 0; c < maxCards; ++c) {
+                    const int i = scroll + c;
+                    if (i >= count || i >= static_cast<int>(recent.size())) break;
+                    const int cx = 28 + c * (cardW + cgap);
+                    if (fullyVisible(railY, cardH)) {
+                        renderContinueCard(recent[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx,
+                                           railY, cardW, cardH, i);
+                    }
+                }
+            } else {
+                for (int c = 0; c < maxCards; ++c) {
+                    const int i = scroll + c;
+                    if (i >= count) break;
+                    const int cx = 28 + c * (cardW + cgap);
+                    const bool reg = fullyVisible(railY, cardH - 4);
+                    if (!fullyVisible(railY, cardH)) {
+                        // Partly visible card at the content edge: draw it without a touch target.
+                        SDL_Texture* tex = posters.texture(items[static_cast<size_t>(i)].poster, cardW, cardH);
+                        ui.roundRect(cx, railY, cardW, cardH, 14, {28, 28, 30, 255});
+                        if (tex) {
+                            SDL_Rect dst{cx, railY, cardW, cardH};
+                            SDL_RenderCopy(renderer, tex, nullptr, &dst);
+                        }
+                        if (i == sel && k == homeRowKind) ui.roundRect(cx - 4, railY - 4, cardW + 8, cardH + 8, 18, colors::accent);
+                    } else {
+                        drawPosterCard(items[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx, railY,
+                                       cardW, cardH, reg ? TA_HomeCard : -1, i, k);
+                    }
+                }
+            }
+        }
+        sy += h + gap;
+    }
+    SDL_RenderSetClipRect(renderer, nullptr);
+    if (homeRowKind == 1) {
+        drawHint("A Play   Y Remove   Left/Right Browse   Up/Down Shelf   X Search   Minus Favorite");
+    } else if (homeRowKind == 0) {
+        drawHint("Left/Right Featured   Up/Down Shelf   A Open   Minus Favorite   X Search");
+    } else {
+        drawHint("A Open   Minus Favorite   Left/Right Browse   Up/Down Shelf   LB/RB Sections   X Search");
+    }
+}
+
+void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot) {
+    if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 20, colors::accent);
+    ui.roundRect(x, y, w, h, 16, {24, 24, 27, 255});
+    SDL_Texture* tex = posters.texture(it.poster, w, h, true);
+    if (tex) {
+        SDL_Rect dst{x, y, w, h};
+        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+        ui.rect(x + 2, y + 2, w - 4, h - 4, {0, 0, 0, 110});
+    }
+    ui.rect(x + 2, y + h - 118, w - 4, 116, {0, 0, 0, 155});
+    std::string meta = (it.type == "series") ? "TV Show" : "Movie";
+    if (!it.releaseInfo.empty()) meta += "  ·  " + it.releaseInfo;
+    if (!it.imdbRating.empty()) meta += "  ·  IMDb " + it.imdbRating;
+    ui.text(fit(meta, w - 160, 16, true), x + 28, y + h - 110, colors::accent, 16, true);
+    ui.text(fit(it.name, w - 160, 32, true), x + 28, y + h - 90, colors::text, 32, true);
+    if (!it.description.empty()) {
+        ui.paragraph(it.description, x + 28, y + h - 48, w - 180, SDL_Color{220, 220, 220, 255}, 16, 1);
+    }
+    for (int d = 0; d < dots; ++d) {
+        const int cx = x + w - 30 - (dots - 1 - d) * 20;
+        const int cy = y + h - 24;
+        ui.circle(cx, cy, d == activeDot ? 6 : 4, d == activeDot ? colors::accent : SDL_Color{210, 210, 210, 190});
+        registerTouch(cx - 12, cy - 14, 24, 28, TA_HomeCard, d, 0);
+    }
+    registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
+}
+
+void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index) {
+    if (selected) ui.roundRect(x - 3, y - 3, w + 6, h + 6, 16, colors::accent);
+    ui.roundRect(x, y, w, h, 12, {26, 26, 28, 255});
+    std::string id = e.key;
+    std::string seriesId;
+    int season = 0, episode = 0;
+    if (parseEpisodeKey(e.key, seriesId, season, episode)) id = seriesId;
+    std::string poster;
+    if (const FavoriteEntry* f = favorites.get(id)) poster = f->poster;
+    for (int kind = 0; kind < 2 && poster.empty(); ++kind) {
+        const int tabs = kind == 0 ? kMovieTabCount : kSeriesTabCount;
+        for (int t = 0; t < tabs && poster.empty(); ++t) {
+            std::shared_ptr<BrowseState> st = browseStates[kind][t];
+            if (!st) continue;
+            std::lock_guard<std::mutex> lk(st->m);
+            for (const MediaItem& it : st->items) {
+                if (it.id == id) {
+                    poster = it.poster;
+                    break;
+                }
+            }
+        }
+    }
+    SDL_Texture* tex = poster.empty() ? nullptr : posters.texture(poster, w, h, true);
+    if (tex) {
+        SDL_Rect dst{x, y, w, h};
+        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+        ui.rect(x + 1, y + 1, w - 2, h - 2, {0, 0, 0, 70});
+    } else {
+        ui.textCenter(fit(e.title.empty() ? e.key : e.title, w - 20, 18, true), x + w / 2, y + 30, colors::text,
+                      18, true);
+    }
+    ui.rect(x + 1, y + h - 44, w - 2, 43, {0, 0, 0, 165});
+    std::string title = e.title.empty() ? e.key : e.title;
+    if (season > 0) title += "  " + upnext::seasonEpisodeCode(season, episode);
+    ui.text(fit(title, w - 24, 16, true), x + 10, y + h - 33, colors::text, 16, true);
+    double frac = e.durationSec > 0.0 ? e.positionSec / e.durationSec : 0.0;
+    frac = std::max(0.0, std::min(1.0, frac));
+    ui.rect(x + 1, y + h - 5, w - 2, 4, {62, 62, 62, 255});
+    ui.rect(x + 1, y + h - 5, static_cast<int>((w - 2) * frac), 4, colors::accent);
+    const std::string pct = std::to_string(static_cast<int>(frac * 100.0 + 0.5)) + "%";
+    const int pw = ui.textWidth(pct, 14, true) + 18;
+    ui.roundRect(x + 8, y + 8, pw, 22, 8, {0, 0, 0, 190});
+    ui.text(pct, x + 17, y + 11, colors::text, 14, true);
+    ui.circle(x + w / 2, y + h / 2 - 6, 22, {0, 0, 0, 150});
+    ui.circle(x + w / 2, y + h / 2 - 6, 18, {255, 255, 255, 235});
+    drawPlayTriangle(ui, x + w / 2 - 6, y + h / 2 - 16, 13, 20, colors::accent);
+    ui.circle(x + w - 22, y + 20, 13, {0, 0, 0, 175});
+    ui.line(x + w - 28, y + 14, x + w - 16, y + 26, 2, colors::text);
+    ui.line(x + w - 28, y + 26, x + w - 16, y + 14, 2, colors::text);
+    registerTouch(x, y, w, h, TA_HomeCard, 1, index);
+    registerTouch(x + w - 40, y + 4, 36, 34, TA_RemoveProgress, index);
 }
 
 void App::Impl::renderBrowse(int kind) {
-    drawHeader();
+    drawHeader(kind == 0 ? "Movies" : "TV Shows", false);
     const BrowseTab* tabs = kind == 0 ? kMovieTabs : kSeriesTabs;
     const int tabCount = kind == 0 ? kMovieTabCount : kSeriesTabCount;
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(tabCount));
     for (int i = 0; i < tabCount; ++i) labels.push_back(tabs[i].label);
     const int tab = std::max(0, std::min(tabCount - 1, browseTab[kind]));
-    drawTabStrip(labels, tab, 84, 21);
+    drawChips(labels, tab, 76, browseChipFocus[kind], TA_BrowseTab);
+    const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
     std::shared_ptr<BrowseState> st = browseStates[kind][tab];
     if (!st) {
-        ui.textCenter("Loading...", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
     std::lock_guard<std::mutex> lk(st->m);
     if (st->loading) {
-        ui.textCenter("Loading...", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
     if (!st->error.empty()) {
-        ui.textCenter(st->error, kScreenW / 2, 330, colors::warn, 24);
-        ui.textCenter("Press A to try again", kScreenW / 2, 374, colors::textDim, 20);
-        drawFooter("A Retry   Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter(fit(st->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
+        ui.textCenter("Press A to try again", kScreenW / 2, 354, colors::textDim, 20);
+        drawHint("A Retry   Left/Right Category   B Back   X Search");
         return;
     }
     if (st->items.empty()) {
-        ui.textCenter("Nothing here.", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Nothing here.", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
-    const int total = static_cast<int>(st->items.size());
-    const int sel = std::max(0, std::min(total - 1, browseSel[kind]));
-    const int scroll = browseScroll[kind];
-    for (int r = 0; r < kRowsBrowse; ++r) {
-        const int i = scroll + r;
-        if (i >= total) break;
-        drawItemRow(st->items[static_cast<size_t>(i)], i == sel, 134 + r * 62, false);
-    }
-    drawFooter("A Select   Left/Right Category   LB/RB Section   X Search   Plus Quit");
+    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+    const std::vector<MediaItem> items = st->items;
+    lk.unlock();
+    int sel = browseSel[kind];
+    int scroll = browseScroll[kind];
+    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_BrowseCard, 0);
+    browseSel[kind] = sel;
+    browseScroll[kind] = scroll;
+    drawHint("A Open   Minus Favorite   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
 void App::Impl::renderAnime() {
-    drawHeader();
+    drawHeader("Anime", false);
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(kAnimeTabCount));
     for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(kAnimeTabs[i].label);
     const int tab = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
-    drawTabStrip(labels, tab, 84, 21);
+    drawChips(labels, tab, 76, animeChipFocus, TA_AnimeTab);
+    const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
     if (resolvingAnime) {
         const std::string title = resolveState ? resolveState->title : std::string();
-        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 330,
+        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 320,
                       colors::text, 24, true);
-        ui.textCenter("Matching the anime title to a movie or series entry.", kScreenW / 2, 374,
+        ui.textCenter("Matching the anime title to a movie or series entry.", kScreenW / 2, 364,
                       colors::textDim, 20);
-        drawFooter("Please wait   Plus Quit");
+        drawHint("Please wait   Plus Quit");
         return;
     }
     std::shared_ptr<AnimeState> st = animeStates[tab];
     if (!st) {
-        ui.textCenter("Loading...", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
     std::lock_guard<std::mutex> lk(st->m);
     if (st->loading) {
-        ui.textCenter("Loading anime...", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Loading anime...", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
     if (!st->error.empty()) {
-        ui.textCenter(fit(st->error, 1000, 24, false), kScreenW / 2, 330, colors::warn, 24);
-        ui.textCenter("Press A to try again", kScreenW / 2, 374, colors::textDim, 20);
-        drawFooter("A Retry   Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter(fit(st->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
+        ui.textCenter("Press A to try again", kScreenW / 2, 354, colors::textDim, 20);
+        drawHint("A Retry   Left/Right Category   B Back   X Search");
         return;
     }
     if (st->items.empty()) {
-        ui.textCenter("Nothing here.", kScreenW / 2, 350, colors::textDim, 24);
-        drawFooter("Left/Right Category   LB/RB Section   X Search   Plus Quit");
+        ui.textCenter("Nothing here.", kScreenW / 2, 330, colors::textDim, 26);
+        drawHint(listHint);
         return;
     }
-    const int total = static_cast<int>(st->items.size());
-    const int sel = std::max(0, std::min(total - 1, animeSel));
-    const int scroll = animeScroll;
-    for (int r = 0; r < kRowsAnime; ++r) {
-        const int i = scroll + r;
-        if (i >= total) break;
-        const MediaItem row = animeAsRow(st->items[static_cast<size_t>(i)]);
-        drawItemRow(row, i == sel, 134 + r * 62, true);
-    }
-    drawFooter("A Open   Left/Right Category   LB/RB Section   X Search   Plus Quit");
+    std::vector<MediaItem> items;
+    items.reserve(st->items.size());
+    for (const AnimeItem& a : st->items) items.push_back(animeAsRow(a));
+    lk.unlock();
+    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+    int sel = animeSel;
+    int scroll = animeScroll;
+    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_AnimeCard, 0);
+    animeSel = sel;
+    animeScroll = scroll;
+    drawHint("A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
 void App::Impl::renderLibrary() {
-    drawHeader();
-    ui.text("Library", 36, 84, colors::text, 26, true);
+    drawHeader("Library", false);
     int finished = 0;
     int activeDl = 0;
     for (const DownloadEntry& e : dlEntries) {
@@ -2548,38 +3887,66 @@ void App::Impl::renderLibrary() {
     struct Row {
         std::string title;
         std::string sub;
+        int icon;
     };
     std::vector<Row> rows;
+    const int favCount = static_cast<int>(favorites.size());
+    rows.push_back({"My List", favCount == 0 ? std::string("No saved titles") :
+                                       std::to_string(favCount) + (favCount == 1 ? " saved title" : " saved titles"),
+                    0});
     std::string dlSub = std::to_string(dlEntries.size()) + " in list · " + std::to_string(finished) +
                         " finished";
     if (activeDl > 0) dlSub += " · " + std::to_string(activeDl) + " active";
-    rows.push_back({"Downloads", dlSub});
-    rows.push_back({"Addons", std::to_string(enabled) + " of " + std::to_string(addons.size()) + " enabled"});
-    rows.push_back({"Settings", "Mode, controls and storage"});
+    rows.push_back({"Downloads", dlSub, 1});
+    rows.push_back({"Add-ons", std::to_string(enabled) + " of " + std::to_string(addons.size()) + " enabled", 2});
+    rows.push_back({"Settings", "Mode, controls and storage", 3});
     const int total = static_cast<int>(rows.size());
     const int sel = std::max(0, std::min(total - 1, librarySel));
     for (int i = 0; i < total; ++i) {
         const bool selected = (i == sel);
-        const int y = 130 + i * 70;
-        ui.rect(36, y, kScreenW - 72, 62, selected ? colors::panelHi : colors::panel);
-        if (selected) ui.rect(36, y, 6, 62, colors::accent);
-        ui.text(rows[static_cast<size_t>(i)].title, 62, y + 8, colors::text, 23, selected);
-        ui.text(fit(rows[static_cast<size_t>(i)].sub, kScreenW - 72 - 60, 18, false), 62, y + 36,
+        const int y = 92 + i * 96;
+        ui.roundRect(28, y, kScreenW - 56, 82, 16,
+                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(28, y, 6, 82, 3, colors::accent);
+        const int cx = 82, cy = y + 41;
+        ui.circle(cx, cy, 25, selected ? SDL_Color{229, 9, 20, 70} : SDL_Color{38, 38, 42, 255});
+        const SDL_Color ic = selected ? colors::accent : SDL_Color{225, 225, 225, 255};
+        if (rows[static_cast<size_t>(i)].icon == 0) {
+            drawHeart(cx, cy, 12, ic);
+        } else if (rows[static_cast<size_t>(i)].icon == 1) {
+            ui.line(cx, cy - 11, cx, cy + 8, 3, ic);
+            ui.line(cx - 8, cy + 1, cx, cy + 9, 3, ic);
+            ui.line(cx + 8, cy + 1, cx, cy + 9, 3, ic);
+            ui.rect(cx - 12, cy + 12, 24, 3, ic);
+        } else if (rows[static_cast<size_t>(i)].icon == 2) {
+            ui.roundRect(cx - 12, cy - 12, 10, 10, 2, ic);
+            ui.roundRect(cx + 2, cy - 12, 10, 10, 2, ic);
+            ui.roundRect(cx - 12, cy + 2, 10, 10, 2, ic);
+            ui.roundRect(cx + 2, cy + 2, 10, 10, 2, ic);
+        } else {
+            ui.circle(cx, cy, 9, ic);
+            ui.circle(cx, cy, 4, selected ? SDL_Color{32, 32, 34, 255} : colors::bg);
+            ui.line(cx, cy - 9, cx, cy - 13, 3, ic);
+            ui.line(cx + 7, cy + 6, cx + 11, cy + 10, 3, ic);
+            ui.line(cx + 7, cy - 6, cx + 11, cy - 10, 3, ic);
+        }
+        ui.text(rows[static_cast<size_t>(i)].title, 126, y + 13, colors::text, 24, true);
+        ui.text(fit(rows[static_cast<size_t>(i)].sub, kScreenW - 126 - 66, 18, false), 126, y + 46,
                 colors::textDim, 18);
+        registerTouch(28, y, kScreenW - 56, 82, TA_LibraryRow, i);
     }
-    drawFooter("A Open   LB/RB Section   Plus Quit");
+    drawHint("A Open   Up/Down Move   LB/RB Sections   Plus Quit");
 }
 
 void App::Impl::renderDownloads() {
-    drawHeader();
-    ui.text("Downloads", 36, 84, colors::text, 26, true);
-    ui.textRight(fit(std::string("Folder: ") + vidiio::downloads::storageDir(), 620, 16, false),
-                 kScreenW - 36, 92, colors::textDim, 16);
+    drawHeader("Downloads", false);
+    ui.textRight(fit(std::string("Folder: ") + vidiio::downloads::storageDir(), 620, 15, false),
+                 kScreenW - 28, 76, colors::textDim, 15);
     if (dlEntries.empty()) {
-        ui.textCenter("No downloads yet.", kScreenW / 2, 300, colors::textDim, 24);
+        ui.textCenter("No downloads yet.", kScreenW / 2, 292, colors::textDim, 26);
         ui.textCenter("Open a title, pick a source and press X on a direct link to download it.",
-                      kScreenW / 2, 342, colors::textDim, 20);
-        drawFooter("B Back   Plus Quit");
+                      kScreenW / 2, 336, colors::textDim, 20);
+        drawHint("B Back   LB/RB Sections   Plus Quit");
         return;
     }
     const int total = static_cast<int>(dlEntries.size());
@@ -2590,9 +3957,10 @@ void App::Impl::renderDownloads() {
         if (i >= total) break;
         const DownloadEntry& e = dlEntries[static_cast<size_t>(i)];
         const bool selected = (i == sel);
-        const int y = 132 + r * 62;
-        ui.rect(36, y, kScreenW - 72, 56, selected ? colors::panelHi : colors::panel);
-        if (selected) ui.rect(36, y, 6, 56, colors::accent);
+        const int y = 100 + r * 62;
+        ui.roundRect(28, y, kScreenW - 56, 56, 12,
+                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(28, y, 6, 56, 3, colors::accent);
         SDL_Color stateColor = colors::textDim;
         switch (e.state) {
             case DownloadState::Done: stateColor = colors::good; break;
@@ -2601,28 +3969,29 @@ void App::Impl::renderDownloads() {
             case DownloadState::Failed: stateColor = colors::bad; break;
             default: stateColor = colors::textDim; break;
         }
-        const int stateW = ui.textWidth(downloadStateLabel(e.state), 18, true);
-        ui.textRight(downloadStateLabel(e.state), kScreenW - 36 - 16, y + 8, stateColor, 18, true);
-        const int maxTitleW = kScreenW - 72 - 44 - stateW - 20;
-        ui.text(fit(e.title, maxTitleW, 22, selected), 60, y + 4, colors::text, 22, selected);
-        ui.text(fit(downloadProgressText(e), kScreenW - 72 - 44, 17, false), 60, y + 32, colors::textDim, 17);
+        const std::string stateText = downloadStateLabel(e.state);
+        const int stateX = kScreenW - 44 - ui.textWidth(stateText, 17, true);
+        ui.textRight(stateText, kScreenW - 44, y + 8, stateColor, 17, true);
+        const int maxTitleW = stateX - 8 - 54;
+        ui.text(fit(e.title, maxTitleW, 21, selected), 54, y + 5, colors::text, 21, selected);
+        ui.text(fit(downloadProgressText(e), kScreenW - 56 - 34, 16, false), 54, y + 32, colors::textDim, 16);
         if (e.state == DownloadState::Downloading || e.state == DownloadState::Paused ||
             e.state == DownloadState::Queued) {
             double frac = e.bytesTotal > 0 ? static_cast<double>(e.bytesDone) /
                                                  static_cast<double>(e.bytesTotal)
                                            : 0.0;
             frac = std::max(0.0, std::min(1.0, frac));
-            const int barX = 60, barY = y + 53, barW = kScreenW - 72 - 40;
-            ui.rect(barX, barY, barW, 3, colors::panelHi);
-            ui.rect(barX, barY, static_cast<int>(barW * frac), 3, colors::accent);
+            const int barX = 54, barY = y + 51, barW = kScreenW - 56 - 40;
+            ui.roundRect(barX, barY, barW, 4, 2, {55, 55, 58, 255});
+            ui.roundRect(barX, barY, static_cast<int>(barW * frac), 4, 2, colors::accent);
         }
+        registerTouch(28, y, kScreenW - 56, 56, TA_DlRow, i);
     }
-    drawFooter("A Play / Pause / Resume   X Cancel / Delete   B Back   Plus Quit");
+    drawHint("A Play / Pause / Resume   X Cancel / Delete   B Back   Plus Quit");
 }
 
 void App::Impl::renderSettings() {
-    drawHeader();
-    ui.text("Settings", 36, 84, colors::text, 26, true);
+    drawHeader("Settings", false);
     std::vector<std::pair<std::string, std::string>> lines;
     lines.push_back({"Mode", appletMode
                                  ? "Applet mode (no sound). Quit, hold R on a game, open Home Menu."
@@ -2631,58 +4000,57 @@ void App::Impl::renderSettings() {
     lines.push_back({"Fallback", "A stream with no picture after 12 s retries with software decode"});
     lines.push_back({"Downloads", vidiio::downloads::storageDir()});
     lines.push_back({"Progress", kProgressPath});
+    lines.push_back({"My List", kFavoritesPath});
     lines.push_back({"Torrents", "Magnets stream to the player through 127.0.0.1 (HTTP(S) trackers only)"});
     lines.push_back({"A", "Select / Play / Pause / Resume a download"});
     lines.push_back({"B", "Back / Stop"});
     lines.push_back({"X", "Search / Subtitles / Download a source / Cancel or delete a download"});
-    lines.push_back({"Y", "Show or hide player info / Cancel Up Next / Refresh sources"});
-    lines.push_back({"LB / RB", "Switch section: Home, Movies, TV Shows, Anime, Search, Library"});
+    lines.push_back({"Y", "Show or hide player info / Remove a Continue Watching item / Refresh sources"});
+    lines.push_back({"Minus", "Add or remove a favorite (detail screen or browse), lock the player screen"});
+    lines.push_back({"Touch", "Tap cards and buttons, swipe to move, tap X on a Continue Watching card to remove it"});
+    lines.push_back({"Unlock", "In the player, hold A or touch and hold for 1.5 s"});
     lines.push_back({"LB / RB in player", "Skip Intro / Next episode"});
     lines.push_back({"Left / Right", "Switch category or seek 10 s     Up / Down: move or volume"});
     lines.push_back({"Plus", "Quit Vidiio"});
-    int y = 124;
+    int y = 72;
     for (const auto& kv : lines) {
-        ui.text(kv.first, 36, y, colors::accent, 19, true);
-        ui.text(fit(kv.second, kScreenW - 36 - 260, 19, false), 260, y, colors::text, 19);
-        y += 34;
+        ui.text(kv.first, 28, y, colors::accent, 18, true);
+        ui.text(fit(kv.second, kScreenW - 210 - 28, 18, false), 210, y, colors::text, 18);
+        y += 31;
     }
-    drawFooter("B Back   Plus Quit");
+    drawHint("B Back   LB/RB Sections   Plus Quit");
 }
 
 void App::Impl::renderSearch() {
-    drawHeader();
-    // Search bar: A or X opens the Switch on-screen keyboard.
-    ui.rect(36, 84, kScreenW - 72, 44, colors::panelHi);
-    ui.rect(36, 84, 6, 44, colors::accent);
+    drawHeader("Search", false);
+    // Search bar: tap it, or press A / X, to open the on-screen keyboard.
+    ui.roundRect(28, 72, kScreenW - 56, 42, 21, {26, 26, 28, 255});
+    registerTouch(28, 72, kScreenW - 56, 42, TA_SearchBar);
     const bool hasQuery = !searchQuery.empty();
+    ui.circle(52, 90, 7, colors::textDim);
+    ui.circle(52, 90, 4, {26, 26, 28, 255});
+    ui.line(57, 96, 63, 102, 2, colors::textDim);
     ui.text(fit(hasQuery ? searchQuery : std::string("Search movies, TV shows and anime..."),
-                kScreenW - 72 - 280, 22, hasQuery),
-            60, 94, hasQuery ? colors::text : colors::textDim, 22, hasQuery);
-    ui.textRight("A / X  Search", kScreenW - 54, 97, colors::textDim, 18);
-
-    // Filter chips: All / Movies / TV Shows / Anime.
-    int fx = 36;
-    for (int i = 0; i < kSearchFilterCount; ++i) {
-        const bool on = (i == searchFilter);
-        const int w = ui.textWidth(kSearchFilters[i], 18, on);
-        ui.text(kSearchFilters[i], fx, 140, on ? colors::accent : colors::textDim, 18, on);
-        if (on) ui.rect(fx, 163, w, 3, colors::accent);
-        fx += w + 30;
-    }
+                kScreenW - 56 - 70 - 210, 20, hasQuery),
+            74, 82, hasQuery ? colors::text : colors::textDim, 20, hasQuery);
+    ui.textRight("A / X  Search", kScreenW - 48, 84, colors::textDim, 16);
+    drawChips(kSearchFilters, searchFilter, 118, searchChipFocus, TA_SearchFilter);
 
     std::shared_ptr<SearchState> st = searchState;
     if (!st) {
         ui.textCenter("Press A or X to search with the keyboard.", kScreenW / 2, 330, colors::textDim, 24);
-        drawFooter("A / X Search   LB/RB Switch Section   Plus Quit");
+        drawHint("A / X Search   LB/RB Sections   Plus Quit");
         return;
     }
     std::vector<SearchResult> visible;
     bool loading = false;
     std::string error;
+    std::string query;
     {
         std::lock_guard<std::mutex> lk(st->m);
         loading = st->loading;
         error = st->error;
+        query = st->query;
         visible.reserve(st->results.size());
         for (const SearchResult& r : st->results) {
             if (searchFilter == 0 ||
@@ -2694,134 +4062,190 @@ void App::Impl::renderSearch() {
         }
     }
     if (loading) {
-        ui.textCenter("Searching \"" + fit(st->query, 700, 24, true) + "\"...", kScreenW / 2, 340,
-                      colors::textDim, 24);
-        drawFooter("A / X Search   B Back   Plus Quit");
+        ui.textCenter("Searching \"" + fit(query, 700, 24, true) + "\"...", kScreenW / 2, 330, colors::textDim,
+                      24);
+        drawHint("A / X Search   B Back   Plus Quit");
         return;
     }
     if (resolvingAnime) {
         const std::string title = resolveState ? resolveState->title : std::string();
-        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 340,
+        ui.textCenter("Finding \"" + fit(title, 800, 24, true) + "\" in the catalog...", kScreenW / 2, 330,
                       colors::text, 24, true);
-        drawFooter("Please wait   Plus Quit");
+        drawHint("Please wait   Plus Quit");
         return;
     }
     const int total = static_cast<int>(visible.size());
     if (total > 0) {
-        ui.textRight(std::to_string(total) + (total == 1 ? " result" : " results"), kScreenW - 36, 142,
-                     colors::textDim, 16);
+        ui.textRight(std::to_string(total) + (total == 1 ? " result" : " results"), kScreenW - 28, 124,
+                     colors::textDim, 15);
     }
     if (total == 0) {
-        const std::string msg = st->query.empty()
+        const std::string msg = query.empty()
                                     ? std::string("Type something to search.")
                                     : (error.empty() ? std::string("No results in this filter.") : error);
-        ui.textCenter(fit(msg, 1000, 24, false), kScreenW / 2, 340, colors::warn, 24);
-        drawFooter("A / X Search   Left/Right Filter   B Back   Plus Quit");
+        ui.textCenter(fit(msg, 1000, 24, false), kScreenW / 2, 330, colors::warn, 24);
+        drawHint("A / X Search   Left/Right Filter   B Back   Plus Quit");
         return;
     }
-    const int sel = std::max(0, std::min(total - 1, searchSel));
-    const int scroll = searchScroll;
-    for (int r = 0; r < kRowsSearch; ++r) {
-        const int i = scroll + r;
-        if (i >= total) break;
-        const SearchResult& res = visible[static_cast<size_t>(i)];
-        const MediaItem row = res.anime ? animeAsRow(res.ani) : res.item;
-        drawItemRow(row, i == sel, 178 + r * 62, true);
-    }
-    drawFooter("A Open   A / X Search   Left/Right Filter   B Back   Plus Quit");
+    std::vector<MediaItem> items;
+    items.reserve(visible.size());
+    for (const SearchResult& r : visible) items.push_back(r.anime ? animeAsRow(r.ani) : r.item);
+    constexpr int kCardW = 150, kCardH = 222, kGapX = 18, kGapY = 12;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+    int sel = searchSel;
+    int scroll = searchScroll;
+    drawPosterGrid(items, sel, scroll, x0, 154, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_SearchCard, 0);
+    searchSel = sel;
+    searchScroll = scroll;
+    drawHint("A Open   Minus Favorite   Left/Right Filter/Move   Up/Down Row   B Back   X Search");
 }
 
 void App::Impl::renderDetail() {
-    drawHeader();
-    ui.text(fit(detailItem.name, kScreenW - 72, 26, true), 36, 82, colors::text, 26, true);
-    std::string line = "Select an episode";
-    if (!detailItem.releaseInfo.empty()) line += "  ·  " + detailItem.releaseInfo;
-    ui.text(fit(line, kScreenW - 72, 20, false), 36, 120, colors::textDim, 20);
-
+    drawHeader("Details", false);
+    const bool isSeries = (detailItem.type == "series");
+    const bool fav = favorites.has(detailItem.id);
+    // Poster on the left.
+    const int px = 28, py = 80, pw = 196, ph = 294;
+    ui.roundRect(px, py, pw, ph, 16, {26, 26, 28, 255});
+    if (SDL_Texture* tex = posters.texture(detailItem.poster, pw, ph)) {
+        SDL_Rect dst{px, py, pw, ph};
+        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+    } else {
+        const std::string letter = detailItem.name.empty() ? std::string("?") : detailItem.name.substr(0, 1);
+        ui.textCenter(letter, px + pw / 2, py + ph / 2 - 24, colors::textDim, 44, true);
+    }
+    // Details on the right.
+    const int rx = 250;
+    const int rw = kScreenW - rx - 28;
+    ui.text(fit(detailItem.name, rw, 30, true), rx, 78, colors::text, 30, true);
+    std::string meta = isSeries ? "TV Show" : "Movie";
+    if (!detailItem.releaseInfo.empty()) meta += "  ·  " + detailItem.releaseInfo;
+    if (!detailItem.imdbRating.empty()) meta += "  ·  IMDb " + detailItem.imdbRating;
+    ui.text(fit(meta, rw, 18, true), rx, 120, colors::accent, 18, true);
+    if (!detailItem.description.empty()) {
+        ui.paragraph(detailItem.description, rx, 148, rw, SDL_Color{215, 215, 215, 255}, 17, 3);
+    } else {
+        ui.text("No description available.", rx, 148, colors::textDim, 17);
+    }
+    // My List button, and (for movies) the Find sources button.
+    const int by = 258;
+    ui.roundRect(rx, by, 222, 46, 23, fav ? SDL_Color{229, 9, 20, 255} : SDL_Color{34, 34, 38, 255});
+    drawHeart(rx + 32, by + 22, 13, colors::text);
+    ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 12, colors::text, 19, true);
+    registerTouch(rx, by, 222, 46, TA_DetailFavorite);
+    if (!isSeries) {
+        ui.roundRect(rx + 236, by, 222, 46, 23, colors::accent);
+        drawPlayTriangle(ui, rx + 236 + 18, by + 13, 10, 20, colors::text);
+        ui.text("Find sources", rx + 236 + 38, by + 12, colors::text, 19, true);
+        registerTouch(rx + 236, by, 222, 46, TA_DetailPlay);
+        ui.textCenter("Pick a source to start the movie.", kScreenW / 2, 424, colors::textDim, 20);
+        ui.textCenter("Tap the button above, or press A.", kScreenW / 2, 462, colors::textDim, 17);
+        drawHint("A Find sources   Minus Favorite   B Back   X Search   Plus Quit");
+        return;
+    }
+    // Episode list for a series.
+    ui.text("Episodes", rx, 326, colors::text, 20, true);
     std::shared_ptr<DetailState> st = detailState;
     if (!st) {
-        ui.textCenter("Loading episodes...", kScreenW / 2, 340, colors::textDim, 24);
-        drawFooter("B Back   Plus Quit");
+        ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
+        drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
-
-    std::lock_guard<std::mutex> lk(st->m);
-    if (st->loading) {
-        ui.textCenter("Loading episodes...", kScreenW / 2, 340, colors::textDim, 24);
-        drawFooter("B Back   Plus Quit");
+    std::vector<Episode> episodes;
+    bool loading = true;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lk(st->m);
+        loading = st->loading;
+        error = st->error;
+        episodes = st->episodes;
+    }
+    if (loading) {
+        ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
+        drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
-    if (st->episodes.empty()) {
-        ui.textCenter(st->error.empty() ? "No episodes found." : st->error, kScreenW / 2, 340, colors::warn, 24);
-        drawFooter("B Back   Plus Quit");
+    if (episodes.empty()) {
+        ui.textCenter(error.empty() ? "No episodes found." : fit(error, 800, 22, false), kScreenW / 2, 440,
+                      colors::warn, 22);
+        drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
-
-    int total = static_cast<int>(st->episodes.size());
-    int sel = std::max(0, std::min(total - 1, detailSel));
-    int scroll = detailScroll;
+    const int total = static_cast<int>(episodes.size());
+    const int sel = std::max(0, std::min(total - 1, detailSel));
+    const int scroll = std::max(0, std::min(detailScroll, std::max(0, total - kRowsEpisodes)));
+    detailScroll = scroll;
     for (int r = 0; r < kRowsEpisodes; ++r) {
-        int i = scroll + r;
+        const int i = scroll + r;
         if (i >= total) break;
-        const Episode& ep = st->episodes[i];
-        bool selected = (i == sel);
-        int y = 156 + r * 60;
-        ui.rect(36, y, kScreenW - 72, 54, selected ? colors::panelHi : colors::panel);
-        if (selected) ui.rect(36, y, 6, 54, colors::accent);
+        const Episode& ep = episodes[static_cast<size_t>(i)];
+        const bool selected = (i == sel);
+        const int y = 356 + r * 48;
+        ui.roundRect(rx, y, rw, 42, 10, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
         char code[24];
         std::snprintf(code, sizeof(code), "S%02dE%02d", ep.season, ep.episode);
-        ui.text(code, 60, y + 14, colors::accent, 20, true);
-        std::string name = ep.name.empty() ? ("Episode " + std::to_string(ep.episode)) : ep.name;
-        ui.text(fit(name, kScreenW - 72 - 150 - 24, 22, selected), 190, y + 12, colors::text, 22, selected);
+        ui.text(code, rx + 16, y + 10, colors::accent, 17, true);
+        const std::string name = ep.name.empty() ? ("Episode " + std::to_string(ep.episode)) : ep.name;
+        ui.text(fit(name, rw - 120, 18, selected), rx + 100, y + 9, colors::text, 18, selected);
+        registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
     }
-    drawFooter("A Sources   B Back   Plus Quit");
+    drawHint("A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
 }
 
 void App::Impl::renderAddons() {
-    drawHeader();
-    ui.text("Addons", 36, 82, colors::text, 26, true);
-    ui.text("Enable or disable the addons asked for streams", 36, 118, colors::textDim, 20);
-
+    drawHeader("Add-ons", false);
+    ui.text("Enable or disable the addons that are asked for streams", 28, 74, colors::textDim, 17);
     if (addons.empty()) {
-        ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 340, colors::warn, 24);
-        drawFooter("B Back   Plus Quit");
+        ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 330, colors::warn, 24);
+        drawHint("B Back   LB/RB Sections   Plus Quit");
         return;
     }
-
-    int total = static_cast<int>(addons.size());
-    int sel = std::max(0, std::min(total - 1, addonsSel));
-    int scroll = addonsScroll;
+    const int total = static_cast<int>(addons.size());
+    const int sel = std::max(0, std::min(total - 1, addonsSel));
+    const int scroll = std::max(0, std::min(addonsScroll, std::max(0, total - kRowsAddons)));
+    addonsScroll = scroll;
     for (int r = 0; r < kRowsAddons; ++r) {
-        int i = scroll + r;
+        const int i = scroll + r;
         if (i >= total) break;
-        const AddonEntry& e = addons[i];
-        bool selected = (i == sel);
-        int y = 152 + r * 58;
-        ui.rect(36, y, kScreenW - 72, 52, selected ? colors::panelHi : colors::panel);
-        if (selected) ui.rect(36, y, 6, 52, colors::accent);
-        std::string name = e.manifest.name.empty() ? e.manifest.id : e.manifest.name;
-        ui.text(fit(name, kScreenW - 72 - 48 - 90, 22, selected), 60, y + 12,
-                e.enabled ? colors::text : colors::textDim, 22, selected);
-        ui.textRight(e.enabled ? "[ON]" : "[OFF]", kScreenW - 36 - 18, y + 14,
-                     e.enabled ? colors::good : colors::bad, 20, true);
+        const AddonEntry& e = addons[static_cast<size_t>(i)];
+        const bool selected = (i == sel);
+        const int y = 108 + r * 60;
+        ui.roundRect(28, y, kScreenW - 56, 54, 12,
+                     selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(28, y, 6, 54, 3, colors::accent);
+        const std::string name = e.manifest.name.empty() ? e.manifest.id : e.manifest.name;
+        ui.text(fit(name, kScreenW - 56 - 48 - 120, 21, selected), 54, y + 13,
+                e.enabled ? colors::text : colors::textDim, 21, selected);
+        const int tx = kScreenW - 28 - 92, ty = y + 12;
+        ui.roundRect(tx, ty, 64, 30, 15, e.enabled ? SDL_Color{60, 20, 22, 255} : SDL_Color{38, 38, 42, 255});
+        ui.circle(e.enabled ? tx + 46 : tx + 18, ty + 15, 11,
+                  e.enabled ? colors::accent : SDL_Color{150, 150, 150, 255});
+        ui.text(e.enabled ? "ON" : "OFF", tx - 54, y + 17, e.enabled ? colors::good : colors::bad, 16, true);
+        registerTouch(28, y, kScreenW - 56, 54, TA_AddonRow, i);
     }
-    drawFooter("A Toggle   B Back   Plus Quit");
+    drawHint("A Toggle   B Back   LB/RB Sections   Plus Quit");
 }
 
 void App::Impl::renderSources() {
-    drawHeader();
-    ui.text(fit(sourceTitle, kScreenW - 72 - 150, 26, true), 36, 82, colors::text, 26, true);
-    ui.textRight(sourceType == "series" ? "[Series]" : "[Movie]", kScreenW - 36, 86, colors::textDim, 18);
+    drawHeader("Sources", false);
+    // Refresh pill (touch).
+    const int refreshW = 116, refreshX = kScreenW - 28 - refreshW, refreshY = 74;
+    ui.roundRect(refreshX, refreshY, refreshW, 36, 18, {32, 32, 36, 255});
+    ui.textCenter("Refresh", refreshX + refreshW / 2, refreshY + 8, colors::text, 16, true);
+    registerTouch(refreshX, refreshY, refreshW, 36, TA_RefreshSources);
 
     std::shared_ptr<SourcesState> st = sourcesState;
     if (!st) {
-        ui.textCenter("No sources.", kScreenW / 2, 340, colors::textDim, 24);
-        drawFooter("B Back   Plus Quit");
+        ui.text(fit(sourceTitle, kScreenW - 56 - refreshW - 12, 22, true), 28, 78, colors::text, 22, true);
+        ui.textCenter("No sources.", kScreenW / 2, 320, colors::textDim, 24);
+        drawHint("B Back   LB/RB Sections   Plus Quit");
         return;
     }
 
     std::lock_guard<std::mutex> lk(st->m);
     int total = static_cast<int>(st->sources.size());
+    ui.text(fit(sourceTitle, kScreenW - 56 - refreshW - 12, 22, true), 28, 78, colors::text, 22, true);
     std::string info;
     if (st->stage == SourcesState::Fetching) {
         info = "Searching addons...";
@@ -2838,39 +4262,39 @@ void App::Impl::renderSources() {
         info = std::to_string(total) + (total == 1 ? " source" : " sources") + " · " + std::to_string(working) +
                " working";
     }
-    ui.text(info, 36, 118, colors::textDim, 20);
+    const std::string tag = sourceType == "series" ? "Series" : "Movie";
+    ui.text(fit(tag + "  ·  " + info, 800, 17, false), 28, 114, colors::textDim, 17);
     const double resumeAt = progress.resumePosition(sourceId);
     if (resumeAt > 0.0) {
-        ui.textRight("Resume at " + fmtTime(resumeAt), kScreenW - 36, 118, colors::accent, 20, true);
+        ui.textRight("Resume at " + fmtTime(resumeAt), kScreenW - 28, 114, colors::accent, 17, true);
     }
 
     if (total == 0) {
         if (st->stage == SourcesState::Done) {
-            ui.textCenter("No sources found.", kScreenW / 2, 330, colors::warn, 24);
-            ui.textCenter("No enabled addon answered for this title.", kScreenW / 2, 374, colors::textDim, 20);
+            ui.textCenter("No sources found.", kScreenW / 2, 310, colors::warn, 24);
+            ui.textCenter("No enabled addon answered for this title.", kScreenW / 2, 354, colors::textDim, 20);
         } else {
-            ui.textCenter("Searching addons...", kScreenW / 2, 340, colors::textDim, 24);
+            ui.textCenter("Searching addons...", kScreenW / 2, 330, colors::textDim, 24);
         }
-        drawFooter("B Back   Plus Quit");
+        drawHint("B Back   LB/RB Sections   Plus Quit");
         return;
     }
 
-    int sel = std::max(0, std::min(total - 1, sourcesSel));
-    int scroll = sourcesScroll;
-    const int rowX = 36;
-    const int rowW = kScreenW - 72;
-    const int nameX = 180;
+    const int sel = std::max(0, std::min(total - 1, sourcesSel));
+    const int scroll = std::max(0, std::min(sourcesScroll, std::max(0, total - kRowsSources)));
+    sourcesScroll = scroll;
+    const int rowX = 28;
+    const int rowW = kScreenW - 56;
+    const int nameX = 176;
     const int nameW = rowX + rowW - 20 - nameX;
-
     for (int r = 0; r < kRowsSources; ++r) {
-        int i = scroll + r;
+        const int i = scroll + r;
         if (i >= total) break;
-        const StreamSource& s = st->sources[i];
-        bool selected = (i == sel);
-        int y = 148 + r * 68;
-        ui.rect(rowX, y, rowW, 62, selected ? colors::panelHi : colors::panel);
-        if (selected) ui.rect(rowX, y, 6, 62, colors::accent);
-
+        const StreamSource& s = st->sources[static_cast<size_t>(i)];
+        const bool selected = (i == sel);
+        const int y = 146 + r * 70;
+        ui.roundRect(rowX, y, rowW, 64, 12, selected ? SDL_Color{32, 32, 34, 255} : SDL_Color{20, 20, 22, 255});
+        if (selected) ui.roundRect(rowX, y, 6, 64, 3, colors::accent);
         SDL_Color badgeColor = colors::textDim;
         switch (s.health.status) {
             case SourceStatus::WORKING: badgeColor = colors::good; break;
@@ -2878,10 +4302,8 @@ void App::Impl::renderSources() {
             case SourceStatus::DEAD: badgeColor = colors::bad; break;
             default: badgeColor = colors::textDim; break;
         }
-        ui.text(sourceStatusLabel(s.health.status), 56, y + 9, badgeColor, 18, true);
-
-        ui.text(fit(s.serverName, nameW, 22, selected), nameX, y + 6, colors::text, 22, selected);
-
+        ui.text(sourceStatusLabel(s.health.status), 48, y + 10, badgeColor, 16, true);
+        ui.text(fit(s.serverName, nameW, 21, selected), nameX, y + 7, colors::text, 21, selected);
         std::string line2;
         if (!s.health.note.empty()) line2 += s.health.note;
         if (!s.sourceName.empty()) {
@@ -2900,57 +4322,104 @@ void App::Impl::renderSources() {
             if (!line2.empty()) line2 += "  ·  ";
             line2 += "Torrent";
         }
-        ui.text(fit(line2, nameW, 18, false), nameX, y + 35, colors::textDim, 18);
+        ui.text(fit(line2, nameW, 16, false), nameX, y + 37, colors::textDim, 16);
+        registerTouch(rowX, y, rowW, 64, TA_SourcesCard, i);
     }
 
-    if (st->sources[sel].isTorrent) {
-        drawFooter("A Play torrent stream   Y Refresh   B Back   Plus Quit");
+    if (st->sources[static_cast<size_t>(sel)].isTorrent) {
+        drawHint("A Play torrent   Y Refresh   Minus Favorite   B Back   X Download   Plus Quit");
     } else {
-        drawFooter("A Play   X Download   Y Refresh   B Back   Plus Quit");
+        drawHint("A Play   X Download   Y Refresh   Minus Favorite   B Back   Plus Quit");
     }
 }
 
-void App::Impl::renderOsk() {
-    ui.rect(0, kHeaderH, kScreenW, kFooterY - kHeaderH, {12, 14, 20, 252});
-    ui.text(oskTitle, 112, 92, colors::accent, 26, true);
-    ui.textRight("On-screen keyboard", kScreenW - 112, 98, colors::textDim, 18);
-    ui.rect(112, 132, kScreenW - 224, 54, colors::panelHi);
-    ui.rect(112, 132, 6, 54, colors::accent);
-    const std::string shown = oskText.empty() ? std::string("Type a title...") : oskText + "_";
-    ui.text(fit(shown, kScreenW - 224 - 40, 24, !oskText.empty()), 134, 145,
-            oskText.empty() ? colors::textDim : colors::text, 24, !oskText.empty());
+void App::Impl::renderFavorites() {
+    drawHeader("My List", false);
+    std::vector<FavoriteEntry> filtered;
+    for (const FavoriteEntry& f : favorites.recent()) {
+        if (favFilter == 1 && f.type != "movie") continue;
+        if (favFilter == 2 && f.type == "movie") continue;
+        filtered.push_back(f);
+    }
+    static const std::vector<std::string> kFilters = {"All", "Movies", "TV Shows"};
+    drawChips(kFilters, favFilter, 76, favChipFocus, TA_FavFilter);
+    if (filtered.empty()) {
+        drawHeart(kScreenW / 2, 292, 46, SDL_Color{58, 58, 62, 255});
+        ui.textCenter(favorites.size() == 0 ? "Your list is empty." : "Nothing in this filter.", kScreenW / 2, 386,
+                      colors::textDim, 24);
+        ui.textCenter("Press Minus on a movie or show to add it here, or tap the heart button on Details.",
+                      kScreenW / 2, 428, colors::textDim, 18);
+        drawHint("Left/Right Filter   B Back   LB/RB Sections   Plus Quit");
+        return;
+    }
+    std::vector<MediaItem> items;
+    items.reserve(filtered.size());
+    for (const FavoriteEntry& f : filtered) items.push_back(mediaFromFavorite(f));
+    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+    int sel = favSel;
+    int scroll = favScroll;
+    drawPosterGrid(items, sel, scroll, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_FavCard, 0);
+    favSel = sel;
+    favScroll = scroll;
+    // Remove (x) badge on each card.
+    const int total = static_cast<int>(items.size());
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < kGridCols; ++c) {
+            const int i = (scroll + r) * kGridCols + c;
+            if (i >= total) break;
+            const int cx = x0 + c * (kCardW + kGapX) + kCardW - 20;
+            const int cy = 122 + r * (kCardH + kGapY) + 20;
+            ui.circle(cx, cy, 14, {0, 0, 0, 195});
+            ui.line(cx - 6, cy - 6, cx + 6, cy + 6, 2, colors::text);
+            ui.line(cx - 6, cy + 6, cx + 6, cy - 6, 2, colors::text);
+            registerTouch(cx - 20, cy - 18, 38, 36, TA_FavRemove, i);
+        }
+    }
+    drawHint("A Open   Y/Min Remove   Left/Right Filter/Move   Up/Down Row   B Back   X Search");
+}
 
-    const int keyW = 72, gap = 10, rowH = 60, rowGap = 12;
+void App::Impl::renderOsk() {
+    ui.rect(0, kHeaderH, kScreenW, kContentBottom - kHeaderH, {10, 10, 12, 252});
+    ui.text(oskTitle, 112, 86, colors::accent, 24, true);
+    ui.textRight("On-screen keyboard", kScreenW - 112, 92, colors::textDim, 17);
+    ui.roundRect(112, 120, kScreenW - 224, 50, 12, colors::panelHi);
+    ui.rect(112, 120, 6, 50, colors::accent);
+    const std::string shown = oskText.empty() ? std::string("Type a title...") : oskText + "_";
+    ui.text(fit(shown, kScreenW - 224 - 40, 23, !oskText.empty()), 134, 132,
+            oskText.empty() ? colors::textDim : colors::text, 23, !oskText.empty());
+
+    const int keyW = 72, gap = 10, rowH = 56, rowGap = 10;
     const int gridW = 13 * keyW + 12 * gap;
     const int gx = (kScreenW - gridW) / 2;
     for (int r = 0; r < kOskLetterRows; ++r) {
         const int len = static_cast<int>(std::strlen(kOskRows[r]));
         for (int c = 0; c < len; ++c) {
             const int x = gx + c * (keyW + gap);
-            const int y = 206 + r * (rowH + rowGap);
+            const int y = 186 + r * (rowH + rowGap);
             const bool sel = (oskRow == r && oskCol == c);
-            ui.rect(x, y, keyW, rowH, sel ? colors::accent : colors::panel);
+            ui.roundRect(x, y, keyW, rowH, 8, sel ? colors::accent : colors::panel);
             std::string lbl(1, kOskRows[r][c]);
             if (lbl == " ") lbl = "Space";
-            const int tw = ui.textWidth(lbl, 24, true);
-            ui.text(lbl, x + (keyW - tw) / 2, y + 16, sel ? SDL_Color{12, 14, 20, 255} : colors::text, 24,
-                    true);
+            const int tw = ui.textWidth(lbl, 23, true);
+            ui.text(lbl, x + (keyW - tw) / 2, y + 15, sel ? SDL_Color{12, 14, 20, 255} : colors::text, 23, true);
+            registerTouch(x, y, keyW, rowH, TA_OskKey, r, c);
         }
     }
-
     const int actW = 180, actGap = 16;
     const int actTotal = kOskActionCount * actW + (kOskActionCount - 1) * actGap;
     const int ax0 = (kScreenW - actTotal) / 2;
-    const int ay = 206 + kOskLetterRows * (rowH + rowGap) + 6;
+    const int ay = 186 + kOskLetterRows * (rowH + rowGap) + 4;
     for (int c = 0; c < kOskActionCount; ++c) {
         const int x = ax0 + c * (actW + actGap);
         const bool sel = (oskRow == kOskLetterRows && oskCol == c);
-        ui.rect(x, ay, actW, rowH, sel ? colors::accent : colors::panel);
-        const int tw = ui.textWidth(kOskActions[c], 22, true);
-        ui.text(kOskActions[c], x + (actW - tw) / 2, ay + 16,
-                sel ? SDL_Color{12, 14, 20, 255} : colors::text, 22, true);
+        ui.roundRect(x, ay, actW, rowH, 12, sel ? colors::accent : colors::panel);
+        const int tw = ui.textWidth(kOskActions[c], 21, true);
+        ui.text(kOskActions[c], x + (actW - tw) / 2, ay + 15,
+                sel ? SDL_Color{12, 14, 20, 255} : colors::text, 21, true);
+        registerTouch(x, ay, actW, rowH, TA_OskAction, c);
     }
-    drawFooter("A Select key   X Backspace   Y Space   B Cancel   Plus Quit");
+    drawHint("A Select key   X Backspace   Y Space   B Cancel   Plus Quit");
 }
 
 void App::Impl::renderPlayer() {
@@ -2998,7 +4467,7 @@ void App::Impl::renderPlayer() {
     }
 
     if (!playerError.empty()) {
-        ui.rect(240, 270, 800, 180, colors::panel);
+        ui.roundRect(240, 270, 800, 180, 16, colors::panel);
         ui.rect(240, 270, 800, 4, colors::accent);
         ui.textCenter("Playback failed", kScreenW / 2, 292, colors::bad, 26, true);
         ui.textCenter(fit(playerError, 740, 20, false), kScreenW / 2, 338, colors::text, 20);
@@ -3006,65 +4475,155 @@ void App::Impl::renderPlayer() {
         return;
     }
 
-    bool paused = player.isPaused();
-    if (showHud || paused || subMenuOpen) {
-        ui.rect(0, 0, kScreenW, 70, {16, 18, 24, 255});
-        ui.text(fit(playerTitle, 860, 24, true), 36, 18, colors::text, 24, true);
-        ui.textRight(fit(playerSub, 320, 18, false), kScreenW - 36, 22, colors::textDim, 18);
-        std::string subLine = "Subtitles: " + (subtitleLabel.empty() ? std::string("none") : subtitleLabel);
-        ui.textRight(fit(subLine, 600, 16, false), kScreenW - 36, 46, colors::textDim, 16);
+    if (playerLocked) {
+        // Lock overlay: playback continues; hold A or touch for 1.5 s to unlock.
+        const int pw = 480, ph = 156;
+        const int px0 = (kScreenW - pw) / 2, py0 = kScreenH - ph - 40;
+        ui.roundRect(px0, py0, pw, ph, 18, {12, 12, 14, 228});
+        const int cx = px0 + 46, cy = py0 + 66;
+        ui.line(cx - 10, cy - 6, cx - 10, cy - 20, 4, colors::text);
+        ui.line(cx + 10, cy - 6, cx + 10, cy - 20, 4, colors::text);
+        ui.line(cx - 10, cy - 20, cx + 10, cy - 20, 4, colors::text);
+        ui.roundRect(cx - 16, cy - 6, 32, 26, 5, colors::text);
+        ui.circle(cx, cy + 5, 4, {30, 30, 32, 255});
+        ui.text("Screen locked", px0 + 88, py0 + 24, colors::text, 26, true);
+        ui.text("Hold A or touch and hold to unlock", px0 + 88, py0 + 62, colors::textDim, 18);
+        const int barX = px0 + 88, barY = py0 + 102, barW = pw - 88 - 28;
+        const float frac = std::max(0.0f, std::min(1.0f, unlockHold / 1.5f));
+        ui.roundRect(barX, barY, barW, 8, 4, {52, 52, 56, 255});
+        if (frac > 0.0f) ui.roundRect(barX, barY, std::max(8, static_cast<int>(barW * frac)), 8, 4, colors::accent);
+        ui.text("Playback continues while locked", px0 + 88, py0 + 118, colors::textDim, 15);
+        return;
+    }
 
-        ui.rect(0, kFooterY, kScreenW, kFooterH, colors::panel);
-        ui.rect(0, kFooterY, kScreenW, 2, colors::panelHi);
-        std::string times = fmtTime(player.position()) + " / " + fmtTime(player.duration());
-        ui.text(times, 36, kFooterY + 8, colors::text, 22, true);
-        if (sourceType == "series" && sourceEpisode > 0) {
-            ui.text(upnext::seasonEpisodeCode(sourceSeason, sourceEpisode), 230, kFooterY + 12,
-                    colors::accent, 18, true);
+    // Tap the video to show or hide the controls; buttons drawn later take priority.
+    registerTouch(0, 0, kScreenW, kScreenH, TA_PlayerToggleHud);
+    const bool paused = player.isPaused();
+    if (showHud || paused || subMenuOpen) {
+        // Top bar.
+        ui.rect(0, 0, kScreenW, 66, {0, 0, 0, 180});
+        ui.circle(46, 33, 20, {255, 255, 255, 36});
+        ui.line(42, 22, 32, 33, 3, colors::text);
+        ui.line(42, 44, 32, 33, 3, colors::text);
+        ui.line(32, 33, 50, 33, 3, colors::text);
+        registerTouch(22, 9, 48, 48, TA_PlayerBack);
+        ui.text(fit(playerTitle, 760, 21, true), 82, 9, colors::text, 21, true);
+        ui.text(fit(playerSub, 760, 15, false), 82, 37, colors::textDim, 15);
+        const bool ccOn = subtitleIndex >= 0;
+        const int ccX = kScreenW - 92;
+        ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? SDL_Color{229, 9, 20, 230} : SDL_Color{255, 255, 255, 36});
+        ui.textCenter("CC", ccX + 30, 23, colors::text, 17, true);
+        registerTouch(ccX, 10, 66, 46, TA_PlayerSubtitles);
+
+        // Bottom control panel.
+        const int barTop = 558;
+        ui.rect(0, barTop, kScreenW, kScreenH - barTop, {0, 0, 0, 185});
+        const double dur = std::max(0.0, player.duration());
+        double pos = std::max(0.0, player.position());
+        if (dur > 0.0 && pos > dur) pos = dur;
+        const double frac = dur > 0.0 ? pos / dur : 0.0;
+        const int sx0 = 40, sx1 = kScreenW - 40, sy10 = 574;
+        ui.roundRect(sx0, sy10, sx1 - sx0, 5, 2, {90, 90, 94, 255});
+        const int fillW = static_cast<int>((sx1 - sx0) * std::max(0.0, std::min(1.0, frac)));
+        if (fillW > 0) ui.roundRect(sx0, sy10, fillW, 5, 2, colors::accent);
+        ui.circle(sx0 + fillW, sy10 + 2, 7, colors::text);
+        ui.text(fmtTime(pos), sx0, 588, colors::textDim, 15, true);
+        if (dur > 0.0) {
+            ui.textRight(fmtTime(dur), sx1, 588, colors::textDim, 15, true);
+        } else {
+            ui.textRight("Live", sx1, 588, colors::textDim, 15, true);
         }
-        std::string hints = "A Pause  B Stop  X Subtitles  Y HUD  LB Skip Intro  RB Next  "
-                            "Left/Right -10s/+10s  Up/Down Volume " +
-                            std::to_string(volume);
-        ui.text(fit(hints, kScreenW - 72, 17, false), 36, kFooterY + 38, colors::textDim, 17);
+
+        const int cy = 636;
+        const int centers[6] = {kScreenW / 2 - 275, kScreenW / 2 - 165, kScreenW / 2 - 55,
+                                kScreenW / 2 + 55,  kScreenW / 2 + 165, kScreenW / 2 + 275};
+        // 0: Back.
+        ui.circle(centers[0], cy, 25, {255, 255, 255, 38});
+        ui.line(centers[0] + 5, cy - 10, centers[0] - 6, cy, 3, colors::text);
+        ui.line(centers[0] + 5, cy + 10, centers[0] - 6, cy, 3, colors::text);
+        registerTouch(centers[0] - 32, cy - 32, 64, 64, TA_PlayerBack);
+        // 1: -10 s.
+        ui.circle(centers[1], cy, 25, {255, 255, 255, 38});
+        ui.textCenter("-10", centers[1], cy - 10, colors::text, 16, true);
+        registerTouch(centers[1] - 32, cy - 32, 64, 64, TA_PlayerBack10);
+        // 2: Play / Pause (big).
+        ui.circle(centers[2], cy, 34, {255, 255, 255, 235});
+        if (paused) {
+            drawPlayTriangle(ui, centers[2] - 8, cy - 13, 17, 26, {20, 20, 22, 255});
+        } else {
+            ui.roundRect(centers[2] - 10, cy - 12, 7, 24, 2, {20, 20, 22, 255});
+            ui.roundRect(centers[2] + 3, cy - 12, 7, 24, 2, {20, 20, 22, 255});
+        }
+        registerTouch(centers[2] - 40, cy - 40, 80, 80, TA_PlayerPlay);
+        // 3: +10 s.
+        ui.circle(centers[3], cy, 25, {255, 255, 255, 38});
+        ui.textCenter("+10", centers[3], cy - 10, colors::text, 16, true);
+        registerTouch(centers[3] - 32, cy - 32, 64, 64, TA_PlayerFwd10);
+        // 4: Subtitles.
+        ui.circle(centers[4], cy, 25, ccOn ? SDL_Color{229, 9, 20, 220} : SDL_Color{255, 255, 255, 38});
+        ui.textCenter("CC", centers[4], cy - 10, colors::text, 16, true);
+        registerTouch(centers[4] - 32, cy - 32, 64, 64, TA_PlayerSubtitles);
+        // 5: Lock screen.
+        ui.circle(centers[5], cy, 25, {255, 255, 255, 38});
+        ui.line(centers[5] - 8, cy - 2, centers[5] - 8, cy - 10, 3, colors::text);
+        ui.line(centers[5] + 8, cy - 2, centers[5] + 8, cy - 10, 3, colors::text);
+        ui.line(centers[5] - 8, cy - 10, centers[5] + 8, cy - 10, 3, colors::text);
+        ui.roundRect(centers[5] - 12, cy - 2, 24, 18, 4, colors::text);
+        ui.circle(centers[5], cy + 6, 3, {30, 30, 32, 255});
+        registerTouch(centers[5] - 32, cy - 32, 64, 64, TA_PlayerLock);
+
+        ui.textCenter("A Pause   B Stop   X Subtitles   Y HUD   LB Skip Intro   RB Next   Minus Lock", kScreenW / 2,
+                      690, SDL_Color{170, 170, 170, 255}, 13);
     }
 
     if (audioWarnLogged) {
-        ui.rect(0, 70, kScreenW, 38, {48, 32, 12, 235});
+        ui.roundRect(kScreenW / 2 - 470, 74, 940, 36, 10, {48, 32, 12, 235});
         ui.textCenter("No sound: no audio device. Quit and hold R on a game to start Vidiio in full mode.",
-                      kScreenW / 2, 79, colors::warn, 19, true);
+                      kScreenW / 2, 83, colors::warn, 18, true);
     } else if (hudNoticeTimer > 0.0f && !hudNotice.empty()) {
-        ui.textCenter(fit(hudNotice, 800, 22, true), kScreenW / 2, 84, colors::text, 22, true);
+        const std::string notice = fit(hudNotice, 800, 20, true);
+        const int w = ui.textWidth(notice, 20, true) + 40;
+        const int x = (kScreenW - w) / 2;
+        ui.roundRect(x, 80, w, 38, 10, {0, 0, 0, 210});
+        ui.rect(x, 80, 4, 38, colors::accent);
+        ui.text(notice, x + 20, 88, colors::text, 20, true);
     }
 
     if (paused) {
-        ui.rect(kScreenW / 2 - 130, 330, 260, 64, colors::panel);
+        ui.roundRect(kScreenW / 2 - 130, 330, 260, 64, 16, colors::panel);
         ui.rect(kScreenW / 2 - 130, 330, 260, 4, colors::accent);
         ui.textCenter("Paused", kScreenW / 2, 348, colors::text, 28, true);
     }
 
     if (sourceType == "series" && skipIntro.visible() && !paused) {
-        const int bx = kScreenW - 300, by = 92, bw = 264, bh = 54;
-        ui.rect(bx, by, bw, bh, {16, 18, 24, 235});
-        ui.rect(bx, by, 6, bh, colors::accent);
+        const int bx = kScreenW - 300, by = 84, bw = 264, bh = 54;
+        ui.roundRect(bx, by, bw, bh, 14, {16, 18, 24, 235});
+        ui.roundRect(bx, by, 6, bh, 3, colors::accent);
         ui.text("Skip Intro", bx + 22, by + 7, colors::text, 22, true);
-        ui.text("Press LB", bx + 22, by + 32, colors::textDim, 16);
+        ui.text("Press LB or tap", bx + 22, by + 32, colors::textDim, 15);
+        registerTouch(bx, by, bw, bh, TA_PlayerSkipIntro);
     }
 
     if (upNext.phase() == upnext::Phase::Showing && !paused) {
         int ns = 0, ne = 0;
         std::string nName;
         if (computeNextEpisode(ns, ne, nName)) {
-            const int pw = 400, ph = 150;
-            const int px0 = kScreenW - pw - 36, py0 = kFooterY - ph - 18;
-            ui.rect(px0, py0, pw, ph, {16, 18, 24, 240});
+            const int pw = 400, ph = 148;
+            const int px0 = kScreenW - pw - 28, py0 = 404;
+            ui.roundRect(px0, py0, pw, ph, 16, {16, 18, 24, 240});
             ui.rect(px0, py0, pw, 4, colors::accent);
-            ui.text("Up Next", px0 + 20, py0 + 16, colors::accent, 22, true);
+            ui.text("Up Next", px0 + 20, py0 + 14, colors::accent, 22, true);
             std::string epLine = upnext::seasonEpisodeCode(ns, ne) +
                                  (nName.empty() ? std::string() : "  " + nName);
-            ui.text(fit(epLine, pw - 40, 20, true), px0 + 20, py0 + 48, colors::text, 20, true);
-            ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, py0 + 78,
-                    colors::textDim, 20);
-            ui.text("RB Play now    Y Dismiss", px0 + 20, py0 + 110, colors::textDim, 18);
+            ui.text(fit(epLine, pw - 40, 20, true), px0 + 20, py0 + 46, colors::text, 20, true);
+            ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, py0 + 74,
+                    colors::textDim, 18);
+            ui.roundRect(px0 + 18, py0 + 102, 170, 34, 17, colors::accent);
+            ui.textCenter("Play now", px0 + 103, py0 + 110, colors::text, 16, true);
+            registerTouch(px0 + 18, py0 + 102, 170, 34, TA_UpNextPlay);
+            ui.roundRect(px0 + pw - 138, py0 + 102, 120, 34, 17, {50, 50, 54, 255});
+            ui.textCenter("Dismiss", px0 + pw - 78, py0 + 110, colors::text, 16, true);
+            registerTouch(px0 + pw - 138, py0 + 102, 120, 34, TA_UpNextDismiss);
         }
     }
 
@@ -3079,33 +4638,35 @@ void App::Impl::renderPlayer() {
     if (subMenuOpen) {
         const int total = static_cast<int>(subtitleTracks.size()) + 1;
         const int visible = std::min(total, 8);
-        const int pw = 560, rowH = 42, headH = 50, footH = 34;
+        const int pw = 560, rowH = 38, headH = 46, footH = 30;
         const int ph = headH + visible * rowH + footH;
-        const int px0 = kScreenW - pw - 36, py0 = 116;
+        const int px0 = kScreenW - pw - 28, py0 = 78;
         const int scroll = std::max(0, std::min(subMenuScroll, std::max(0, total - visible)));
-        ui.rect(px0, py0, pw, ph, {16, 18, 24, 245});
+        ui.roundRect(px0, py0, pw, ph, 14, {16, 18, 24, 245});
         ui.rect(px0, py0, pw, 4, colors::accent);
-        ui.text("Subtitles", px0 + 20, py0 + 14, colors::text, 24, true);
-        ui.textRight("B or X Close", px0 + pw - 20, py0 + 20, colors::textDim, 16);
+        ui.text("Subtitles", px0 + 20, py0 + 12, colors::text, 22, true);
+        ui.textRight("Close", px0 + pw - 20, py0 + 16, colors::textDim, 16);
+        registerTouch(px0 + pw - 84, py0 + 6, 70, 34, TA_SubClose);
         for (int r = 0; r < visible; ++r) {
             const int i = scroll + r;
             if (i >= total) break;
             const int ry = py0 + headH + r * rowH;
             const bool rowSelected = (i == subMenuSel);
-            if (rowSelected) ui.rect(px0 + 8, ry, pw - 16, rowH - 4, colors::panelHi);
+            if (rowSelected) ui.roundRect(px0 + 8, ry, pw - 16, rowH - 4, 8, colors::panelHi);
             std::string label = "Off";
             if (i > 0) {
                 const int trackIndex = i - 1;
                 label = formatSubtitleLabel(subtitleTracks[static_cast<size_t>(trackIndex)]);
                 if (trackIndex == subtitleIndex) label = "* " + label;
             }
-            ui.text(fit(label, pw - 44, 20, rowSelected), px0 + 22, ry + 8,
-                    rowSelected ? colors::text : colors::textDim, 20, rowSelected);
+            ui.text(fit(label, pw - 44, 18, rowSelected), px0 + 22, ry + 6,
+                    rowSelected ? colors::text : colors::textDim, 18, rowSelected);
+            registerTouch(px0 + 8, ry, pw - 16, rowH - 4, TA_SubRow, i);
         }
-        const int footY = py0 + headH + visible * rowH + 8;
-        ui.text("A Select", px0 + 20, footY, colors::textDim, 16);
+        const int footY = py0 + headH + visible * rowH + 4;
+        ui.text("A Select", px0 + 20, footY, colors::textDim, 15);
         ui.textRight(std::to_string(subMenuSel + 1) + " / " + std::to_string(total), px0 + pw - 20, footY,
-                     colors::textDim, 16);
+                     colors::textDim, 15);
     }
 }
 

@@ -23,6 +23,11 @@ if errorlevel 1 exit /b 1
 build_host\test_progress.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_favorites.exe test_favorites.cpp ..\source\core\favorites.cpp ..\source\core\log.cpp
+if errorlevel 1 exit /b 1
+build_host\test_favorites.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_upnext.exe test_upnext.cpp ..\source\core\upnext.cpp
 if errorlevel 1 exit /b 1
 build_host\test_upnext.exe

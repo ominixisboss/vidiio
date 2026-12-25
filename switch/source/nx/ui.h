@@ -7,16 +7,17 @@
 #include <string>
 #include <vector>
 
+// Colours follow the Android app theme: near-black background, dark surfaces, Vidiio red.
 namespace colors {
-const SDL_Color bg      = {11, 13, 18, 255};
-const SDL_Color panel   = {22, 25, 34, 255};
-const SDL_Color panelHi = {36, 42, 60, 255};
+const SDL_Color bg      = {8, 8, 8, 255};
+const SDL_Color panel   = {18, 18, 18, 255};
+const SDL_Color panelHi = {32, 32, 34, 255};
 const SDL_Color accent  = {229, 9, 20, 255};
 const SDL_Color text    = {240, 242, 248, 255};
-const SDL_Color textDim = {150, 158, 175, 255};
-const SDL_Color good    = {52, 199, 89, 255};
-const SDL_Color warn    = {255, 190, 60, 255};
-const SDL_Color bad     = {255, 80, 80, 255};
+const SDL_Color textDim = {163, 163, 163, 255};
+const SDL_Color good    = {76, 175, 80, 255};
+const SDL_Color warn    = {255, 152, 0, 255};
+const SDL_Color bad     = {244, 67, 54, 255};
 }  // namespace colors
 
 class Ui {
@@ -28,6 +29,14 @@ public:
     void clear();  // fill the screen with colors::bg
 
     void rect(int x, int y, int w, int h, SDL_Color c, bool filled = true);
+    // Filled rounded rectangle (radius r pixels).
+    void roundRect(int x, int y, int w, int h, int r, SDL_Color c);
+    // Filled circle with centre (cx, cy) and radius r.
+    void circle(int cx, int cy, int r, SDL_Color c);
+    // Filled isosceles triangle pointing up; topY is the tip, baseW the width at topY + height.
+    void triangle(int cx, int topY, int baseW, int height, SDL_Color c);
+    // Straight line with a simple thickness.
+    void line(int x1, int y1, int x2, int y2, int thickness, SDL_Color c);
 
     // Draw one line of text. Returns the drawn width in pixels.
     int text(const std::string& s, int x, int y, SDL_Color c, int size = 22, bool bold = false);

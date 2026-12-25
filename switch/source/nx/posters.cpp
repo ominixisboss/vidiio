@@ -104,6 +104,36 @@ bool readCacheFile(const std::string& path, int& w, int& h, std::vector<uint8_t>
     return posterutil::decodeCache(blob, w, h, rgba);
 }
 
+// Copy the centre of an RGBA image so it has the dw:dh aspect ratio (no stretching).
+std::vector<uint8_t> cropCover(const std::vector<uint8_t>& src, int sw, int sh, int dw, int dh, int& outW,
+                               int& outH) {
+    outW = sw;
+    outH = sh;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return {};
+    int cw = sw;
+    int ch = sh;
+    if (static_cast<long long>(sw) * dh > static_cast<long long>(sh) * dw) {
+        cw = static_cast<int>((static_cast<long long>(sh) * dw) / dh);
+        if (cw < 1) cw = 1;
+        if (cw > sw) cw = sw;
+    } else {
+        ch = static_cast<int>((static_cast<long long>(sw) * dh) / dw);
+        if (ch < 1) ch = 1;
+        if (ch > sh) ch = sh;
+    }
+    const int x0 = (sw - cw) / 2;
+    const int y0 = (sh - ch) / 2;
+    std::vector<uint8_t> out(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u);
+    for (int y = 0; y < ch; ++y) {
+        const size_t srcOff = (static_cast<size_t>(y0 + y) * static_cast<size_t>(sw) + static_cast<size_t>(x0)) * 4u;
+        const size_t dstOff = static_cast<size_t>(y) * static_cast<size_t>(cw) * 4u;
+        std::memcpy(&out[dstOff], &src[srcOff], static_cast<size_t>(cw) * 4u);
+    }
+    outW = cw;
+    outH = ch;
+    return out;
+}
+
 void writeCacheFile(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba) {
     const std::vector<uint8_t> blob = posterutil::encodeCache(w, h, rgba.data());
     if (blob.empty()) return;
@@ -357,12 +387,12 @@ void PosterCache::request(const std::string& url) {
     impl_->enqueue(url, false);
 }
 
-SDL_Texture* PosterCache::texture(const std::string& url, int w, int h) {
+SDL_Texture* PosterCache::texture(const std::string& url, int w, int h, bool cover) {
     if (!impl_ || !impl_->renderer || url.empty() || w <= 0 || h <= 0) return nullptr;
     if (!posterutil::isHttpUrl(url)) return nullptr;
 
     Impl* im = impl_;
-    const std::string key = posterutil::textureKey(url, w, h);
+    const std::string key = posterutil::textureKey(url, w, h, cover);
 
     int sw = 0;
     int sh = 0;
@@ -391,6 +421,16 @@ SDL_Texture* PosterCache::texture(const std::string& url, int w, int h) {
         return nullptr;
     }
 
+    if (cover) {
+        int cw = 0;
+        int ch = 0;
+        std::vector<uint8_t> cropped = cropCover(pixels, sw, sh, w, h, cw, ch);
+        if (!cropped.empty()) {
+            pixels = std::move(cropped);
+            sw = cw;
+            sh = ch;
+        }
+    }
     const std::vector<uint8_t> scaled = posterutil::resizeRgba(pixels, sw, sh, w, h);
     if (scaled.empty()) return nullptr;
 

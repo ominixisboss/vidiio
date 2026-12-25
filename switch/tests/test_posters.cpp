@@ -68,6 +68,7 @@ static void testUrlsAndHash() {
     CHECK_EQ_STR(posterutil::hexHash(0), "0000000000000000");
     CHECK_EQ_STR(posterutil::hexHash(0x0123456789abcdefULL), "0123456789abcdef");
     CHECK_EQ_STR(posterutil::textureKey("https://a.example/x.jpg", 40, 56), "https://a.example/x.jpg|40x56");
+    CHECK_EQ_STR(posterutil::textureKey("https://a.example/x.jpg", 40, 56, true), "https://a.example/x.jpg|40x56|cover");
 }
 
 static void testCacheBlob() {
