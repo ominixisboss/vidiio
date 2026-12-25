@@ -58,7 +58,8 @@ What it does:
   Favorites are saved in `sdmc:/switch/vidiio_favorites.json`.
 - **Screen lock in the player**: press **Minus** during playback to lock the screen. The HUD
   is hidden and every button is ignored. Hold **A** or touch and hold the screen for 1.5
-  seconds to unlock; a progress bar fills while you hold.
+  seconds to unlock; a progress bar fills while you hold. The lock message fades out after
+  3 seconds and comes back while you hold to unlock.
 - **Touch screen**: tap cards, buttons and nav tabs, drag to move or seek, and use the
   on-screen keyboard by touch. Touch works in handheld mode on the console screen.
 
@@ -257,6 +258,6 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   mouse or a controller pointer. My List keeps at most 200 titles.
 - Not checked on real Switch hardware yet: sound, speed, hardware decode, downloads, torrent
   streaming, touch, the screen lock, favorites and the button mapping were built and
-  unit-tested, and some flows were checked in the Lichii emulator. The Android-style layout,
-  touch input, screen lock, My List and Continue Watching removal were not tried in the
-  emulator or on hardware yet.
+  unit-tested. In the Lichii emulator (controller keys and mouse as touch) the Android-style
+  layout, touch input, screen lock and unlock, My List add/remove and Continue Watching
+  removal worked; the same flows were not tried on real hardware.
