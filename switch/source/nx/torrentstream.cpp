@@ -827,19 +827,18 @@ void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
 void TorrentStream::Impl::handleMseFailed(Peer& p, const std::string& why) {
     ++mseFailed;
     plainOnly.insert(peerKey(p.addr, p.port));
-    // A peer without MSE usually closes or answers with a plain BitTorrent
-    // handshake at once: dial it again without MSE. Timed-out peers come back
-    // through the trackers as plaintext peers.
-    if (why != "mse timeout") {
-        bool dup = false;
-        for (const auto& c : candidates) {
-            if (c.first == p.addr && c.second == p.port) {
-                dup = true;
-                break;
-            }
+    applog::info("torrent", "peer " + p.addr + ":" + std::to_string(p.port) +
+                                " mse failed (" + why + "), retrying plaintext");
+    // A peer without MSE closes, times out or answers with a plain BitTorrent
+    // handshake: dial it again without MSE.
+    bool dup = false;
+    for (const auto& c : candidates) {
+        if (c.first == p.addr && c.second == p.port) {
+            dup = true;
+            break;
         }
-        if (!dup && candidates.size() < 150) candidates.emplace_back(p.addr, p.port);
     }
+    if (!dup && candidates.size() < 150) candidates.emplace_back(p.addr, p.port);
     dropPeer(p, "");
 }
 
@@ -1303,12 +1302,20 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
             continue;
         }
         if (n == 0) {
-            dropPeer(p, "closed");
+            if (p.useMse && !p.mseDone) {
+                handleMseFailed(p, "closed");
+            } else {
+                dropPeer(p, "closed");
+            }
             return;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
         if (errno == EINTR) continue;
-        dropPeer(p, "recv error");
+        if (p.useMse && !p.mseDone) {
+            handleMseFailed(p, "recv error");
+        } else {
+            dropPeer(p, "recv error");
+        }
         return;
     }
 
