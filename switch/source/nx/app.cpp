@@ -3382,8 +3382,11 @@ void App::Impl::update(float dt) {
                 if (done && !applied && dur > 0.0 && subtitlePending == -2 && !subDownload) {
                     if (!subtitleTracks.empty()) {
                         applySubtitle(0);  // Android: best track = first of the sorted list
-                    } else {
+                    } else if (embeddedSynced) {
                         // No addon track: use the best track inside the stream file instead.
+                        // Wait for the stream's track list first: mpv can report a duration
+                        // before the file-loaded event is handled. Once the stream is read,
+                        // an empty track list is final.
                         autoSelectEmbeddedSubtitle();
                         std::lock_guard<std::mutex> lk(subtitleState->m);
                         subtitleState->applied = true;
