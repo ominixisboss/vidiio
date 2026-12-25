@@ -789,7 +789,9 @@ std::vector<int> planStreamPieces(const TorrentInfo& info,
                                   int fileIndex,
                                   const std::vector<long long>& cursors,
                                   long long readAheadBytes,
-                                  long long tailBytes) {
+                                  long long tailBytes,
+                                  bool prefetchHead,
+                                  bool prefetchTail) {
     std::vector<int> out;
     if (!validFileIndex(info, fileIndex) || info.pieceLength <= 0) return out;
     const TorrentInfo::File& f = info.files[static_cast<size_t>(fileIndex)];
@@ -828,16 +830,18 @@ std::vector<int> planStreamPieces(const TorrentInfo& info,
     // 1. The piece each reader waits on right now.
     for (long long c : cur) add(pieceAt(c));
     // 2. The first piece holds the container header (EBML/Matroska, MP4 moov).
-    add(firstPiece);
+    if (prefetchHead) add(firstPiece);
     // 3. The last pieces hold the seek index (Matroska cues / MP4 moov at the
     //    end), which mpv/FFmpeg reads as soon as it opens the file.
-    int tailCount = 1;
-    if (tailBytes > 0) {
-        const long long n = (tailBytes + pieceLen - 1) / pieceLen;
-        tailCount = n > 1 ? static_cast<int>(std::min<long long>(n, 64)) : 1;
+    if (prefetchTail) {
+        int tailCount = 1;
+        if (tailBytes > 0) {
+            const long long n = (tailBytes + pieceLen - 1) / pieceLen;
+            tailCount = n > 1 ? static_cast<int>(std::min<long long>(n, 64)) : 1;
+        }
+        if (tailCount > lastPiece - firstPiece) tailCount = lastPiece - firstPiece;
+        for (int i = 0; i < tailCount; ++i) add(lastPiece - 1 - i);
     }
-    if (tailCount > lastPiece - firstPiece) tailCount = lastPiece - firstPiece;
-    for (int i = 0; i < tailCount; ++i) add(lastPiece - 1 - i);
     // 4. Read-ahead behind each reader.
     int ahead = 3;
     if (readAheadBytes > 0) {

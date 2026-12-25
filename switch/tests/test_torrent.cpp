@@ -1003,6 +1003,27 @@ static void testPlanStreamPieces() {
     CHECK_EQ_INT(plan[0], 3);
     CHECK_EQ_INT(plan[1], pieceCount - 1);
     CHECK_EQ_INT(plan[2], pieceCount - 2);
+
+    // After the header and tail were fetched once, only reader pieces and read-ahead
+    // stay in the plan (no re-downloads after eviction).
+    plan = planStreamPieces(m, 1, {0}, pieceLen * 3, pieceLen * 2, false, false);
+    CHECK_EQ_INT(plan.size(), 4);
+    if (plan.size() == 4) {
+        CHECK_EQ_INT(plan[0], 3);
+        CHECK_EQ_INT(plan[1], 4);
+        CHECK_EQ_INT(plan[2], 5);
+        CHECK_EQ_INT(plan[3], 6);
+    }
+    // A reader at the tail still gets the tail piece even without tail prefetch.
+    plan = planStreamPieces(t, 0, {0, length - 200}, pieceLen * 3, pieceLen * 2, false, false);
+    CHECK_EQ_INT(plan.size(), 5);
+    if (plan.size() == 5) {
+        CHECK_EQ_INT(plan[0], 0);
+        CHECK_EQ_INT(plan[1], 99);
+        CHECK_EQ_INT(plan[2], 1);
+        CHECK_EQ_INT(plan[3], 2);
+        CHECK_EQ_INT(plan[4], 3);
+    }
 }
 
 int main() {

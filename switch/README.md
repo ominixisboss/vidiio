@@ -209,7 +209,8 @@ mapping, HTTP Range helpers).
 
 - Torrent streaming uses HTTP(S) trackers only (no DHT, no UDP trackers, no uTP, no
   encrypted peers). A magnet with only UDP trackers will not find peers. The cache is in
-  RAM (48 MB); seeking far outside the downloaded range waits for new pieces.
+  RAM (64 MB, or four pieces when pieces are larger); seeking far outside the downloaded
+  range waits for new pieces.
 - The torrent file picker takes the best video file automatically; there is no file list
   to choose another file while playing.
 - Multi-file anime torrents with several episodes in one torrent play the largest file.

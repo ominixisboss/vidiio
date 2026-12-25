@@ -35,8 +35,8 @@ namespace {
 constexpr int kDefaultPort = 18765;
 constexpr int kPortTries = 12;
 constexpr int kOurUtMetadataId = 1;
-constexpr int kMaxPeers = 30;
-constexpr int kMaxPendingConnects = 12;
+constexpr int kMaxPeers = 50;
+constexpr int kMaxPendingConnects = 24;
 constexpr int kMaxHttpClients = 8;
 constexpr size_t kPipelineBlocks = 64;
 constexpr long long kConnectTimeoutMs = 6000;
@@ -295,6 +295,11 @@ struct TorrentStream::Impl {
     std::map<int, ActivePiece> active;  // pieces in progress
     std::map<int, CachedPiece> cache;
     long long cacheBytes = 0;
+    long long cacheCapBytes = kCacheCapBytes;
+    // The header piece and the tail index are prefetched once at open. Fetching them
+    // again after the cache evicted them would take peers away from the reader.
+    bool headPrefetched = false;
+    bool tailPrefetched = false;
     long long fallbackCursor = 0;
     std::vector<int> wantList;
 
@@ -390,6 +395,9 @@ void TorrentStream::Impl::resetSession() {
     active.clear();
     cache.clear();
     cacheBytes = 0;
+    cacheCapBytes = kCacheCapBytes;
+    headPrefetched = false;
+    tailPrefetched = false;
     fallbackCursor = 0;
     wantList.clear();
     lastProgressMs = 0;
@@ -808,6 +816,10 @@ bool TorrentStream::Impl::setupSelectedFile(int idx) {
     active.clear();
     cache.clear();
     cacheBytes = 0;
+    // Keep the current piece, the read-ahead pieces and some slack for 16 MiB pieces.
+    cacheCapBytes = std::max<long long>(kCacheCapBytes, info.pieceLength * 4);
+    headPrefetched = false;
+    tailPrefetched = false;
     havePieces = 0;
     fallbackCursor = 0;
     wantList.clear();
@@ -855,8 +867,10 @@ std::vector<int> TorrentStream::Impl::computeWantedPieces() const {
         if (c.fd >= 0 && c.streaming && c.next <= c.end) cursors.push_back(c.next);
     }
     if (cursors.empty()) cursors.push_back(fallbackCursor);
-    // Head pieces for the readers, then the file header and tail index, then read-ahead.
-    return planStreamPieces(info, fileIndex, cursors, kReadAheadBytes, kTailPrefetchBytes);
+    // Head pieces for the readers, then the file header and tail index (until fetched
+    // once), then read-ahead.
+    return planStreamPieces(info, fileIndex, cursors, kReadAheadBytes, kTailPrefetchBytes,
+                            !headPrefetched, !tailPrefetched);
 }
 
 bool TorrentStream::Impl::pieceCanTakePeer(int piece, int cap) const {
@@ -961,6 +975,10 @@ void TorrentStream::Impl::schedulePeers(long long now) {
 
 bool TorrentStream::Impl::pieceNeededNow(int piece) const {
     if (info.pieceLength <= 0 || fileIndex < 0) return false;
+    // Keep the pieces the scheduler is working on so they are not re-downloaded.
+    for (int p : wantList) {
+        if (p == piece) return true;
+    }
     auto protect = [&](long long cursor) {
         if (cursor < 0 || cursor >= fileSize) return false;
         const int p0 = static_cast<int>((fileOffset + cursor) / info.pieceLength);
@@ -994,11 +1012,13 @@ bool TorrentStream::Impl::commitPiece(int idx, std::vector<unsigned char>&& data
     cacheBytes += pieceBytes;
     pieceHave[static_cast<size_t>(idx)] = 1;
     if (idx >= firstPiece && idx < lastPiece) ++havePieces;
+    if (idx == firstPiece) headPrefetched = true;
+    if (idx == lastPiece - 1) tailPrefetched = true;
     bytesWindow += pieceBytes;
     lastProgressMs = now;
 
     // Evict least recently used pieces that no active reader needs right now.
-    while (cacheBytes > kCacheCapBytes) {
+    while (cacheBytes > cacheCapBytes) {
         int victim = -1;
         long long oldest = 0;
         for (const auto& kv : cache) {
