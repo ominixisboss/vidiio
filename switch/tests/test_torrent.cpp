@@ -1024,6 +1024,15 @@ static void testPlanStreamPieces() {
         CHECK_EQ_INT(plan[3], 2);
         CHECK_EQ_INT(plan[4], 3);
     }
+    // readAheadBytes 0 plans only the reader piece, header and tail (no read-ahead).
+    plan = planStreamPieces(t, 0, {50LL * pieceLen}, 0, pieceLen * 2);
+    CHECK_EQ_INT(plan.size(), 4);
+    if (plan.size() == 4) {
+        CHECK_EQ_INT(plan[0], 50);
+        CHECK_EQ_INT(plan[1], 0);
+        CHECK_EQ_INT(plan[2], 99);
+        CHECK_EQ_INT(plan[3], 98);
+    }
 }
 
 int main() {

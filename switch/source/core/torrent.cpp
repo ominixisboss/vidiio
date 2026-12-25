@@ -842,8 +842,8 @@ std::vector<int> planStreamPieces(const TorrentInfo& info,
         if (tailCount > lastPiece - firstPiece) tailCount = lastPiece - firstPiece;
         for (int i = 0; i < tailCount; ++i) add(lastPiece - 1 - i);
     }
-    // 4. Read-ahead behind each reader.
-    int ahead = 3;
+    // 4. Read-ahead behind each reader (none when readAheadBytes is 0).
+    int ahead = 1;
     if (readAheadBytes > 0) {
         const long long n = (readAheadBytes + pieceLen - 1) / pieceLen + 1;
         ahead = n > 64 ? 64 : (n < 3 ? 3 : static_cast<int>(n));

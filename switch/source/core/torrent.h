@@ -154,7 +154,8 @@ bool verifyPiece(const TorrentInfo& info, int pieceIndex, const std::string& dat
 // under each cursor comes first, then the first piece of the file (container
 // header, when prefetchHead is set), then the last pieces (the Matroska cues /
 // MP4 index at the end of the file, tailBytes worth, when prefetchTail is set),
-// then read-ahead pieces behind each cursor. Returns no duplicate pieces and no
+// then read-ahead pieces behind each cursor (none when readAheadBytes is 0, so
+// only reader and prefetch pieces are planned). Returns no duplicate pieces and no
 // pieces outside the file.
 std::vector<int> planStreamPieces(const TorrentInfo& info,
                                   int fileIndex,
