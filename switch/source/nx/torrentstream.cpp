@@ -35,11 +35,14 @@ namespace {
 constexpr int kDefaultPort = 18765;
 constexpr int kPortTries = 12;
 constexpr int kOurUtMetadataId = 1;
+constexpr int kOurPexId = 2;
 constexpr int kMaxPeers = 50;
 constexpr int kMaxPendingConnects = 24;
 constexpr int kMaxHttpClients = 8;
-constexpr size_t kPipelineBlocks = 64;
+constexpr int kPipelineBlocks = 32;  // first in-flight limit; grows with peer speed
+constexpr int kMaxPipelineBlocks = 128;
 constexpr long long kConnectTimeoutMs = 6000;
+constexpr long long kConnectRetryMs = 10000;
 constexpr long long kPeerIdleMs = 75000;
 constexpr long long kBlockStallMs = 15000;
 constexpr long long kBlockReclaimMs = 5000;
@@ -117,7 +120,10 @@ struct AnnounceQueue {
     std::atomic<bool> finished{false};
 };
 
-void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> trackerUrls) {
+// Each tracker entry holds two URLs: the first announce (event=started) and the
+// regular re-announce (no event key).
+void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
+                  std::vector<std::pair<std::string, std::string>> trackerUrls) {
     // Mark the queue finished on every exit path so the owner can join this thread at once.
     struct FinishGuard {
         const std::shared_ptr<AnnounceQueue>& q;
@@ -126,14 +132,17 @@ void runAnnouncer(std::shared_ptr<AnnounceQueue> q, std::vector<std::string> tra
     applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers)");
     CurlHttpClient http;
     std::map<std::string, long long> loggedAt;
+    std::vector<bool> sentStarted(trackerUrls.size(), false);
     constexpr long long kIntervalMs = 15000;
     while (!q->stop.load()) {
         const long long started = nowMs();
         int tried = 0;
-        for (const std::string& url : trackerUrls) {
+        for (size_t ti = 0; ti < trackerUrls.size(); ++ti) {
             if (q->stop.load()) return;
             if (tried >= 4) break;
             ++tried;
+            const std::string& url = sentStarted[ti] ? trackerUrls[ti].second : trackerUrls[ti].first;
+            sentStarted[ti] = true;
             const std::string host = applog::urlHost(url);
             const HttpResponse r = http.get(url, {}, 2500, 2 * 1024 * 1024);
             const long long now = nowMs();
@@ -198,7 +207,9 @@ struct TorrentStream::Impl {
         std::string outBuf;
         int curPiece = -1;
         std::set<int> pendingBlocks;
-        int pipelineLimit = static_cast<int>(kPipelineBlocks);
+        int pipelineLimit = kPipelineBlocks;
+        int blocksRecv = 0;      // blocks received in the current rate window
+        long long rateMs = 0;    // start of the current rate window
         int badPieces = 0;
     };
 
@@ -308,6 +319,20 @@ struct TorrentStream::Impl {
     size_t urgentPieces = 0;  // leading wantList entries: reader pieces and prefetch
     long long lastReclaimMs = 0;
 
+    // Connection diagnostics (logged as a summary in the first two minutes).
+    long long sessionStartMs = 0;
+    long long lastConnLogMs = 0;
+    int connectTried = 0;
+    int connectOk = 0;
+    int connectRefused = 0;
+    int connectTimeout = 0;
+    int connectUnreachable = 0;
+    int connectOther = 0;
+    int preHsClosed = 0;
+    int preHsBad = 0;
+    int preHsTimeout = 0;
+    int pexPeers = 0;
+
     // Stats.
     long long lastProgressMs = 0;
     long long bytesWindow = 0;
@@ -338,6 +363,7 @@ struct TorrentStream::Impl {
     int livePeerCount() const;
     void startConnects();
     void sweepConnecting();
+    void logConnectStats(long long now);
     void openPeer(int fd, const std::string& addr, int port);
     void dropPeer(Peer& p, const std::string& why);
     void sweepPeers();
@@ -408,6 +434,18 @@ void TorrentStream::Impl::resetSession() {
     wantList.clear();
     urgentPieces = 0;
     lastReclaimMs = 0;
+    sessionStartMs = nowMs();
+    lastConnLogMs = sessionStartMs;
+    connectTried = 0;
+    connectOk = 0;
+    connectRefused = 0;
+    connectTimeout = 0;
+    connectUnreachable = 0;
+    connectOther = 0;
+    preHsClosed = 0;
+    preHsBad = 0;
+    preHsTimeout = 0;
+    pexPeers = 0;
     lastProgressMs = 0;
     bytesWindow = 0;
     speedKBps = 0.0;
@@ -544,11 +582,15 @@ void TorrentStream::Impl::startAnnouncer() {
     reapAnnouncers(true);
     auto q = std::make_shared<AnnounceQueue>();
     announceQ = q;
-    std::vector<std::string> urls;
+    std::vector<std::pair<std::string, std::string>> urls;
     for (const std::string& tr : trackers) {
         // left=16384 is a small placeholder; trackers only use it for statistics.
-        const std::string url = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384);
-        if (!url.empty()) urls.push_back(url);
+        const std::string first = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384,
+                                                   "started", 100);
+        if (first.empty()) continue;
+        const std::string again = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384,
+                                                   "", 100);
+        urls.emplace_back(first, again);
     }
     applog::info("torrent", "starting announcer for " + std::to_string(urls.size()) + " announce URLs");
     if (urls.empty()) return;
@@ -582,7 +624,7 @@ void TorrentStream::Impl::addPeers(const std::vector<std::pair<std::string, int>
         if (!parseIpv4(pr.first, host) || pr.second <= 0 || pr.second > 65535) continue;
         const std::string key = peerKey(pr.first, pr.second);
         auto tit = triedAt.find(key);
-        if (tit != triedAt.end() && now - tit->second < 45000) continue;
+        if (tit != triedAt.end() && now - tit->second < kConnectRetryMs) continue;
         bool dup = false;
         for (const auto& c : candidates) {
             if (c.first == pr.first && c.second == pr.second) {
@@ -621,6 +663,7 @@ void TorrentStream::Impl::startConnects() {
 
         const auto pr = candidates.back();
         candidates.pop_back();
+        ++connectTried;
         const std::string key = peerKey(pr.first, pr.second);
         triedAt[key] = nowMs();
 
@@ -659,14 +702,41 @@ void TorrentStream::Impl::startConnects() {
 void TorrentStream::Impl::sweepConnecting() {
     const long long now = nowMs();
     for (PendingConnect& pc : connecting) {
-        if (pc.fd >= 0 && now - pc.startedMs > 8000) closeFd(pc.fd);
+        if (pc.fd >= 0 && now - pc.startedMs > 8000) {
+            ++connectTimeout;
+            closeFd(pc.fd);
+        }
     }
     connecting.erase(std::remove_if(connecting.begin(), connecting.end(),
                                     [](const PendingConnect& pc) { return pc.fd < 0; }),
                      connecting.end());
 }
 
+void TorrentStream::Impl::logConnectStats(long long now) {
+    if (now - sessionStartMs > 120000) return;
+    if (now - lastConnLogMs < 10000) return;
+    lastConnLogMs = now;
+    if (connectTried == 0) return;
+    int live = 0;
+    for (const Peer& p : peers) {
+        if (p.fd >= 0 && p.handshaked) ++live;
+    }
+    applog::info("torrent", "peers: tried " + std::to_string(connectTried) + ", connected " +
+                                std::to_string(live) + " (" + std::to_string(connectOk) +
+                                " tcp ok) | refused " + std::to_string(connectRefused) +
+                                ", unreachable " + std::to_string(connectUnreachable) +
+                                ", connect timeout " + std::to_string(connectTimeout) +
+                                ", other error " + std::to_string(connectOther) +
+                                ", closed before handshake " + std::to_string(preHsClosed) +
+                                ", bad handshake " + std::to_string(preHsBad) +
+                                ", handshake timeout " + std::to_string(preHsTimeout) +
+                                " | pex peers " + std::to_string(pexPeers) +
+                                ", candidates " + std::to_string(candidates.size()) +
+                                ", connecting " + std::to_string(connecting.size()));
+}
+
 void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
+    ++connectOk;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     Peer p;
@@ -702,6 +772,11 @@ void TorrentStream::Impl::releaseCurrentPiece(Peer& p) {
 
 void TorrentStream::Impl::dropPeer(Peer& p, const std::string& why) {
     if (p.fd < 0) return;
+    if (!p.handshaked) {
+        if (why == "bad handshake") ++preHsBad;
+        else if (why == "handshake timeout") ++preHsTimeout;
+        else if (!why.empty()) ++preHsClosed;
+    }
     if (!why.empty() && p.handshaked) {
         applog::warn("torrent", "peer " + p.addr + ":" + std::to_string(p.port) + " dropped: " + why);
     }
@@ -941,18 +1016,28 @@ void TorrentStream::Impl::requestMoreBlocks(Peer& p) {
 
 void TorrentStream::Impl::reclaimStaleBlocks(long long now) {
     int reclaimed = 0;
+    std::set<Peer*> penalized;
     for (auto& kv : active) {
         ActivePiece& ap = kv.second;
         for (int b = 0; b < ap.blocksTotal; ++b) {
             if (ap.blockState[static_cast<size_t>(b)] != 1) continue;
             if (now - ap.blockReqMs[static_cast<size_t>(b)] <= kBlockReclaimMs) continue;
-            // Free the block from the slow peer so another peer can fetch it, and
-            // lower that peer's in-flight limit so it cannot hold pieces back.
+            Peer* owner = nullptr;
             for (Peer& q : peers) {
                 if (q.fd < 0 || q.curPiece != kv.first) continue;
-                if (q.pendingBlocks.erase(b) > 0) {
-                    q.pipelineLimit = std::max(4, q.pipelineLimit / 2);
+                if (q.pendingBlocks.count(b)) {
+                    owner = &q;
                     break;
+                }
+            }
+            if (owner) {
+                // Only take blocks from peers that are slow or have stalled. A fast
+                // peer with a deep pipeline needs time for its last queued blocks.
+                const bool slow = owner->pipelineLimit <= 8 || now - owner->lastBlockMs > kBlockReclaimMs;
+                if (!slow) continue;
+                owner->pendingBlocks.erase(b);
+                if (penalized.insert(owner).second) {
+                    owner->pipelineLimit = std::max(4, owner->pipelineLimit / 2);
                 }
             }
             ap.blockState[static_cast<size_t>(b)] = 0;
@@ -1118,6 +1203,8 @@ void TorrentStream::Impl::handlePeerReadable(Peer& p, long long now) {
         p.inBuf.erase(0, 68);
         p.handshaked = true;
         p.lastBlockMs = now;
+        p.rateMs = now;
+        p.blocksRecv = 0;
         if (p.supportsExt) {
             p.outBuf += buildExtendedMsg(0, buildExtHandshake(kOurUtMetadataId, metaSize > 0 ? metaSize : -1));
         }
@@ -1192,6 +1279,7 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
             if (len > 0) memcpy(ap.buf.data() + off, m.payload.data() + 8, len);
             p.pendingBlocks.erase(blockIdx);
             p.lastBlockMs = now;
+            ++p.blocksRecv;
             if (ap.blockState[static_cast<size_t>(blockIdx)] != 2) {
                 ap.blockState[static_cast<size_t>(blockIdx)] = 2;
                 ++ap.haveBlocks;
@@ -1271,6 +1359,13 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
                         metaRequestedAt.erase(rejected);
                         p.pendingMeta = -1;
                     }
+                }
+            } else if (extId == kOurPexId) {
+                // Peer exchange (BEP 11): connected peers send us more peers.
+                const auto got = parsePexAdded(sub);
+                if (!got.empty()) {
+                    pexPeers += static_cast<int>(got.size());
+                    addPeers(got);
                 }
             }
             break;
@@ -1730,6 +1825,12 @@ void TorrentStream::Impl::run(const std::string& input) {
                         pc.fd = -1;
                         openPeer(fd, pc.addr, pc.port);
                     } else {
+                        if (soErr == ECONNREFUSED) ++connectRefused;
+                        else if (soErr == ETIMEDOUT) ++connectTimeout;
+                        else if (soErr == EHOSTUNREACH || soErr == ENETUNREACH ||
+                                 soErr == EADDRNOTAVAIL || soErr == EHOSTDOWN ||
+                                 soErr == ENETDOWN) ++connectUnreachable;
+                        else ++connectOther;
                         closeFd(pc.fd);
                     }
                 } else if (r.kind == 1) {
@@ -1795,6 +1896,22 @@ void TorrentStream::Impl::run(const std::string& input) {
                 dropPeer(p, "idle");
                 continue;
             }
+            if (p.handshaked && p.rateMs > 0 && now - p.rateMs >= 1000) {
+                // Grow the in-flight window for fast peers so they can fill more of
+                // the link, and shrink it for slow peers so their queued blocks do
+                // not hold a piece back.
+                if (!p.choking && p.curPiece >= 0) {
+                    const double bps = p.blocksRecv * 1000.0 / static_cast<double>(now - p.rateMs);
+                    if (bps >= 12.0 && p.pipelineLimit < kMaxPipelineBlocks) {
+                        p.pipelineLimit = std::min(kMaxPipelineBlocks,
+                                                   p.pipelineLimit + std::max(8, p.pipelineLimit / 2));
+                    } else if (bps < 3.0 && p.pipelineLimit > 4) {
+                        p.pipelineLimit = std::max(4, p.pipelineLimit / 2);
+                    }
+                }
+                p.blocksRecv = 0;
+                p.rateMs = now;
+            }
         }
         for (HttpClientState& c : clients) {
             if (c.fd >= 0 && !c.parsed && now - c.openedMs > 10000) closeClient(c);
@@ -1823,6 +1940,7 @@ void TorrentStream::Impl::run(const std::string& input) {
         sweepPeers();
         sweepClients();
         sweepConnecting();
+        logConnectStats(now);
 
         updatePhase(now);
         pushStatus(now);

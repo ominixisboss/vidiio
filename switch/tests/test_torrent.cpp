@@ -628,6 +628,12 @@ static void testTrackers() {
     CHECK(url.find("&compact=1&numwant=50&event=started") != std::string::npos);
     CHECK(url.find(' ') == std::string::npos);
 
+    // Regular announces have no event key and can ask for more peers.
+    const std::string urlAgain = buildAnnounceUrl("http://t.example/announce", hashHex, peerId,
+                                                  18765, 5000, "", 100);
+    CHECK(urlAgain.find("&compact=1&numwant=100") != std::string::npos);
+    CHECK(urlAgain.find("event=") == std::string::npos);
+
     // Existing query string is kept, negative left becomes 0, bad port falls back to 6881.
     const std::string url2 = buildAnnounceUrl(" https://t.example/announce?passkey=abc ",
                                               hashHex, peerId, 0, -5);
@@ -743,6 +749,37 @@ static void testBep9() {
     CHECK_EQ_INT(utId, 1);
     CHECK_EQ_INT(metaSize, 0);
     CHECK_EQ_STR(bencode(hs), buildExtHandshake(1));
+    // The extended handshake advertises ut_pex with our id 2.
+    {
+        const BValue* m = hs.get("m");
+        long long pexId = 0;
+        CHECK(m != nullptr && m->type == BValue::Type::Dict);
+        if (m) {
+            const BValue* pex = m->get("ut_pex");
+            CHECK(pex != nullptr && pex->type == BValue::Type::Int);
+            if (pex) pexId = pex->i;
+        }
+        CHECK_EQ_INT(pexId, 2);
+    }
+
+    // ut_pex: "added" is a compact IPv4 peer list; missing/garbage gives no peers.
+    {
+        BValue pex = BValue::makeDict();
+        BValue added = BValue::makeString(std::string("\x01\x02\x03\x04\x1a\xe1", 6) +
+                                           std::string("\xc0\xa8\x01\x09\x00\x50", 6));
+        pex.dict["added"] = std::move(added);
+        auto got = parsePexAdded(bencode(pex));
+        CHECK_EQ_INT(got.size(), 2);
+        if (got.size() == 2) {
+            CHECK_EQ_STR(got[0].first, "1.2.3.4");
+            CHECK_EQ_INT(got[0].second, 6881);
+            CHECK_EQ_STR(got[1].first, "192.168.1.9");
+            CHECK_EQ_INT(got[1].second, 80);
+        }
+        CHECK(parsePexAdded("de").empty());
+        CHECK(parsePexAdded("garbage").empty());
+        CHECK(parsePexAdded("").empty());
+    }
 
     CHECK(parseExtHandshakeBytes(buildExtHandshake(7, 123456), utId, metaSize, has));
     CHECK(has);

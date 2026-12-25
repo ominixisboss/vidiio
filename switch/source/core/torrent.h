@@ -184,13 +184,16 @@ struct AnnounceResult {
 // Parse a bencoded HTTP tracker announce response (compact peers, dict peers, failure).
 AnnounceResult parseTrackerResponse(const std::string& body);
 
-// Build an HTTP announce URL (event=started, compact=1, numwant=50). info_hash is the
+// Build an HTTP announce URL (compact=1, numwant, event). info_hash is the
 // percent-encoded 20 raw bytes decoded from infoHashHex; an existing query is kept.
+// event is empty for regular re-announces (no event key in the URL).
 std::string buildAnnounceUrl(const std::string& trackerUrl,
                              const std::string& infoHashHex,
                              const std::string& peerId,
                              int port,
-                             long long left);
+                             long long left,
+                             const std::string& event = "started",
+                             int numwant = 50);
 
 // ---------------------------------------------------------------------------
 // HTTP Range helpers (local streaming server)
@@ -229,9 +232,12 @@ std::string guessVideoContentType(const std::string& path);
 // BEP 9 (ut_metadata) and BEP 10 extended messages
 // ---------------------------------------------------------------------------
 
-// Bencoded extended handshake: d{ m: { ut_metadata: id }, metadata_size, p, v }.
+// Bencoded extended handshake: d{ m: { ut_metadata: id, ut_pex: 2 }, metadata_size, p, v }.
 // metadataSize < 0 leaves metadata_size out (we do not have the metadata yet).
 std::string buildExtHandshake(int utMetadataId, int metadataSize = -1);
+
+// Peers from a ut_pex (BEP 11) message payload: d{ added: <compact IPv4 peers>, ... }.
+std::vector<std::pair<std::string, int>> parsePexAdded(const std::string& payload);
 
 // Inspect a decoded extended handshake dict.
 bool parseExtHandshake(const BValue& msg,

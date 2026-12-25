@@ -919,7 +919,9 @@ std::string buildAnnounceUrl(const std::string& trackerUrl,
                              const std::string& infoHashHex,
                              const std::string& peerId,
                              int port,
-                             long long left) {
+                             long long left,
+                             const std::string& event,
+                             int numwant) {
     const std::string base = strutil::trim(trackerUrl);
     if (base.empty()) return "";
 
@@ -936,8 +938,11 @@ std::string buildAnnounceUrl(const std::string& trackerUrl,
     url += "info_hash=" + percentEncodeBytes(rawHash);
     url += "&peer_id=" + strutil::urlEncode(peerId);
     url += "&port=" + std::to_string(port);
+    if (numwant < 1) numwant = 1;
+    if (numwant > 200) numwant = 200;
     url += "&uploaded=0&downloaded=0&left=" + std::to_string(left);
-    url += "&compact=1&numwant=50&event=started";
+    url += "&compact=1&numwant=" + std::to_string(numwant);
+    if (!event.empty()) url += "&event=" + event;
     return url;
 }
 
@@ -1042,6 +1047,7 @@ std::string buildExtHandshake(int utMetadataId, int metadataSize) {
     BValue d = BValue::makeDict();
     BValue m = BValue::makeDict();
     m.dict["ut_metadata"] = BValue::makeInt(utMetadataId);
+    m.dict["ut_pex"] = BValue::makeInt(2);  // BEP 11 peer exchange, our extension id
     d.dict["m"] = std::move(m);
     if (metadataSize >= 0) d.dict["metadata_size"] = BValue::makeInt(metadataSize);
     d.dict["p"] = BValue::makeInt(6881);
@@ -1083,6 +1089,16 @@ bool parseExtHandshakeBytes(const std::string& payload,
         return false;
     }
     return parseExtHandshake(msg, utMetadataIdOut, metadataSizeOut, hasUtMetadata);
+}
+
+std::vector<std::pair<std::string, int>> parsePexAdded(const std::string& payload) {
+    std::vector<std::pair<std::string, int>> out;
+    BValue root;
+    if (!bdecode(payload, root) || root.type != BValue::Type::Dict) return out;
+    if (const BValue* added = root.get("added")) {
+        if (added->type == BValue::Type::String) out = parseCompactPeers(added->s);
+    }
+    return out;
 }
 
 std::string buildMetadataRequest(int utMetadataId, int piece) {
