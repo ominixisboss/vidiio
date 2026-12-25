@@ -39,6 +39,9 @@ class AddonManager(
     private val client: OkHttpClient = OkHttpClient()
 ) {
     private val manifestCache = mutableMapOf<String, Manifest>()
+    private val manifestLock = Any()
+    /** Manifest fetches in progress by URL, so callers that ask at the same time share one request. */
+    private val manifestLoads = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Manifest?>>()
 
     /** User-added addons plus addons bundled permanently with the app. */
     private suspend fun allAddonUrls(): List<String> {
@@ -47,24 +50,45 @@ class AddonManager(
             .sortedByDescending { it.contains("torrentio") }
     }
 
-    suspend fun getInstalledAddons(): List<InstalledAddon> = loadAddons(allAddonUrls())
+    suspend fun getInstalledAddons(): List<InstalledAddon> = loadAddons(allAddonUrls(), MANIFEST_TIMEOUT_MS)
 
-    /** Manifests for [urls]; an addon that fails or is slow is left out. */
-    private suspend fun loadAddons(urls: List<String>): List<InstalledAddon> = coroutineScope {
+    /** Manifests for [urls]; an addon that fails or is slow within [timeoutMs] is left out. */
+    private suspend fun loadAddons(urls: List<String>, timeoutMs: Long): List<InstalledAddon> = coroutineScope {
         urls.map { url ->
-            async {
-                val m = manifestCache[url] ?: try {
-                    // One slow addon must not hold up the rest (or the Home screen): give each a few seconds.
-                    kotlinx.coroutines.withTimeoutOrNull(MANIFEST_TIMEOUT_MS) {
-                        stremioService.getManifest(url).also { manifestCache[url] = it }
-                    }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.e("AddonManager", "Error fetching manifest from $url", e); null
-                }
-                m?.let { InstalledAddon(url, it) }
-            }
+            async { fetchManifest(url, timeoutMs)?.let { InstalledAddon(url, it) } }
         }.awaitAll().filterNotNull()
+    }
+
+    /**
+     * Manifest at [url], from the cache or the network, waiting at most [timeoutMs]. A caller that asks
+     * while a fetch for the same URL is in flight waits for that fetch instead of starting a second one
+     * (Home is warmed at app start and asked for again when the Home screen opens).
+     */
+    private suspend fun fetchManifest(url: String, timeoutMs: Long): Manifest? {
+        val mine = kotlinx.coroutines.CompletableDeferred<Manifest?>()
+        val shared = synchronized(manifestLock) {
+            manifestCache[url]?.let { return it }
+            manifestLoads[url] ?: run {
+                manifestLoads[url] = mine
+                mine
+            }
+        }
+        if (shared !== mine) return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { shared.await() }
+        var manifest: Manifest? = null
+        try {
+            val loaded = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                stremioService.getManifest(url)
+            }
+            manifest = loaded
+            if (loaded != null) synchronized(manifestLock) { manifestCache[url] = loaded }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("AddonManager", "Error fetching manifest from $url", e)
+        } finally {
+            synchronized(manifestLock) { manifestLoads.remove(url) }
+            mine.complete(manifest)
+        }
+        return manifest
     }
 
     suspend fun getStreamSources(type: String, id: String): List<StreamSource> = coroutineScope {
@@ -317,7 +341,7 @@ class AddonManager(
     }
 
     suspend fun getCatalogs(): List<Pair<String, List<StremioMeta>>> = coroutineScope {
-        getInstalledAddons()
+        loadAddons(allAddonUrls(), HOME_MANIFEST_TIMEOUT_MS)
             .filter { !it.manifest.catalogs.isNullOrEmpty() }
             .flatMap { addon ->
                 // Bundled add-ons supply Home rows too. Live catalogues (type "tv") belong to Live TV.
@@ -325,7 +349,7 @@ class AddonManager(
                     async {
                         try {
                             val url = "${addon.baseUrl}catalog/${catalog.type}/${catalog.id}.json"
-                            (catalog.name ?: addon.manifest.name) to (kotlinx.coroutines.withTimeoutOrNull(CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
+                            (catalog.name ?: addon.manifest.name) to (kotlinx.coroutines.withTimeoutOrNull(ADDON_CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             Log.e("AddonManager", "Error fetching catalog ${catalog.name}", e); null
@@ -448,7 +472,7 @@ class AddonManager(
      */
     private suspend fun liveSources(): LiveSources = coroutineScope {
         val liveUrls = settingsRepository.liveAddonsFlow.first().toList()
-        val live = async { loadAddons(liveUrls) }
+        val live = async { loadAddons(liveUrls, MANIFEST_TIMEOUT_MS) }
         val regular = async {
             getInstalledAddons().filter { it.url !in BUILTIN_ADDON_URLS && it.url !in liveUrls && !it.baseUrl.contains("pengu.uk", ignoreCase = true) }
         }
@@ -486,8 +510,20 @@ class AddonManager(
 
     companion object {
         /** The Streaming Catalogs addon (Netflix, HBO Max, Disney+, Prime Video, Apple TV+ trending lists). */
-        private const val MANIFEST_TIMEOUT_MS = 4_000L
         private const val CATALOG_TIMEOUT_MS = 8_000L
+        /**
+         * Manifest limit for streams, subtitles, meta and live TV: short, so a dead add-on does not hold
+         * them up.
+         */
+        private const val MANIFEST_TIMEOUT_MS = 4_000L
+        /**
+         * Manifest limit for the Home rows. A loaded manifest is kept for the life of the process, and the
+         * first DNS-over-HTTPS lookups and TLS handshakes of a cold start can take several seconds, so
+         * the first launch gives them longer. Slow or dead add-ons are still left out at the limit.
+         */
+        private const val HOME_MANIFEST_TIMEOUT_MS = 25_000L
+        /** Catalogues of the installed add-ons become Home rows; give them cold-start time as well. */
+        private const val ADDON_CATALOG_TIMEOUT_MS = 12_000L
 
         const val STREAMING_CATALOGS_BASE = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/bmZ4LGRucCxhbXAsYXRwLGhibSxwbXAscGNwLGhsdTo6VVM6MTc5NDc4ODc1MzUzMjowOjA6VVM%3D"
 

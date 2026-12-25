@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 
@@ -90,7 +92,10 @@ class MovieRepository(
         return load().also { if (it !is List<*> || it.isNotEmpty()) listCache[key] = System.currentTimeMillis() to it }
     }
 
-    suspend fun getHomeCategories(): List<Category> = cached("home") { loadHomeCategories() }
+    /** One Home load at a time: the app warm-up and the Home screen both ask for it at launch. */
+    private val homeMutex = Mutex()
+
+    suspend fun getHomeCategories(): List<Category> = homeMutex.withLock { cached("home") { loadHomeCategories() } }
 
     private suspend fun loadHomeCategories(): List<Category> = coroutineScope {
         try {
