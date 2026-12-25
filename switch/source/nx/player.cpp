@@ -67,6 +67,12 @@ void setOpt(mpv_handle* mpv, const char* name, const char* value) {
     mpv_set_option_string(mpv, name, value);
 }
 
+// The embedded torrent server on 127.0.0.1 sends bytes only when a whole piece is
+// verified, so a big piece can wait longer than a normal web host.
+bool isLocalTorrentUrl(const std::string& url) {
+    return url.compare(0, 17, "http://127.0.0.1:") == 0;
+}
+
 void freeImpl(PlayerImpl* impl) {
     if (!impl) return;
     if (impl->ctx || impl->mpv) applog::info("player", "shutting down mpv");
@@ -427,6 +433,8 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     }
     mpv_set_property_string(impl->mpv, "http-header-fields", fields.empty() ? "" : fields.c_str());
     mpv_set_property_string(impl->mpv, "pause", "no");
+    // Give a local torrent stream twice the read timeout of a normal web stream.
+    mpv_set_property_string(impl->mpv, "network-timeout", isLocalTorrentUrl(url) ? "60" : "30");
 
     // Resume: mpv's file-local "start" option applies to the next loaded file. If mpv
     // rejects it, seek right after the file is loaded instead (pendingSeekOnLoad).
@@ -582,7 +590,7 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
             std::chrono::duration<double>(std::chrono::steady_clock::now() - impl->loadedAt).count();
         // Software decode can be slow (high-bitrate HEVC on a loaded CPU), so the
         // retry gets a longer grace period than the hardware decode attempt.
-        const double limit = impl->stallRetries >= 1 ? 30.0 : 12.0;
+        const double limit = (impl->stallRetries >= 1 || isLocalTorrentUrl(impl->loadUrl)) ? 30.0 : 12.0;
         if (waited > limit && (impl->logFileInfo || getDouble(impl->mpv, "duration") > 0.0)) {
             if (impl->stallRetries < 1 && hasVideoTrack(impl->mpv)) {
                 const std::string hw = getString(impl->mpv, "hwdec-current");

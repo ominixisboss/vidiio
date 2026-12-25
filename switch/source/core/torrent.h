@@ -149,6 +149,18 @@ bool mapFileRangeToPieces(const TorrentInfo& info,
 // SHA-1 check of a downloaded piece against pieceHashes[pieceIndex].
 bool verifyPiece(const TorrentInfo& info, int pieceIndex, const std::string& data);
 
+// Ordered plan of pieces to fetch for streaming a file (first piece first).
+// cursors are byte offsets inside the file where readers are waiting. The piece
+// under each cursor comes first, then the first piece of the file (container
+// header), then the last pieces (the Matroska cues / MP4 index at the end of the
+// file, tailBytes worth), then read-ahead pieces behind each cursor. Returns no
+// duplicate pieces and no pieces outside the file.
+std::vector<int> planStreamPieces(const TorrentInfo& info,
+                                  int fileIndex,
+                                  const std::vector<long long>& cursors,
+                                  long long readAheadBytes,
+                                  long long tailBytes);
+
 // ---------------------------------------------------------------------------
 // Trackers
 // ---------------------------------------------------------------------------

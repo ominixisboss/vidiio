@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <set>
 
 namespace {
 
@@ -782,6 +783,72 @@ bool verifyPiece(const TorrentInfo& info, int pieceIndex, const std::string& dat
         return false;
     }
     return sha1Bytes(data) == info.pieceHashes[static_cast<size_t>(pieceIndex)];
+}
+
+std::vector<int> planStreamPieces(const TorrentInfo& info,
+                                  int fileIndex,
+                                  const std::vector<long long>& cursors,
+                                  long long readAheadBytes,
+                                  long long tailBytes) {
+    std::vector<int> out;
+    if (!validFileIndex(info, fileIndex) || info.pieceLength <= 0) return out;
+    const TorrentInfo::File& f = info.files[static_cast<size_t>(fileIndex)];
+    if (f.length <= 0 || f.offset < 0) return out;
+    const long long fp = filePieceStart(info, fileIndex);
+    const long long lp = filePieceEnd(info, fileIndex);
+    if (fp < 0 || lp <= fp) return out;
+    const int firstPiece = static_cast<int>(fp);
+    const int lastPiece = static_cast<int>(lp);
+    const long long pieceLen = info.pieceLength;
+
+    auto pieceAt = [&](long long cursor) {
+        if (cursor < 0) cursor = 0;
+        if (cursor >= f.length) cursor = f.length - 1;
+        long long p = (f.offset + cursor) / pieceLen;
+        if (p < firstPiece) p = firstPiece;
+        if (p >= lastPiece) p = lastPiece - 1;
+        return static_cast<int>(p);
+    };
+
+    std::vector<long long> cur = cursors;
+    if (cur.empty()) cur.push_back(0);
+    for (long long& c : cur) {
+        if (c < 0) c = 0;
+        if (c >= f.length) c = f.length - 1;
+    }
+    std::sort(cur.begin(), cur.end());
+    cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
+
+    std::set<int> seen;
+    auto add = [&](int p) {
+        if (p < firstPiece || p >= lastPiece) return;
+        if (seen.insert(p).second) out.push_back(p);
+    };
+
+    // 1. The piece each reader waits on right now.
+    for (long long c : cur) add(pieceAt(c));
+    // 2. The first piece holds the container header (EBML/Matroska, MP4 moov).
+    add(firstPiece);
+    // 3. The last pieces hold the seek index (Matroska cues / MP4 moov at the
+    //    end), which mpv/FFmpeg reads as soon as it opens the file.
+    int tailCount = 1;
+    if (tailBytes > 0) {
+        const long long n = (tailBytes + pieceLen - 1) / pieceLen;
+        tailCount = n > 1 ? static_cast<int>(std::min<long long>(n, 64)) : 1;
+    }
+    if (tailCount > lastPiece - firstPiece) tailCount = lastPiece - firstPiece;
+    for (int i = 0; i < tailCount; ++i) add(lastPiece - 1 - i);
+    // 4. Read-ahead behind each reader.
+    int ahead = 3;
+    if (readAheadBytes > 0) {
+        const long long n = (readAheadBytes + pieceLen - 1) / pieceLen + 1;
+        ahead = n > 64 ? 64 : (n < 3 ? 3 : static_cast<int>(n));
+    }
+    for (long long c : cur) {
+        const int p0 = pieceAt(c);
+        for (int j = 1; j < ahead; ++j) add(p0 + j);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -38,11 +38,12 @@ constexpr int kOurUtMetadataId = 1;
 constexpr int kMaxPeers = 30;
 constexpr int kMaxPendingConnects = 12;
 constexpr int kMaxHttpClients = 8;
-constexpr size_t kPipelineBlocks = 12;
+constexpr size_t kPipelineBlocks = 64;
 constexpr long long kConnectTimeoutMs = 6000;
 constexpr long long kPeerIdleMs = 75000;
 constexpr long long kBlockStallMs = 15000;
 constexpr int kReadAheadBytes = 4 * 1024 * 1024;
+constexpr long long kTailPrefetchBytes = 4LL * 1024 * 1024;
 constexpr int kMetaPieceBytes = 16384;
 constexpr size_t kMaxMetadataBytes = 8 * 1024 * 1024;
 constexpr long long kCacheCapBytes = 48LL * 1024 * 1024;
@@ -195,11 +196,21 @@ struct TorrentStream::Impl {
         std::string inBuf;
         std::string outBuf;
         int curPiece = -1;
-        std::vector<unsigned char> curBuf;
         std::set<int> pendingBlocks;
-        int nextBlock = 0;
-        int blocksTotal = 0;
         int badPieces = 0;
+    };
+
+    // One piece being downloaded, shared by one or more peers. Big pieces (16 MiB on
+    // large torrents, 1024 blocks) finish much sooner when several peers request
+    // different blocks of the same piece, and received blocks survive a peer drop.
+    struct ActivePiece {
+        std::vector<unsigned char> buf;
+        std::vector<unsigned char> blockState;  // 0 = free, 1 = requested, 2 = have
+        int blocksTotal = 0;
+        int haveBlocks = 0;
+        int freeBlocks = 0;
+        int holders = 0;
+        int scan = 0;
     };
 
     struct PendingConnect {
@@ -281,7 +292,7 @@ struct TorrentStream::Impl {
     long long totalPiecesInFile = 0;
     long long havePieces = 0;
     std::vector<unsigned char> pieceHave;
-    std::vector<unsigned char> pieceReq;
+    std::map<int, ActivePiece> active;  // pieces in progress
     std::map<int, CachedPiece> cache;
     long long cacheBytes = 0;
     long long fallbackCursor = 0;
@@ -335,7 +346,8 @@ struct TorrentStream::Impl {
     bool checkMetadataReady();
     bool setupSelectedFile(int idx);
     std::vector<int> computeWantedPieces() const;
-    int findPieceForPeer() const;
+    bool pieceCanTakePeer(int piece, int cap) const;
+    int findPieceForPeer(int cap) const;
     void schedulePeers(long long now);
     void requestMoreBlocks(Peer& p);
     void releaseCurrentPiece(Peer& p);
@@ -375,7 +387,7 @@ void TorrentStream::Impl::resetSession() {
     totalPiecesInFile = 0;
     havePieces = 0;
     pieceHave.clear();
-    pieceReq.clear();
+    active.clear();
     cache.clear();
     cacheBytes = 0;
     fallbackCursor = 0;
@@ -654,13 +666,22 @@ void TorrentStream::Impl::openPeer(int fd, const std::string& addr, int port) {
 
 void TorrentStream::Impl::releaseCurrentPiece(Peer& p) {
     if (p.curPiece >= 0) {
-        if (p.curPiece < static_cast<int>(pieceReq.size())) pieceReq[static_cast<size_t>(p.curPiece)] = 0;
+        auto it = active.find(p.curPiece);
+        if (it != active.end()) {
+            ActivePiece& ap = it->second;
+            for (int b : p.pendingBlocks) {
+                if (b >= 0 && b < ap.blocksTotal &&
+                    ap.blockState[static_cast<size_t>(b)] == 1) {
+                    ap.blockState[static_cast<size_t>(b)] = 0;
+                    ++ap.freeBlocks;
+                }
+            }
+            if (ap.holders > 0) --ap.holders;
+            if (ap.holders <= 0) active.erase(it);
+        }
         p.curPiece = -1;
     }
-    p.curBuf.clear();
     p.pendingBlocks.clear();
-    p.nextBlock = 0;
-    p.blocksTotal = 0;
 }
 
 void TorrentStream::Impl::dropPeer(Peer& p, const std::string& why) {
@@ -784,7 +805,7 @@ bool TorrentStream::Impl::setupSelectedFile(int idx) {
     lastPiece = static_cast<int>(lp);
     totalPiecesInFile = lastPiece - firstPiece;
     pieceHave.assign(static_cast<size_t>(info.pieceCount()), 0);
-    pieceReq.assign(static_cast<size_t>(info.pieceCount()), 0);
+    active.clear();
     cache.clear();
     cacheBytes = 0;
     havePieces = 0;
@@ -792,6 +813,7 @@ bool TorrentStream::Impl::setupSelectedFile(int idx) {
     wantList.clear();
 
     for (Peer& p : peers) releaseCurrentPiece(p);
+    active.clear();
     for (HttpClientState& c : clients) closeClient(c);
 
     std::vector<FileEntry> list;
@@ -827,52 +849,39 @@ bool TorrentStream::Impl::setupSelectedFile(int idx) {
 }
 
 std::vector<int> TorrentStream::Impl::computeWantedPieces() const {
-    std::vector<int> out;
-    if (fileIndex < 0 || info.pieceLength <= 0) return out;
-    int ahead = static_cast<int>((kReadAheadBytes + info.pieceLength - 1) / info.pieceLength) + 1;
-    if (ahead < 3) ahead = 3;
-    if (ahead > 64) ahead = 64;
-
-    std::set<int> seen;
-    auto addFrom = [&](long long cursor) {
-        if (cursor < 0 || cursor >= fileSize) cursor = 0;
-        const int p0 = static_cast<int>((fileOffset + cursor) / info.pieceLength);
-        for (int j = 0; j < ahead; ++j) {
-            int p = p0 + j;
-            if (p < firstPiece) p = firstPiece;
-            if (p >= lastPiece) break;
-            if (seen.insert(p).second) out.push_back(p);
-        }
-    };
-
+    if (fileIndex < 0 || info.pieceLength <= 0) return {};
     std::vector<long long> cursors;
     for (const HttpClientState& c : clients) {
         if (c.fd >= 0 && c.streaming && c.next <= c.end) cursors.push_back(c.next);
     }
-    if (cursors.empty()) {
-        addFrom(fallbackCursor);
-    } else {
-        std::sort(cursors.begin(), cursors.end());
-        for (long long cur : cursors) addFrom(cur);
-    }
-    return out;
+    if (cursors.empty()) cursors.push_back(fallbackCursor);
+    // Head pieces for the readers, then the file header and tail index, then read-ahead.
+    return planStreamPieces(info, fileIndex, cursors, kReadAheadBytes, kTailPrefetchBytes);
 }
 
-int TorrentStream::Impl::findPieceForPeer() const {
+bool TorrentStream::Impl::pieceCanTakePeer(int piece, int cap) const {
+    if (piece < firstPiece || piece >= lastPiece) return false;
+    if (piece < static_cast<int>(pieceHave.size()) && pieceHave[static_cast<size_t>(piece)]) {
+        return false;
+    }
+    auto it = active.find(piece);
+    if (it == active.end()) return true;
+    if (it->second.holders >= cap) return false;
+    return it->second.freeBlocks > 0;
+}
+
+int TorrentStream::Impl::findPieceForPeer(int cap) const {
     for (int p : wantList) {
-        if (p >= firstPiece && p < lastPiece && !pieceHave[static_cast<size_t>(p)] &&
-            !pieceReq[static_cast<size_t>(p)]) {
-            return p;
-        }
+        if (pieceCanTakePeer(p, cap)) return p;
     }
     if (lastPiece <= firstPiece) return -1;
     int anchor = wantList.empty() ? firstPiece : wantList.back() + 1;
-    if (anchor > lastPiece) anchor = firstPiece;
+    if (anchor < firstPiece || anchor >= lastPiece) anchor = firstPiece;
     for (int pass = 0; pass < 2; ++pass) {
         const int from = pass == 0 ? anchor : firstPiece;
         const int to = pass == 0 ? lastPiece : anchor;
         for (int p = from; p < to; ++p) {
-            if (!pieceHave[static_cast<size_t>(p)] && !pieceReq[static_cast<size_t>(p)]) return p;
+            if (pieceCanTakePeer(p, cap)) return p;
         }
     }
     return -1;
@@ -880,38 +889,71 @@ int TorrentStream::Impl::findPieceForPeer() const {
 
 void TorrentStream::Impl::requestMoreBlocks(Peer& p) {
     if (p.curPiece < 0) return;
+    auto it = active.find(p.curPiece);
+    if (it == active.end()) return;
+    ActivePiece& ap = it->second;
     const int plen = pieceLengthAt(info, p.curPiece);
     while (static_cast<int>(p.pendingBlocks.size()) < static_cast<int>(kPipelineBlocks) &&
-           p.nextBlock < p.blocksTotal) {
-        const int begin = p.nextBlock * kTorrentBlockSize;
-        int len = plen - begin;
-        if (len > kTorrentBlockSize) len = kTorrentBlockSize;
-        if (len > 0) {
-            p.outBuf += buildRequestMsg(p.curPiece, begin, len);
-            p.pendingBlocks.insert(p.nextBlock);
+           ap.freeBlocks > 0) {
+        int block = -1;
+        for (int i = 0; i < ap.blocksTotal; ++i) {
+            const int b = (ap.scan + i) % ap.blocksTotal;
+            if (ap.blockState[static_cast<size_t>(b)] == 0) {
+                block = b;
+                ap.scan = (b + 1) % ap.blocksTotal;
+                break;
+            }
         }
-        ++p.nextBlock;
+        if (block < 0) break;
+        const int begin = block * kTorrentBlockSize;
+        int len = plen - begin;
+        if (len <= 0) break;
+        if (len > kTorrentBlockSize) len = kTorrentBlockSize;
+        ap.blockState[static_cast<size_t>(block)] = 1;
+        --ap.freeBlocks;
+        p.pendingBlocks.insert(block);
+        p.outBuf += buildRequestMsg(p.curPiece, begin, len);
     }
 }
 
 void TorrentStream::Impl::schedulePeers(long long now) {
     if (fileIndex < 0 || info.pieceLength <= 0) return;
+    int unchoked = 0;
+    for (const Peer& p : peers) {
+        if (p.fd >= 0 && p.handshaked && !p.choking) ++unchoked;
+    }
+    // Split the swarm over a few pieces at a time: enough peers share one piece for
+    // fast completion, and the header piece and tail index download side by side.
+    int cap = unchoked / 2;
+    if (cap < 1) cap = 1;
     for (Peer& p : peers) {
-        if (p.fd < 0 || !p.handshaked || p.choking || p.curPiece >= 0) continue;
+        if (p.fd < 0 || !p.handshaked || p.choking) continue;
         if (p.outBuf.size() > 512 * 1024) continue;
-        const int piece = findPieceForPeer();
-        if (piece < 0) break;  // every piece of the file is cached or already assigned
+        if (p.curPiece >= 0) {
+            if (static_cast<int>(p.pendingBlocks.size()) < static_cast<int>(kPipelineBlocks)) {
+                requestMoreBlocks(p);
+            }
+            continue;
+        }
+        const int piece = findPieceForPeer(cap);
+        if (piece < 0) break;  // every piece is cached or has enough peers
         const int plen = pieceLengthAt(info, piece);
         if (plen <= 0) {
             pieceHave[static_cast<size_t>(piece)] = 1;
             continue;
         }
-        pieceReq[static_cast<size_t>(piece)] = 1;
+        auto it = active.find(piece);
+        if (it == active.end()) {
+            ActivePiece ap;
+            ap.blocksTotal = (plen + kTorrentBlockSize - 1) / kTorrentBlockSize;
+            ap.buf.assign(static_cast<size_t>(plen), 0);
+            ap.blockState.assign(static_cast<size_t>(ap.blocksTotal), 0);
+            ap.freeBlocks = ap.blocksTotal;
+            it = active.emplace(piece, std::move(ap)).first;
+        }
+        it->second.holders++;
         p.curPiece = piece;
-        p.curBuf.assign(static_cast<size_t>(plen), 0);
         p.pendingBlocks.clear();
-        p.nextBlock = 0;
-        p.blocksTotal = (plen + kTorrentBlockSize - 1) / kTorrentBlockSize;
         p.lastBlockMs = now;
         requestMoreBlocks(p);
     }
@@ -1072,34 +1114,48 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
             const long long index = readU32(m.payload, 0);
             const long long begin = readU32(m.payload, 4);
             if (p.curPiece < 0 || index != p.curPiece) break;
+            auto it = active.find(p.curPiece);
+            if (it == active.end()) break;
+            ActivePiece& ap = it->second;
             if (begin < 0 || begin % kTorrentBlockSize != 0 ||
-                begin >= static_cast<long long>(p.curBuf.size())) {
+                begin >= static_cast<long long>(ap.buf.size())) {
                 break;
             }
             const int blockIdx = static_cast<int>(begin / kTorrentBlockSize);
             if (!p.pendingBlocks.count(blockIdx)) break;
             const size_t off = static_cast<size_t>(begin);
             size_t len = m.payload.size() - 8;
-            if (off + len > p.curBuf.size()) len = p.curBuf.size() - off;
-            if (len > 0) memcpy(p.curBuf.data() + off, m.payload.data() + 8, len);
+            if (off + len > ap.buf.size()) len = ap.buf.size() - off;
+            if (len > 0) memcpy(ap.buf.data() + off, m.payload.data() + 8, len);
             p.pendingBlocks.erase(blockIdx);
             p.lastBlockMs = now;
+            if (ap.blockState[static_cast<size_t>(blockIdx)] != 2) {
+                ap.blockState[static_cast<size_t>(blockIdx)] = 2;
+                ++ap.haveBlocks;
+            }
 
-            if (p.nextBlock >= p.blocksTotal && p.pendingBlocks.empty()) {
+            if (ap.haveBlocks >= ap.blocksTotal) {
                 const int piece = p.curPiece;
-                std::string data(reinterpret_cast<const char*>(p.curBuf.data()), p.curBuf.size());
-                std::vector<unsigned char> pieceData = std::move(p.curBuf);
-                p.curPiece = -1;
-                p.pendingBlocks.clear();
-                p.curBuf.clear();
-                p.nextBlock = 0;
-                p.blocksTotal = 0;
-                if (piece >= 0 && piece < static_cast<int>(pieceReq.size())) {
-                    pieceReq[static_cast<size_t>(piece)] = 0;
+                std::string data(reinterpret_cast<const char*>(ap.buf.data()), ap.buf.size());
+                std::vector<unsigned char> pieceData = std::move(ap.buf);
+                // Free every peer that worked on this piece.
+                for (Peer& q : peers) {
+                    if (q.curPiece == piece) {
+                        q.curPiece = -1;
+                        q.pendingBlocks.clear();
+                    }
                 }
+                active.erase(it);
                 if (verifyPiece(info, piece, data)) {
                     p.badPieces = 0;
                     commitPiece(piece, std::move(pieceData));
+                    if (havePieces <= 4 || piece == lastPiece - 1) {
+                        applog::info("torrent", "piece " + std::to_string(piece) + " ready (" +
+                                                    std::to_string(havePieces) + "/" +
+                                                    std::to_string(totalPiecesInFile) + " pieces, " +
+                                                    std::to_string(static_cast<int>(speedKBps)) +
+                                                    " KB/s)");
+                    }
                 } else {
                     ++p.badPieces;
                     applog::warn("torrent", "piece " + std::to_string(piece) +
@@ -1382,7 +1438,7 @@ void TorrentStream::Impl::cleanup() {
     cache.clear();
     cacheBytes = 0;
     pieceHave.clear();
-    pieceReq.clear();
+    active.clear();
     candidates.clear();
     metaBuf.clear();
     metaHave.clear();

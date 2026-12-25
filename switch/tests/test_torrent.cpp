@@ -908,6 +908,103 @@ static void testPeerWire() {
     CHECK_EQ_INT(tryParsePeerMessage(maxLen, m), 0);
 }
 
+// ---------------------------------------------------------------------------
+// Streaming piece plan
+// ---------------------------------------------------------------------------
+
+static void testPlanStreamPieces() {
+    // Single file, 32 KiB pieces, 100 pieces.
+    const long long pieceLen = 32768;
+    const long long length = pieceLen * 100;
+    const std::string pieces = fakePieces(100, 21);
+    const std::string info = singleFileInfo("Movie.2025.mkv", length, pieceLen, pieces);
+    const std::string top = "d4:info" + info + "e";
+    TorrentInfo t = torrentFromTorrentBytes(top);
+    CHECK(t.ok);
+    CHECK_EQ_INT(t.pieceCount(), 100);
+    if (!t.ok) return;
+
+    // No reader yet: header piece first, then the tail pieces, then read-ahead.
+    auto plan = planStreamPieces(t, 0, {}, pieceLen * 3, pieceLen * 2);
+    CHECK_EQ_INT(plan.size(), 6);
+    if (plan.size() == 6) {
+        CHECK_EQ_INT(plan[0], 0);
+        CHECK_EQ_INT(plan[1], 99);
+        CHECK_EQ_INT(plan[2], 98);
+        CHECK_EQ_INT(plan[3], 1);
+        CHECK_EQ_INT(plan[4], 2);
+        CHECK_EQ_INT(plan[5], 3);
+    }
+
+    // Reader in the middle: its piece first, then the header, the tail, then read-ahead.
+    plan = planStreamPieces(t, 0, {50LL * pieceLen + 100}, pieceLen * 3, pieceLen);
+    CHECK_EQ_INT(plan.size(), 6);
+    if (plan.size() == 6) {
+        CHECK_EQ_INT(plan[0], 50);
+        CHECK_EQ_INT(plan[1], 0);
+        CHECK_EQ_INT(plan[2], 99);
+        CHECK_EQ_INT(plan[3], 51);
+        CHECK_EQ_INT(plan[4], 52);
+        CHECK_EQ_INT(plan[5], 53);
+    }
+
+    // Two readers (mpv reading the start and the end): no duplicates.
+    plan = planStreamPieces(t, 0, {0, length - 200}, pieceLen * 3, pieceLen * 2);
+    CHECK_EQ_INT(plan.size(), 6);
+    if (plan.size() == 6) {
+        CHECK_EQ_INT(plan[0], 0);
+        CHECK_EQ_INT(plan[1], 100 - 1);
+        CHECK_EQ_INT(plan[2], 98);
+        CHECK_EQ_INT(plan[3], 1);
+        CHECK_EQ_INT(plan[4], 2);
+        CHECK_EQ_INT(plan[5], 3);
+    }
+
+    // A cursor past the end is clamped to the last piece; bad input gives nothing.
+    plan = planStreamPieces(t, 0, {length + 500}, pieceLen, 0);
+    CHECK(!plan.empty());
+    if (!plan.empty()) CHECK_EQ_INT(plan[0], 99);
+    CHECK(planStreamPieces(t, -1, {}, 0, 0).empty());
+    CHECK(planStreamPieces(t, 1, {}, 0, 0).empty());
+
+    // Multi-file torrent: the selected file starts inside piece 3 and ends in piece 33.
+    const std::vector<std::pair<std::string, long long>> files = {
+        {"sample.mkv", 100000LL},
+        {"movie.mkv", 1000000LL},
+    };
+    const long long total = 1100000LL;
+    const int pieceCount = static_cast<int>((total + pieceLen - 1) / pieceLen);
+    const std::string multiInfo = multiFileInfo("Pack", pieceLen, fakePieces(pieceCount, 23), files);
+    TorrentInfo m = torrentFromTorrentBytes("d4:info" + multiInfo + "e");
+    CHECK(m.ok);
+    CHECK_EQ_INT(m.pieceCount(), pieceCount);
+    CHECK_EQ_INT(filePieceStart(m, 1), 3);
+    CHECK_EQ_INT(filePieceEnd(m, 1), pieceCount);
+    if (!m.ok) return;
+
+    plan = planStreamPieces(m, 1, {0}, pieceLen * 3, pieceLen * 2);
+    CHECK_EQ_INT(plan.size(), 6);
+    if (plan.size() == 6) {
+        CHECK_EQ_INT(plan[0], 3);
+        CHECK_EQ_INT(plan[1], pieceCount - 1);
+        CHECK_EQ_INT(plan[2], pieceCount - 2);
+        CHECK_EQ_INT(plan[3], 4);
+        CHECK_EQ_INT(plan[4], 5);
+        CHECK_EQ_INT(plan[5], 6);
+    }
+    // Cursor at the last byte of the file maps to the last piece, not past it.
+    plan = planStreamPieces(m, 1, {999999}, pieceLen, 0);
+    CHECK(!plan.empty());
+    if (!plan.empty()) CHECK_EQ_INT(plan[0], pieceCount - 1);
+
+    // A huge tail request cannot repeat pieces or leave the file.
+    plan = planStreamPieces(m, 1, {}, pieceLen * 3, pieceLen * 1000);
+    CHECK_EQ_INT(plan.size(), pieceCount - 3);
+    CHECK_EQ_INT(plan[0], 3);
+    CHECK_EQ_INT(plan[1], pieceCount - 1);
+    CHECK_EQ_INT(plan[2], pieceCount - 2);
+}
+
 int main() {
     testBencode();
     testTorrentFile();
@@ -917,6 +1014,7 @@ int main() {
     testHttpHelpers();
     testBep9();
     testPeerWire();
+    testPlanStreamPieces();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
