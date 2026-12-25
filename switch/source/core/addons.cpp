@@ -18,18 +18,21 @@ using nlohmann::json;
 
 const char* const kDefaultUserAgent = "VLC/3.0.18 LibVLC/3.0.18";
 
-// Same trackers the Android app appends to bare-infoHash magnets.
+// Public trackers appended to bare-infoHash magnets. A mix of UDP (BEP 15) and HTTP
+// trackers, so a magnet finds peers when only one kind of tracker answers.
 const char* const kPublicTrackers[] = {
     "udp://tracker.opentrackr.org:1337/announce",
-    "udp://open.demonii.com:1337/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
-    "udp://exodus.desync.com:6969/announce",
-    "udp://tracker.openbittorrent.com:6969/announce",
-    "udp://explodie.org:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://tracker.qu.ax:6969/announce",
     "udp://tracker.dler.org:6969/announce",
-    "udp://opentracker.i2p.rocks:6969/announce",
-    "http://tracker.openbittorrent.com:80/announce",
+    "udp://explodie.org:6969/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://tracker.dler.org:6969/announce",
+    "http://tracker2.dler.org:80/announce",
+    "http://tracker.qu.ax:6969/announce",
 };
 
 // String field of a JSON object, or "" when absent / not a string.
@@ -199,6 +202,15 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
         }
     }
 
+    // Stremio fileIdx: the file inside a multi-file torrent the addon selected
+    // (an episode of a season pack, for example). Kept for torrent sources only.
+    int fileIndex = -1;
+    auto fi = obj.find("fileIdx");
+    if (fi != obj.end() && fi->is_number_integer()) {
+        const long long v = fi->get<long long>();
+        if (v >= 0 && v < 1000000) fileIndex = static_cast<int>(v);
+    }
+
     const std::string label = strutil::trim(!detail.empty() ? detail : name);
 
     std::string streamUrl;
@@ -257,6 +269,7 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
     out.isM3u8 = strutil::endsWith(urlPathLower(streamUrl), ".m3u8");
     out.isTorrent = isTorrent;
     out.seeders = findSeeders(label);
+    out.fileIndex = isTorrent ? fileIndex : -1;
     out.headers = std::move(headers);
     return true;
 }

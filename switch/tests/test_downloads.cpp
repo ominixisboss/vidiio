@@ -81,6 +81,10 @@ static void testExtensionHints() {
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.ts"), ".ts");
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.m4v"), ".m4v");
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.avi"), ".avi");
+    CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.m2ts"), ".m2ts");
+    CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.flv"), ".flv");
+    CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.wmv"), ".wmv");
+    CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/movie.mpg"), ".mpg");
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/stream?file=movie.mkv"), "");
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/file.zip"), "");
     CHECK_EQ_STR(downloadExtensionHint("https://cdn.example/file.mkv.exe"), "");

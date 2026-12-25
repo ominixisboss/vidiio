@@ -28,6 +28,19 @@ void appendBe32(std::string& out, uint32_t v) {
     out.push_back(static_cast<char>(v & 0xFF));
 }
 
+uint64_t readBe64(const char* p) {
+    const unsigned char* b = reinterpret_cast<const unsigned char*>(p);
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v = (v << 8) | static_cast<uint64_t>(b[i]);
+    return v;
+}
+
+void appendBe64(std::string& out, uint64_t v) {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<char>((v >> shift) & 0xFF));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bencode decoding
 // ---------------------------------------------------------------------------
@@ -311,7 +324,8 @@ bool isJunkPath(const std::string& path) {
 
 bool hasVideoExtension(const std::string& path) {
     static const char* const kExt[] = {
-        ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".mpg", ".mpeg", ".flv", ".wmv",
+        ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".mts", ".mpg",
+        ".mpeg", ".vob", ".flv", ".wmv", ".asf", ".ogv", ".3gp", ".rmvb", ".divx", ".f4v",
     };
     const std::string lower = strutil::toLower(path);
     for (const char* ext : kExt) {
@@ -947,6 +961,124 @@ std::string buildAnnounceUrl(const std::string& trackerUrl,
     return url;
 }
 
+UdpTrackerAddress parseUdpTrackerUrl(const std::string& url) {
+    UdpTrackerAddress out;
+    const std::string t = strutil::trim(url);
+    if (t.size() < 7 || strutil::toLower(t.substr(0, 6)) != "udp://") return out;
+    std::string rest = t.substr(6);
+    const size_t slash = rest.find_first_of("/?#");
+    std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
+    if (authority.empty() || authority.find('[') != std::string::npos) return out;
+    int port = 80;
+    const size_t colon = authority.rfind(':');
+    if (colon != std::string::npos) {
+        const std::string p = authority.substr(colon + 1);
+        if (p.empty() || p.size() > 5) return out;
+        long long v = 0;
+        for (char c : p) {
+            if (c < '0' || c > '9') return out;
+            v = v * 10 + (c - '0');
+        }
+        if (v <= 0 || v > 65535) return out;
+        port = static_cast<int>(v);
+        authority = authority.substr(0, colon);
+    }
+    if (authority.empty()) return out;
+    out.host = strutil::toLower(authority);
+    out.port = port;
+    out.ok = true;
+    return out;
+}
+
+std::string buildUdpConnectRequest(unsigned int transactionId) {
+    std::string out;
+    out.reserve(16);
+    appendBe64(out, 0x41727101980ULL);  // BEP 15 protocol magic
+    appendBe32(out, 0);                 // action 0 = connect
+    appendBe32(out, transactionId);
+    return out;
+}
+
+bool parseUdpConnectResponse(const std::string& data,
+                             unsigned int transactionId,
+                             unsigned long long& connectionIdOut) {
+    if (data.size() < 16) return false;
+    const uint32_t action = readBe32(data.data());
+    const uint32_t tx = readBe32(data.data() + 4);
+    if (action != 0 || tx != transactionId) return false;
+    connectionIdOut = static_cast<unsigned long long>(readBe64(data.data() + 8));
+    return true;
+}
+
+std::string buildUdpAnnounceRequest(unsigned long long connectionId,
+                                    unsigned int transactionId,
+                                    const std::string& infoHashHex,
+                                    const std::string& peerId,
+                                    long long left,
+                                    int event,
+                                    int port,
+                                    int numwant,
+                                    unsigned int key) {
+    std::string rawHash;
+    if (!hexToBytes(infoHashHex, rawHash) || rawHash.size() != 20) rawHash.assign(20, '\0');
+    std::string pid = peerId.substr(0, 20);
+    pid.resize(20, '\0');
+    if (left < 0) left = 0;
+    if (event < kUdpEventNone || event > kUdpEventStopped) event = kUdpEventNone;
+    if (port <= 0 || port > 65535) port = 6881;
+    if (numwant < -1) numwant = -1;
+    if (numwant > 200) numwant = 200;
+
+    std::string out;
+    out.reserve(98);
+    appendBe64(out, static_cast<uint64_t>(connectionId));
+    appendBe32(out, 1);  // action 1 = announce
+    appendBe32(out, transactionId);
+    out += rawHash;
+    out += pid;
+    appendBe64(out, 0);                            // downloaded bytes
+    appendBe64(out, static_cast<uint64_t>(left));  // bytes left
+    appendBe64(out, 0);                            // uploaded bytes
+    appendBe32(out, static_cast<uint32_t>(event));
+    appendBe32(out, 0);  // IP address 0: the tracker uses the source address
+    appendBe32(out, key);
+    appendBe32(out, static_cast<uint32_t>(numwant));
+    out.push_back(static_cast<char>((port >> 8) & 0xFF));
+    out.push_back(static_cast<char>(port & 0xFF));
+    return out;
+}
+
+AnnounceResult parseUdpTrackerResponse(const std::string& data, unsigned int transactionId) {
+    AnnounceResult res;
+    if (data.size() < 8) {
+        res.error = "short udp tracker response";
+        return res;
+    }
+    const uint32_t action = readBe32(data.data());
+    const uint32_t tx = readBe32(data.data() + 4);
+    if (tx != transactionId) {
+        res.error = "udp tracker transaction mismatch";
+        return res;
+    }
+    if (action == 3) {
+        res.error = data.size() > 8 ? data.substr(8) : std::string("tracker error");
+        return res;
+    }
+    if (action != 1 || data.size() < 20) {
+        res.error = "bad udp tracker response";
+        return res;
+    }
+    long long interval = readBe32(data.data() + 8);
+    if (interval < 60) interval = 60;
+    if (interval > 86400) interval = 86400;
+    res.intervalSec = static_cast<int>(interval);
+    res.leechers = static_cast<long long>(readBe32(data.data() + 12));
+    res.seeders = static_cast<long long>(readBe32(data.data() + 16));
+    res.peers = parseCompactPeers(data.substr(20));
+    res.ok = true;
+    return res;
+}
+
 // ---------------------------------------------------------------------------
 // HTTP Range helpers
 // ---------------------------------------------------------------------------
@@ -1033,10 +1165,18 @@ std::string guessVideoContentType(const std::string& path) {
     if (strutil::endsWith(p, ".mkv")) return "video/x-matroska";
     if (strutil::endsWith(p, ".mov")) return "video/quicktime";
     if (strutil::endsWith(p, ".avi")) return "video/x-msvideo";
-    if (strutil::endsWith(p, ".ts")) return "video/mp2t";
+    if (strutil::endsWith(p, ".ts") || strutil::endsWith(p, ".m2ts") || strutil::endsWith(p, ".mts")) {
+        return "video/mp2t";
+    }
     if (strutil::endsWith(p, ".mpg") || strutil::endsWith(p, ".mpeg")) return "video/mpeg";
+    if (strutil::endsWith(p, ".vob")) return "video/dvd";
     if (strutil::endsWith(p, ".flv")) return "video/x-flv";
-    if (strutil::endsWith(p, ".wmv")) return "video/x-ms-wmv";
+    if (strutil::endsWith(p, ".wmv") || strutil::endsWith(p, ".asf")) return "video/x-ms-wmv";
+    if (strutil::endsWith(p, ".ogv")) return "video/ogg";
+    if (strutil::endsWith(p, ".3gp")) return "video/3gpp";
+    if (strutil::endsWith(p, ".rmvb")) return "application/vnd.rn-realmedia-vbr";
+    if (strutil::endsWith(p, ".divx")) return "video/divx";
+    if (strutil::endsWith(p, ".f4v")) return "video/mp4";
     return "application/octet-stream";
 }
 

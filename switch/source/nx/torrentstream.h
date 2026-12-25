@@ -1,13 +1,14 @@
 // Embedded BitTorrent video streaming for the Switch build.
 //
-// TorrentStream starts a worker thread that joins HTTP(S) trackers, talks the peer wire
+// TorrentStream starts a worker thread that joins trackers (HTTP/HTTPS announce and BEP 15
+// UDP), talks the peer wire
 // protocol (BEP 3), fetches torrent metadata with ut_metadata (BEP 9) when the link is a
 // magnet, downloads the selected video file piece by piece (SHA-1 checked) into a bounded
 // RAM cache and serves it to mpv from a tiny HTTP Range server on 127.0.0.1.
 //
 // Usage from app.cpp:
 //   std::string err;
-//   if (!TorrentStream::instance().start(magnetOrTorrentUrl, err)) { error = err; }
+//   if (!TorrentStream::instance().start(magnetOrTorrentUrl, fileIndex, err)) { error = err; }
 //   // wait (poll, ~50-100 ms) until streamUrl() is not empty (it appears when the file is
 //   // known and the local server is listening), then give streamUrl() to the player.
 //   TorrentStream::instance().stop();  // when leaving the player
@@ -22,8 +23,10 @@ public:
     static TorrentStream& instance();
 
     // Accepts a magnet URI, a 40-hex infohash, or an http(s) URL to a .torrent file.
+    // preferredFileIndex is the file the addon chose inside the torrent (Stremio fileIdx),
+    // or -1 to pick the best video file automatically.
     // Non-blocking: starts a worker thread. Returns false + err for invalid input or start failure.
-    bool start(const std::string& magnetOrTorrentUrl, std::string& err);
+    bool start(const std::string& magnetOrTorrentUrl, int preferredFileIndex, std::string& err);
     void stop();
     bool active() const;
 

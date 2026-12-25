@@ -36,7 +36,8 @@ struct DownloadEntry {
 };
 
 // Video extension found at the end of the URL path ("mp4" -> ".mp4"), or "" when none.
-// Only .mp4 .mkv .webm .mov .m4v .avi .ts are recognised. Query and fragment are ignored.
+// Recognises .mp4 .mkv .webm .mov .m4v .avi .ts .m2ts .mts .mpg .mpeg .vob .flv .wmv
+// .asf .ogv .3gp .rmvb .divx and .f4v. Query and fragment are ignored.
 std::string downloadExtensionHint(const std::string& url);
 
 // True when the URL path ends in .m3u8 (an HLS playlist that cannot be saved as one file).

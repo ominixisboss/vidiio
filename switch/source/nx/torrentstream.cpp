@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <map>
 #include <memory>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -111,10 +112,12 @@ long long readU32(const std::string& s, size_t off) {
            static_cast<long long>(static_cast<unsigned char>(s[off + 3]));
 }
 
-// Tracker announces run on their own detached thread: a slow or dead tracker must never
-// block peer traffic or the local HTTP server. Peers found go into a queue that the worker
-// loop drains. The thread owns only this queue and its prebuilt announce URLs, so stopping a
-// stream never has to wait for a tracker request to finish.
+// ---------------------------------------------------------------------------
+// Tracker announcer. Runs on its own thread (joined at stop): a slow or dead tracker must
+// never block peer traffic or the local HTTP server. Peers found go into a queue that the
+// worker loop drains. Every tracker is tried in turn, so a dead one cannot starve the rest.
+// ---------------------------------------------------------------------------
+
 struct AnnounceQueue {
     std::mutex mu;
     std::vector<std::pair<std::string, int>> peers;
@@ -122,64 +125,248 @@ struct AnnounceQueue {
     std::atomic<bool> finished{false};
 };
 
-// Each tracker entry holds two URLs: the first announce (event=started) and the
-// regular re-announce (no event key).
+// One tracker to ask for peers: an HTTP(S) URL (with the two prebuilt announce URLs) or a
+// BEP 15 UDP tracker (host and port; the announce packet is built for each request).
+struct TrackerTarget {
+    std::string url;
+    std::string firstUrl;  // HTTP: event=started
+    std::string againUrl;  // HTTP: regular re-announce, no event key
+    UdpTrackerAddress udp;
+    bool isUdp = false;
+};
+
+struct AnnouncerConfig {
+    std::string infoHashHex;
+    std::string peerId;
+    int port = 0;
+    unsigned int key = 0;
+};
+
+// Short name of a tracker for the log: "host:port" for UDP trackers, the host otherwise.
+std::string trackerLabel(const std::string& url) {
+    const UdpTrackerAddress addr = parseUdpTrackerUrl(url);
+    if (addr.ok) return addr.host + ":" + std::to_string(addr.port);
+    const std::string host = applog::urlHost(url);
+    return host.empty() ? url : host;
+}
+
+// Wait for one UDP datagram on fd. Empty when nothing arrived before the timeout or when
+// *stop becomes true (so a stop request does not wait for a tracker timeout).
+std::string udpReceive(int fd, size_t maxBytes, long long timeoutMs,
+                       const std::atomic<bool>* stop) {
+    const long long deadline = nowMs() + timeoutMs;
+    for (;;) {
+        if (stop && stop->load()) return std::string();
+        const long long left = deadline - nowMs();
+        if (left <= 0) return std::string();
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        const int waitMs = static_cast<int>(left > 500 ? 500 : left);
+        const int pr = poll(&pfd, 1, waitMs);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return std::string();
+        }
+        if (pr == 0) continue;
+        if (pfd.revents & (POLLERR | POLLNVAL)) return std::string();
+        if (!(pfd.revents & POLLIN)) continue;
+        std::string buf(maxBytes, '\0');
+        const ssize_t n = recv(fd, &buf[0], buf.size(), 0);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+            return std::string();
+        }
+        buf.resize(static_cast<size_t>(n));
+        return buf;
+    }
+}
+
+// One BEP 15 announce: connect (to get a connection id), then announce. The UDP socket is
+// connected to the tracker address, so the announce goes to the same server address that
+// sent the connection id (a tracker ignores an id that arrives from another address).
+AnnounceResult udpTrackerAnnounce(const UdpTrackerAddress& addr,
+                                  const AnnouncerConfig& cfg,
+                                  long long timeoutMs,
+                                  const std::atomic<bool>& stop) {
+    AnnounceResult res;
+    if (!addr.ok) {
+        res.error = "bad udp tracker url";
+        return res;
+    }
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    struct addrinfo* list = nullptr;
+    const std::string portStr = std::to_string(addr.port);
+    if (getaddrinfo(addr.host.c_str(), portStr.c_str(), &hints, &list) != 0 || !list) {
+        res.error = "dns failed";
+        return res;
+    }
+    int tried = 0;
+    for (struct addrinfo* ai = list; ai && tried < 2; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET || !ai->ai_addr) continue;
+        ++tried;
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) {
+            res.error = "socket failed";
+            continue;
+        }
+        setNonBlocking(fd);
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
+            res.error = "connect failed";
+            closeFd(fd);
+            continue;
+        }
+        const unsigned int tx1 = cfg.key ^ static_cast<unsigned int>(nowMs());
+        const std::string connectReq = buildUdpConnectRequest(tx1);
+        if (send(fd, connectReq.data(), connectReq.size(), 0) !=
+            static_cast<ssize_t>(connectReq.size())) {
+            res.error = "send failed";
+            closeFd(fd);
+            continue;
+        }
+        const std::string connectReply = udpReceive(fd, 2048, timeoutMs, &stop);
+        unsigned long long connectionId = 0;
+        if (connectReply.empty()) {
+            res.error = "connect timeout";
+            closeFd(fd);
+            continue;
+        }
+        if (!parseUdpConnectResponse(connectReply, tx1, connectionId)) {
+            res.error = "bad connect response";
+            closeFd(fd);
+            continue;
+        }
+        const unsigned int tx2 = (tx1 * 2654435761u) ^ 0x9E3779B9u;
+        const std::string announce = buildUdpAnnounceRequest(
+            connectionId, tx2, cfg.infoHashHex, cfg.peerId, 16384, kUdpEventStarted, cfg.port, 100,
+            cfg.key);
+        if (send(fd, announce.data(), announce.size(), 0) !=
+            static_cast<ssize_t>(announce.size())) {
+            res.error = "send failed";
+            closeFd(fd);
+            continue;
+        }
+        const std::string reply = udpReceive(fd, 8 * 1024, timeoutMs + 1500, &stop);
+        closeFd(fd);
+        if (reply.empty()) {
+            res.error = "announce timeout";
+            continue;
+        }
+        res = parseUdpTrackerResponse(reply, tx2);
+        break;  // the tracker answered (peers or an error)
+    }
+    freeaddrinfo(list);
+    if (tried == 0) res.error = "no address";
+    return res;
+}
+
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
-                  std::vector<std::pair<std::string, std::string>> trackerUrls) {
+                  std::vector<TrackerTarget> targets,
+                  AnnouncerConfig cfg) {
     // Mark the queue finished on every exit path so the owner can join this thread at once.
     struct FinishGuard {
         const std::shared_ptr<AnnounceQueue>& q;
         ~FinishGuard() { q->finished.store(true); }
     } finishGuard{q};
-    applog::info("torrent", "announcer thread running (" + std::to_string(trackerUrls.size()) + " trackers)");
+    applog::info("torrent", "announcer thread running (" + std::to_string(targets.size()) + " trackers)");
     CurlHttpClient http;
-    std::map<std::string, long long> loggedAt;
-    std::vector<bool> sentStarted(trackerUrls.size(), false);
-    constexpr long long kIntervalMs = 15000;
+
+    struct State {
+        bool sentStarted = false;
+        bool everOk = false;
+        long long nextAtMs = 0;
+        long long lastLogMs = 0;
+    };
+    std::vector<State> states(targets.size());
+
+    constexpr long long kHttpTimeoutMs = 6000;
+    constexpr size_t kHttpMaxBytes = 2 * 1024 * 1024;
+    constexpr long long kUdpTimeoutMs = 2500;
+    constexpr long long kOkRefreshMs = 60000;   // ask a working tracker again after a minute
+    constexpr long long kFailRetryMs = 40000;   // give a failing tracker another chance sooner
+    constexpr long long kLoopBudgetMs = 12000;  // per pass, so dead trackers do not block the rest
+
     while (!q->stop.load()) {
-        const long long started = nowMs();
-        int tried = 0;
-        for (size_t ti = 0; ti < trackerUrls.size(); ++ti) {
+        const long long batchStart = nowMs();
+        bool triedAny = false;
+        for (;;) {
             if (q->stop.load()) return;
-            if (tried >= 4) break;
-            ++tried;
-            const std::string& url = sentStarted[ti] ? trackerUrls[ti].second : trackerUrls[ti].first;
-            sentStarted[ti] = true;
-            const std::string host = applog::urlHost(url);
-            const HttpResponse r = http.get(url, {}, 2500, 2 * 1024 * 1024);
             const long long now = nowMs();
-            const auto it = loggedAt.find(host);
-            const bool mayLog = (it == loggedAt.end() || now - it->second > 60000);
-            if (r.code != 200) {
-                if (mayLog) {
-                    loggedAt[host] = now;
-                    applog::warn("torrent", "tracker " + host + " -> " + describeHttp(r));
+            // The due tracker that has waited longest. All are due at start, so the first
+            // pass asks every tracker that answers quickly.
+            int pick = -1;
+            for (int i = 0; i < static_cast<int>(targets.size()); ++i) {
+                if (states[static_cast<size_t>(i)].nextAtMs > now) continue;
+                if (pick < 0 || states[static_cast<size_t>(i)].nextAtMs <
+                                    states[static_cast<size_t>(pick)].nextAtMs) {
+                    pick = i;
                 }
-                continue;
             }
-            const AnnounceResult ar = parseTrackerResponse(r.body);
-            if (!ar.ok) {
-                if (mayLog) {
-                    loggedAt[host] = now;
-                    applog::warn("torrent", "tracker " + host + " -> " +
-                                              (ar.error.empty() ? std::string("bad response") : ar.error));
+            if (pick < 0) break;
+            if (triedAny && now - batchStart >= kLoopBudgetMs) break;
+            triedAny = true;
+
+            TrackerTarget& t = targets[static_cast<size_t>(pick)];
+            State& st = states[static_cast<size_t>(pick)];
+            AnnounceResult ar;
+            if (t.isUdp) {
+                ar = udpTrackerAnnounce(t.udp, cfg, kUdpTimeoutMs, q->stop);
+            } else {
+                const std::string& url = st.sentStarted ? t.againUrl : t.firstUrl;
+                const HttpResponse r = http.get(url, {}, kHttpTimeoutMs, kHttpMaxBytes);
+                if (r.code == 200 && !r.body.empty()) {
+                    ar = parseTrackerResponse(r.body);
+                } else {
+                    ar.error = (r.code == 200) ? std::string("empty body") : describeHttp(r);
                 }
-                continue;
             }
-            {
-                std::lock_guard<std::mutex> lock(q->mu);
-                q->peers.insert(q->peers.end(), ar.peers.begin(), ar.peers.end());
+            st.sentStarted = true;
+            const long long doneAt = nowMs();
+            const bool logIt = st.lastLogMs == 0 || doneAt - st.lastLogMs > 120000 ||
+                               (!ar.ok && st.everOk);
+            if (ar.ok) {
+                {
+                    std::lock_guard<std::mutex> lock(q->mu);
+                    q->peers.insert(q->peers.end(), ar.peers.begin(), ar.peers.end());
+                }
+                st.nextAtMs = doneAt + kOkRefreshMs;
+                if (logIt) {
+                    std::string msg = "tracker " + trackerLabel(t.url) + ": " +
+                                      std::to_string(ar.peers.size()) + " peers";
+                    if (ar.seeders > 0) msg += ", " + std::to_string(ar.seeders) + " seeds";
+                    msg += ", interval " + std::to_string(ar.intervalSec) + "s";
+                    applog::info("torrent", msg);
+                }
+                st.everOk = true;
+            } else {
+                st.nextAtMs = doneAt + kFailRetryMs;
+                if (logIt) {
+                    applog::warn("torrent", "tracker " + trackerLabel(t.url) + " -> " +
+                                                (ar.error.empty() ? std::string("no peers") : ar.error));
+                }
             }
-            if (mayLog) {
-                loggedAt[host] = now;
-                std::string msg = "tracker " + host + ": " + std::to_string(ar.peers.size()) + " peers";
-                if (ar.seeders > 0) msg += ", " + std::to_string(ar.seeders) + " seeds";
-                msg += ", interval " + std::to_string(ar.intervalSec) + "s";
-                applog::info("torrent", msg);
-            }
+            if (logIt) st.lastLogMs = doneAt;
         }
-        while (!q->stop.load() && nowMs() - started < kIntervalMs) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // Wait until the next tracker is due; poll the stop flag while waiting so a stop
+        // request joins this thread at once.
+        while (!q->stop.load()) {
+            const long long now = nowMs();
+            long long soonest = 0;
+            bool any = false;
+            for (const State& st : states) {
+                if (!any || st.nextAtMs < soonest) {
+                    soonest = st.nextAtMs;
+                    any = true;
+                }
+            }
+            if (!any || soonest <= now) break;
+            const long long wait = soonest - now;
+            std::this_thread::sleep_for(std::chrono::milliseconds(wait < 100 ? wait : 100));
         }
     }
 }
@@ -280,7 +467,7 @@ struct TorrentStream::Impl {
     int localPort = 0;
     CurlHttpClient http;
 
-    std::vector<std::string> trackers;  // http(s) only
+    std::vector<std::string> trackers;  // http(s) and udp
     std::vector<std::pair<std::string, int>> candidates;
     std::map<std::string, long long> triedAt;
     std::set<std::string> plainOnly;  // MSE failed here: dial this peer plain next time
@@ -304,6 +491,7 @@ struct TorrentStream::Impl {
     std::map<int, long long> metaRequestedAt;
 
     // Selected file and piece cache.
+    int preferredFile = -1;  // addon-chosen file (Stremio fileIdx), -1 = auto
     int fileIndex = -1;
     long long fileSize = 0;
     long long fileOffset = 0;
@@ -361,6 +549,7 @@ struct TorrentStream::Impl {
     ~Impl() {
         stopFlag = true;
         if (worker.joinable()) worker.join();
+        reapAnnouncers(true);
     }
 
     void resetSession();
@@ -395,6 +584,7 @@ struct TorrentStream::Impl {
     void scheduleMetadataRequests(long long now);
     void expireMetaRequests(long long now);
     bool checkMetadataReady();
+    int pickInitialFile() const;
     bool setupSelectedFile(int idx);
     std::vector<int> computeWantedPieces();
     bool pieceCanTakePeer(int piece, int cap) const;
@@ -550,19 +740,30 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
         }
     }
 
-    // Built-in public HTTP trackers that still answer. They are always added before the
-    // link's own trackers because many magnets only list dead or UDP-only trackers (the
-    // Switch engine has no UDP tracker client and no DHT).
+    // Built-in public trackers that still answer. They are always added before the link's
+    // own trackers because many magnets only list dead trackers. Both HTTP (announce over
+    // the libcurl client) and UDP (BEP 15) trackers are used; there is still no DHT.
     static const char* const kBuiltinTrackers[] = {
         "http://tracker.opentrackr.org:1337/announce",
         "http://tracker.dler.org:6969/announce",
+        "http://tracker2.dler.org:80/announce",
+        "http://tracker.qu.ax:6969/announce",
+        "http://open.tracker.cl:1337/announce",
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://open.tracker.cl:1337/announce",
+        "udp://tracker.qu.ax:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
     };
     for (const char* bt : kBuiltinTrackers) {
         trackers.push_back(bt);
     }
     for (const std::string& t : info.trackers) {
         const std::string tl = strutil::toLower(strutil::trim(t));
-        if (tl.compare(0, 7, "http://") == 0 || tl.compare(0, 8, "https://") == 0) {
+        if (tl.compare(0, 7, "http://") == 0 || tl.compare(0, 8, "https://") == 0 ||
+            tl.compare(0, 6, "udp://") == 0) {
             const std::string trimmed = strutil::trim(t);
             if (std::find(trackers.begin(), trackers.end(), trimmed) == trackers.end()) {
                 trackers.push_back(trimmed);
@@ -603,19 +804,39 @@ void TorrentStream::Impl::startAnnouncer() {
     reapAnnouncers(true);
     auto q = std::make_shared<AnnounceQueue>();
     announceQ = q;
-    std::vector<std::pair<std::string, std::string>> urls;
+    std::vector<TrackerTarget> targets;
     for (const std::string& tr : trackers) {
+        const std::string lower = strutil::toLower(strutil::trim(tr));
+        if (strutil::startsWith(lower, "udp://")) {
+            const UdpTrackerAddress addr = parseUdpTrackerUrl(tr);
+            if (!addr.ok) continue;
+            TrackerTarget t;
+            t.url = strutil::trim(tr);
+            t.udp = addr;
+            t.isUdp = true;
+            targets.push_back(t);
+            continue;
+        }
         // left=16384 is a small placeholder; trackers only use it for statistics.
         const std::string first = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384,
                                                    "started", 100);
         if (first.empty()) continue;
         const std::string again = buildAnnounceUrl(tr, info.infoHash, peerId, localPort, 16384,
                                                    "", 100);
-        urls.emplace_back(first, again);
+        TrackerTarget t;
+        t.url = strutil::trim(tr);
+        t.firstUrl = first;
+        t.againUrl = again;
+        targets.push_back(t);
     }
-    applog::info("torrent", "starting announcer for " + std::to_string(urls.size()) + " announce URLs");
-    if (urls.empty()) return;
-    announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(urls)));
+    applog::info("torrent", "starting announcer for " + std::to_string(targets.size()) + " trackers");
+    if (targets.empty()) return;
+    AnnouncerConfig cfg;
+    cfg.infoHashHex = info.infoHash;
+    cfg.peerId = peerId;
+    cfg.port = localPort > 0 ? localPort : 6881;
+    cfg.key = static_cast<unsigned int>(nowMs() * 2654435761u) | 1u;
+    announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(targets), cfg));
 }
 
 void TorrentStream::Impl::drainAnnouncedPeers() {
@@ -983,6 +1204,16 @@ bool TorrentStream::Impl::checkMetadataReady() {
         shared.fileCount = static_cast<int>(info.files.size());
     }
     return true;
+}
+
+// File to stream first: the file the addon chose (Stremio fileIdx) when it is in range,
+// else the best video file, else the first file.
+int TorrentStream::Impl::pickInitialFile() const {
+    if (preferredFile >= 0 && preferredFile < static_cast<int>(info.files.size()) &&
+        info.files[static_cast<size_t>(preferredFile)].length > 0) {
+        return preferredFile;
+    }
+    return info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
 }
 
 bool TorrentStream::Impl::setupSelectedFile(int idx) {
@@ -1856,7 +2087,7 @@ void TorrentStream::Impl::run(const std::string& input) {
 
     metaDone = (info.pieceLength > 0);
     if (metaDone) {
-        const int pick = info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
+        const int pick = pickInitialFile();
         if (!setupSelectedFile(pick)) {
             fail("No playable file in torrent");
             cleanup();
@@ -2067,7 +2298,7 @@ void TorrentStream::Impl::run(const std::string& input) {
             expireMetaRequests(now);
             if (checkMetadataReady()) {
                 metaDone = true;
-                const int pick = info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
+                const int pick = pickInitialFile();
                 if (!setupSelectedFile(pick)) {
                     fail("No playable file in torrent");
                     break;
@@ -2112,7 +2343,7 @@ TorrentStream::~TorrentStream() {
     stop();
 }
 
-bool TorrentStream::start(const std::string& magnetOrTorrentUrl, std::string& err) {
+bool TorrentStream::start(const std::string& magnetOrTorrentUrl, int preferredFileIndex, std::string& err) {
     stop();
     const std::string input = strutil::trim(magnetOrTorrentUrl);
     if (input.empty()) {
@@ -2141,6 +2372,7 @@ bool TorrentStream::start(const std::string& magnetOrTorrentUrl, std::string& er
         impl_->pendingSelectFile = -1;
         impl_->selectRequested = false;
     }
+    impl_->preferredFile = preferredFileIndex;
     impl_->stopFlag = false;
     impl_->activeFlag = true;
     impl_->worker = std::thread([this, input]() { impl_->run(input); });

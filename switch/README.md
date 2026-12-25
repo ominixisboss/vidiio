@@ -40,20 +40,23 @@ What it does:
   torrents, then unverified, then dead.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
-  If a stream loads but shows no picture for 12 seconds, the player logs it and retries the
-  same position with software decoding. If there still is no picture, it shows a clear
-  error instead of a black screen.
+  The player uses FFmpeg's demuxers and decoders, so MKV, MP4, AVI, MOV, MPEG-TS, FLV,
+  WMV and other FFmpeg formats load and play. If a stream loads but shows no picture
+  (15 seconds for a direct link, 45 seconds for a torrent stream), the player logs it and
+  retries the same position with software decoding. If there still is no picture after 60
+  more seconds, it shows a clear error instead of a black screen.
 - **Downloads**: press **X** on a direct source to download it to
   `sdmc:/switch/vidiio_downloads/`. Library > Downloads shows progress, pause/resume
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
 - **Torrents**: magnet links from Torrentio (and other addons) stream inside the NRO. The
-  torrent engine connects to HTTP(S) trackers (MSE/PE protocol encryption with plaintext
-  fallback, BEP 9 metadata), picks
-  the largest video file, verifies every piece, and serves it to mpv through a local HTTP
-  Range server on `127.0.0.1`. The player screen shows phase, peers, percent and speed.
-  There is no DHT, no UDP tracker and no uTP.
+  torrent engine connects to HTTP(S) and UDP (BEP 15) trackers (MSE/PE protocol encryption
+  with plaintext fallback, BEP 9 metadata), asks every tracker in turn, uses the addon's
+  file index (`fileIdx`) when it sends one and otherwise picks the best video file,
+  verifies every piece, and serves it to mpv through a local HTTP Range server on
+  `127.0.0.1`. The player screen shows phase, peers, percent and speed. There is no DHT
+  and no uTP.
 - **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
   addons (OpenSubtitles v3, SubSource). The best English add-on track is selected
   automatically; when the addons offer none, the best embedded English track is selected.
@@ -250,15 +253,15 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 ## Limitations
 
-- Torrent streaming uses HTTP(S) trackers only (no DHT, no UDP trackers, no uTP). Outgoing
+- Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers (no DHT, no uTP). Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
-  not accept it; incoming encrypted connections are not accepted. A magnet with only UDP
-  trackers will not find peers. The cache is in
+  not accept it; incoming encrypted connections are not accepted. The cache is in
   RAM (64 MB, or four pieces when pieces are larger); seeking far outside the downloaded
   range waits for new pieces.
-- The torrent file picker takes the best video file automatically; there is no file list
-  to choose another file while playing.
-- Multi-file anime torrents with several episodes in one torrent play the largest file.
+- The torrent file is chosen automatically: the addon's file index (`fileIdx`) when the
+  addon sends one, otherwise the best video file. There is no file list to choose another
+  file while playing; multi-file torrents without a file index play the largest video
+  file.
 - HLS (`.m3u8`) streams and torrents cannot be downloaded (they play directly).
 - Keyboard: the Switch system keyboard (`swkbd`) is tried first; if it fails, the in-app
   on-screen keyboard takes over. The log shows the `swkbdShow` return code and which

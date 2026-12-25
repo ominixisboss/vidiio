@@ -14,7 +14,9 @@ namespace {
 
 using nlohmann::json;
 
-const char* const kVideoExts[] = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts"};
+const char* const kVideoExts[] = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts",
+                                  ".m2ts", ".mts", ".mpg", ".mpeg", ".vob", ".flv", ".wmv",
+                                  ".asf", ".ogv", ".3gp", ".rmvb", ".divx", ".f4v"};
 constexpr size_t kMaxStemLen = 80;
 constexpr const char* kDot = " \xC2\xB7 ";  // UTF-8 middle dot, same separator the UI uses
 

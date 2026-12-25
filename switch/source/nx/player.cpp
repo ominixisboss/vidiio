@@ -380,7 +380,9 @@ bool Player::init(int width, int height) {
         setOpt(impl->mpv, "sws-scaler", "bilinear");
         setOpt(impl->mpv, "sws-fast", "yes");
         setOpt(impl->mpv, "video-timing-offset", "0");
-        setOpt(impl->mpv, "demuxer-lavf-analyzeduration", "0.4");
+        // Give the lavf demuxer more than a fraction of a second to recognise a container and
+        // its codecs (MKV, AVI, MPEG-TS, FLV, WMV): 0.4 s was too short for some streams.
+        setOpt(impl->mpv, "demuxer-lavf-analyzeduration", "1.5");
         setOpt(impl->mpv, "demuxer-lavf-probescore", "24");
         setOpt(impl->mpv, "sub-auto", "no");
         const bool haveSubFont = ensureSubFont();
@@ -647,9 +649,11 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
     if (!impl->haveFrame && impl->lastError.empty() && !impl->eof && !paused && impl->hasLoad) {
         const double waited =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - impl->loadedAt).count();
-        // Software decode can be slow (high-bitrate HEVC on a loaded CPU), so the
-        // retry gets a longer grace period than the hardware decode attempt.
-        const double limit = (impl->stallRetries >= 1 || isLocalTorrentUrl(impl->loadUrl)) ? 30.0 : 12.0;
+        // Software decode can be slow (high-bitrate HEVC/AV1 on a loaded CPU) and a local
+        // torrent stream first has to fetch a whole piece, so the retry gets the longest
+        // grace period and a torrent stream gets more time than a direct link.
+        const bool localTorrent = isLocalTorrentUrl(impl->loadUrl);
+        const double limit = impl->stallRetries >= 1 ? 60.0 : (localTorrent ? 45.0 : 15.0);
         if (waited > limit && (impl->logFileInfo || getDouble(impl->mpv, "duration") > 0.0)) {
             if (impl->stallRetries < 1 && hasVideoTrack(impl->mpv)) {
                 const std::string hw = getString(impl->mpv, "hwdec-current");

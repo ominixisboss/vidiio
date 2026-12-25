@@ -196,6 +196,50 @@ std::string buildAnnounceUrl(const std::string& trackerUrl,
                              int numwant = 50);
 
 // ---------------------------------------------------------------------------
+// UDP trackers (BEP 15)
+// ---------------------------------------------------------------------------
+
+// Announce event values of a UDP tracker request.
+constexpr int kUdpEventNone = 0;
+constexpr int kUdpEventCompleted = 1;
+constexpr int kUdpEventStarted = 2;
+constexpr int kUdpEventStopped = 3;
+
+struct UdpTrackerAddress {
+    std::string host;  // lower-case host name or IPv4 literal
+    int port = 0;
+    bool ok = false;
+};
+
+// Parse "udp://host:port/announce". Port 80 when the URL gives none; IPv6 is not supported.
+UdpTrackerAddress parseUdpTrackerUrl(const std::string& url);
+
+// 16-byte connect request: protocol id 0x41727101980, action 0, transaction id.
+std::string buildUdpConnectRequest(unsigned int transactionId);
+
+// Parse a connect response (16 bytes: action 0, transaction id, 64-bit connection id).
+// Returns false on a short reply, another action or a transaction id mismatch.
+bool parseUdpConnectResponse(const std::string& data,
+                             unsigned int transactionId,
+                             unsigned long long& connectionIdOut);
+
+// 98-byte announce request: connection id, action 1, transaction id, info hash (20),
+// peer id (20), downloaded, left, uploaded, event, IP (0), key, numwant (-1..200), port.
+std::string buildUdpAnnounceRequest(unsigned long long connectionId,
+                                    unsigned int transactionId,
+                                    const std::string& infoHashHex,
+                                    const std::string& peerId,
+                                    long long left,
+                                    int event,
+                                    int port,
+                                    int numwant,
+                                    unsigned int key);
+
+// Parse an announce response: action 1, transaction id, interval, leechers, seeders, then
+// compact IPv4 peers (6 bytes each). Action 3 (error) fills error with the tracker message.
+AnnounceResult parseUdpTrackerResponse(const std::string& data, unsigned int transactionId);
+
+// ---------------------------------------------------------------------------
 // HTTP Range helpers (local streaming server)
 // ---------------------------------------------------------------------------
 
@@ -226,6 +270,7 @@ std::string buildHttpFullResponseHeaders(long long totalSize,
 std::string buildHttpErrorResponse(int code, const std::string& reason, const std::string& body);
 
 // "video/mp4", "video/webm", "video/x-matroska", ... based on the path extension.
+// Any other extension gives "application/octet-stream".
 std::string guessVideoContentType(const std::string& path);
 
 // ---------------------------------------------------------------------------

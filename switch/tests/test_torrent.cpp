@@ -368,6 +368,15 @@ static void testMultiFileAndPicker() {
     // Case-insensitive extension.
     a = {mk("MOVIE.MKV", 5000000), mk("other.txt", 9)};
     CHECK_EQ_INT(pickVideoFile(a), 0);
+    // More container types count as video (MPEG-TS/M2TS, FLV, MPG, RMVB...).
+    a = {mk("Show.S01E01.m2ts", 4000000000LL), mk("Show.S01E01.nfo", 5000)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    a = {mk("clip.flv", 90000000), mk("clip.mpg", 30000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    a = {mk("Movie.rmvb", 80000000), mk("Movie.srt", 900)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
+    a = {mk("Disc.vob", 80000000), mk("Disc.asf", 70000000)};
+    CHECK_EQ_INT(pickVideoFile(a), 0);
 
     // Mapping: selected file is #2 (mp4, offset 90,000,000, length 40,000,000).
     long long start = filePieceStart(t, 2);
@@ -645,6 +654,109 @@ static void testTrackers() {
     CHECK_EQ_STR(buildAnnounceUrl("", hashHex, peerId, 1, 1), "");
 }
 
+static std::string hexBytes(const std::string& hex) {
+    auto val = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+    };
+    std::string out;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<char>((val(hex[i]) << 4) | val(hex[i + 1])));
+    }
+    return out;
+}
+
+static void testUdpTracker() {
+    std::printf("[test] udp tracker (BEP 15)\n");
+    // Tracker URL parsing: udp://host:port/path, default port 80.
+    UdpTrackerAddress a = parseUdpTrackerUrl("udp://tracker.opentrackr.org:1337/announce");
+    CHECK(a.ok);
+    CHECK_EQ_STR(a.host, "tracker.opentrackr.org");
+    CHECK_EQ_INT(a.port, 1337);
+    a = parseUdpTrackerUrl(" UDP://Open.Stealth.si/announce ");
+    CHECK(a.ok);
+    CHECK_EQ_STR(a.host, "open.stealth.si");
+    CHECK_EQ_INT(a.port, 80);
+    a = parseUdpTrackerUrl("udp://1.2.3.4:6969");
+    CHECK(a.ok);
+    CHECK_EQ_STR(a.host, "1.2.3.4");
+    CHECK_EQ_INT(a.port, 6969);
+    CHECK(!parseUdpTrackerUrl("http://tracker.example/announce").ok);
+    CHECK(!parseUdpTrackerUrl("udp://tracker.example:0/announce").ok);
+    CHECK(!parseUdpTrackerUrl("udp://tracker.example:70000/announce").ok);
+    CHECK(!parseUdpTrackerUrl("udp://tracker.example:abc/announce").ok);
+    CHECK(!parseUdpTrackerUrl("udp:///announce").ok);
+    CHECK(!parseUdpTrackerUrl("udp://[::1]:80/announce").ok);
+    CHECK(!parseUdpTrackerUrl("").ok);
+
+    // Connect request bytes: protocol magic 0x41727101980, action 0, transaction id.
+    CHECK_EQ_STR(bytesToHex(buildUdpConnectRequest(0x11223344u)),
+                 "00000417271019800000000011223344");
+
+    // Connect response: action 0, transaction id, 64-bit connection id.
+    const std::string connResp = hexBytes("00000000112233440102030405060708");
+    unsigned long long connId = 0;
+    CHECK(parseUdpConnectResponse(connResp, 0x11223344u, connId));
+    CHECK(connId == 0x0102030405060708ULL);
+    CHECK(!parseUdpConnectResponse(connResp, 0x11223345u, connId));
+    CHECK(!parseUdpConnectResponse(connResp.substr(0, 15), 0x11223344u, connId));
+    CHECK(!parseUdpConnectResponse(hexBytes("00000003112233440102030405060708"), 0x11223344u, connId));
+    CHECK(!parseUdpConnectResponse(hexBytes("00000001112233440102030405060708"), 0x11223344u, connId));
+
+    // Announce request bytes: 98 bytes with the fields in BEP 15 order.
+    const std::string hashHex = "0123456789abcdef0123456789abcdef01234567";
+    const std::string peerId = "-VD0001-abcdefghijkl";
+    const std::string ann = buildUdpAnnounceRequest(0x0102030405060708ULL, 0x55667788u, hashHex,
+                                                    peerId, 16384, kUdpEventStarted, 18765, 100,
+                                                    0xaabbccddU);
+    CHECK_EQ_INT(ann.size(), 98);
+    const std::string expectedAnn =
+        "0102030405060708" "00000001" "55667788" "0123456789abcdef0123456789abcdef01234567"
+        "2d5644303030312d6162636465666768696a6b6c"
+        "0000000000000000" "0000000000004000" "0000000000000000"
+        "00000002" "00000000" "aabbccdd" "00000064" "494d";
+    CHECK_EQ_STR(bytesToHex(ann), expectedAnn);
+    // Bad input is made safe instead of producing a short packet.
+    const std::string odd = buildUdpAnnounceRequest(1, 2, "xyz", "short", -5, 99, 0, 5000, 7);
+    CHECK_EQ_INT(odd.size(), 98);
+    CHECK_EQ_STR(bytesToHex(odd.substr(16, 20)), std::string(40, '0'));  // empty hash
+    CHECK_EQ_INT(static_cast<unsigned char>(odd[80]), 0);               // bad event -> none
+    CHECK_EQ_STR(bytesToHex(odd.substr(92, 4)), "000000c8");           // numwant 5000 -> 200
+    CHECK_EQ_INT(static_cast<unsigned char>(odd[96]), 0x1A);            // bad port -> 6881
+    CHECK_EQ_INT(static_cast<unsigned char>(odd[97]), 0xE1);
+
+    // Announce response: action 1, tx, interval, leechers, seeders, compact peers.
+    const std::string resp =
+        hexBytes("0000000155667788000007080000000300000005" "010203041ae1c0a801090050");
+    AnnounceResult ar = parseUdpTrackerResponse(resp, 0x55667788u);
+    CHECK(ar.ok);
+    CHECK_EQ_INT(ar.intervalSec, 1800);
+    CHECK_EQ_INT(ar.leechers, 3);
+    CHECK_EQ_INT(ar.seeders, 5);
+    CHECK_EQ_INT(ar.peers.size(), 2);
+    if (ar.peers.size() == 2) {
+        CHECK_EQ_STR(ar.peers[0].first, "1.2.3.4");
+        CHECK_EQ_INT(ar.peers[0].second, 6881);
+        CHECK_EQ_STR(ar.peers[1].first, "192.168.1.9");
+        CHECK_EQ_INT(ar.peers[1].second, 80);
+    }
+    // Interval is clamped, and bad replies are rejected.
+    const std::string shortInterval = hexBytes("0000000155667788000000010000000000000000");
+    CHECK_EQ_INT(parseUdpTrackerResponse(shortInterval, 0x55667788u).intervalSec, 60);
+    CHECK(!parseUdpTrackerResponse(resp, 0x55667789u).ok);
+    const AnnounceResult err =
+        parseUdpTrackerResponse(hexBytes("0000000355667788") + std::string("unregistered"),
+                                0x55667788u);
+    CHECK(!err.ok);
+    CHECK_EQ_STR(err.error, "unregistered");
+    CHECK(!parseUdpTrackerResponse("", 0x55667788u).ok);
+    CHECK(!parseUdpTrackerResponse(resp.substr(0, 19), 0x55667788u).ok);
+    CHECK(!parseUdpTrackerResponse(hexBytes("0000000255667788000007080000000300000005"),
+                                   0x55667788u).ok);
+}
+
 // ---------------------------------------------------------------------------
 // HTTP Range helpers
 // ---------------------------------------------------------------------------
@@ -732,6 +844,14 @@ static void testHttpHelpers() {
     CHECK_EQ_STR(guessVideoContentType("episode.mov"), "video/quicktime");
     CHECK_EQ_STR(guessVideoContentType("episode.avi"), "video/x-msvideo");
     CHECK_EQ_STR(guessVideoContentType("episode.ts"), "video/mp2t");
+    CHECK_EQ_STR(guessVideoContentType("episode.m2ts"), "video/mp2t");
+    CHECK_EQ_STR(guessVideoContentType("episode.mts"), "video/mp2t");
+    CHECK_EQ_STR(guessVideoContentType("episode.flv"), "video/x-flv");
+    CHECK_EQ_STR(guessVideoContentType("episode.wmv"), "video/x-ms-wmv");
+    CHECK_EQ_STR(guessVideoContentType("episode.asf"), "video/x-ms-wmv");
+    CHECK_EQ_STR(guessVideoContentType("episode.3gp"), "video/3gpp");
+    CHECK_EQ_STR(guessVideoContentType("episode.ogv"), "video/ogg");
+    CHECK_EQ_STR(guessVideoContentType("episode.rmvb"), "application/vnd.rn-realmedia-vbr");
     CHECK_EQ_STR(guessVideoContentType("notes.txt"), "application/octet-stream");
     CHECK_EQ_STR(guessVideoContentType(""), "application/octet-stream");
 }
@@ -1451,6 +1571,7 @@ int main() {
     testMultiFileAndPicker();
     testMagnetAndMetadata();
     testTrackers();
+    testUdpTracker();
     testHttpHelpers();
     testBep9();
     testPeerWire();

@@ -85,6 +85,7 @@ struct StreamSource {
     bool isM3u8 = false;
     bool isTorrent = false;
     int seeders = -1;        // -1 when unknown
+    int fileIndex = -1;      // file the addon chose inside a torrent (Stremio fileIdx), -1 = auto
     std::vector<Header> headers;
     SourceHealth health;
 };

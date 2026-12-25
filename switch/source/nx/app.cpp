@@ -2290,7 +2290,8 @@ void App::Impl::refreshDownloads() {
 
 void App::Impl::beginPlayTorrent(const StreamSource& src) {
     applog::info("play", "start torrent: " + src.serverName + " | addon=" + src.sourceName +
-                             " | quality=" + src.quality + " | seeders=" + std::to_string(src.seeders));
+                             " | quality=" + src.quality + " | seeders=" + std::to_string(src.seeders) +
+                             " | fileIdx=" + std::to_string(src.fileIndex));
     stopTorrent();
     playerReturn = Screen::Sources;
     if (!playerReady) {
@@ -2328,7 +2329,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     skipIntro.reset();
     startSubtitles();
     std::string err;
-    if (!TorrentStream::instance().start(src.url, err)) {
+    if (!TorrentStream::instance().start(src.url, src.fileIndex, err)) {
         playerError = "Torrent failed: " + (err.empty() ? std::string("could not start") : err);
         applog::error("play", "torrent start failed: " + err);
         screen = Screen::Player;
