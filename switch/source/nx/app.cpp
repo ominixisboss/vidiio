@@ -3788,7 +3788,7 @@ void App::Impl::renderBrowse(int kind) {
         drawHint(listHint);
         return;
     }
-    std::lock_guard<std::mutex> lk(st->m);
+    std::unique_lock<std::mutex> lk(st->m);
     if (st->loading) {
         ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
         drawHint(listHint);
@@ -3841,7 +3841,7 @@ void App::Impl::renderAnime() {
         drawHint(listHint);
         return;
     }
-    std::lock_guard<std::mutex> lk(st->m);
+    std::unique_lock<std::mutex> lk(st->m);
     if (st->loading) {
         ui.textCenter("Loading anime...", kScreenW / 2, 330, colors::textDim, 26);
         drawHint(listHint);
@@ -4034,7 +4034,9 @@ void App::Impl::renderSearch() {
                 kScreenW - 56 - 70 - 210, 20, hasQuery),
             74, 82, hasQuery ? colors::text : colors::textDim, 20, hasQuery);
     ui.textRight("A / X  Search", kScreenW - 48, 84, colors::textDim, 16);
-    drawChips(kSearchFilters, searchFilter, 118, searchChipFocus, TA_SearchFilter);
+    std::vector<std::string> filterLabels;
+    for (int i = 0; i < kSearchFilterCount; ++i) filterLabels.push_back(kSearchFilters[i]);
+    drawChips(filterLabels, searchFilter, 118, searchChipFocus, TA_SearchFilter);
 
     std::shared_ptr<SearchState> st = searchState;
     if (!st) {
