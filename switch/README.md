@@ -63,9 +63,11 @@ What it does:
   file index (`fileIdx`) when it sends one and otherwise picks the best video file.
   Before playback starts, a file picker appears for multi-file torrents: choose any video
   file with Up/Down and A (the addon's file or the best video is selected first), or press
-  B to cancel. The engine verifies every piece and serves the file to mpv through a local
-  HTTP Range server on `127.0.0.1`. The player screen shows phase, peers, percent and
-  speed. There is no DHT and no uTP.
+  B to cancel. While a torrent video is playing, press **ZR** (or tap **Files** in the top
+  bar) to open the same list and switch to another file without going back to Sources; the
+  new file starts from the beginning. The engine verifies every piece and serves the file
+  to mpv through a local HTTP Range server on `127.0.0.1`. The player screen shows phase,
+  peers, percent and speed. There is no DHT and no uTP.
 - **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
   addons (OpenSubtitles v3, SubSource). The best English add-on track is selected
   automatically; when the addons offer none, the best embedded English track is selected.
@@ -136,12 +138,13 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Player | RB | Play the next episode now |
 | Player | Y | Show or hide the controls overlay (dismisses Up Next while shown) |
 | Player | Minus | Lock the screen (playback continues) |
+| Player | ZR (or ZL) | Open the torrent file list (multi-file torrents): switch to another video while playing |
 | Player (locked) | Hold A or hold touch | Unlock after 1.5 seconds |
 | Player (torrent file picker) | Up / Down | Move through the video files in the torrent (hold to repeat) |
-| Player (torrent file picker) | A | Play the selected file |
-| Player (torrent file picker) | B | Cancel and go back |
-| Player (torrent file picker) | Touch | Tap a file to play it, tap Cancel to go back |
-| Player | Touch | Tap to show/hide controls; round buttons for Back, -10 s, Play/Pause, +10 s, CC, Lock; swipe left/right to seek 10 s |
+| Player (torrent file picker) | A | Play the selected file (before playback) or switch to it (while playing) |
+| Player (torrent file picker) | B | Cancel and go back (before playback) or close the list and keep playing (while playing) |
+| Player (torrent file picker) | Touch | Tap a file to play or switch to it, tap Cancel to go back or close |
+| Player | Touch | Tap to show/hide controls; round buttons for Back, -10 s, Play/Pause, +10 s, CC, Lock; Files button opens the torrent file list; swipe left/right to seek 10 s |
 | Player | Left / Right | Seek back / forward 10 seconds |
 | Player | Up / Down | Volume up / down |
 | Player | Start (+) | Quit the app (also works on every other screen) |
@@ -275,10 +278,11 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   not accept it; incoming encrypted connections are not accepted. The cache is in
   RAM (64 MB, or four pieces when pieces are larger); seeking far outside the downloaded
   range waits for new pieces.
-- For multi-file torrents the file picker opens once the metadata arrives. The addon's
-  file index (`fileIdx`) or the best video file is selected first and the list shows every
-  video file in the torrent. There is no way to switch files while a stream is already
-  playing: go back to Sources and play the torrent again to pick another file.
+- For multi-file torrents the file picker opens once the metadata arrives, and it can be
+  opened again while playing with **ZR** or the **Files** button. The addon's file index
+  (`fileIdx`) or the best video file is selected first and the list shows every video file
+  in the torrent. A switch while playing starts the chosen file from the beginning and
+  keeps the selected addon subtitle.
 - HLS (`.m3u8`) streams and torrents cannot be downloaded (they play directly).
 - Keyboard: the Switch system keyboard (`swkbd`) is tried first; if it fails, the in-app
   on-screen keyboard takes over. The log shows the `swkbdShow` return code and which

@@ -130,6 +130,7 @@ enum TouchAction : int {
     TA_PlayerPlay,
     TA_PlayerBack,
     TA_PlayerSubtitles,
+    TA_PlayerFiles,
     TA_PlayerLock,
     TA_PlayerBack10,
     TA_PlayerFwd10,
@@ -482,6 +483,7 @@ struct App::Impl {
     std::array<bool, 32> prevBtn{};
     SDL_GameController* rawPad = nullptr;  // pad whose raw joystick buttons were last logged
     std::array<bool, 16> prevRawBtn{};
+    bool prevTriggerDown = false;  // ZL/ZR trigger state for edge detection
     int lastDirX = 0;
     int lastDirY = 0;
     float holdY = 0.0f;
@@ -634,6 +636,10 @@ struct App::Impl {
     int torrentSwitchTo = -1;          // file index the engine is switching to, -1 = none
     float torrentSwitchTick = 0.0f;    // seconds spent waiting for the switch
     std::vector<TorrentStream::FileEntry> torrentPickFiles;
+    bool torrentPickInPlayback = false;  // picker opened while playing: A switches, B closes
+    int torrentPickCurrent = -1;         // file index playing when the picker opened, -1 = none
+    bool torrentHasMultiFiles = false;   // the current torrent has 2+ playable files
+    std::string torrentSwitchName;       // file name to show after a switch while playing
 
     // Input
     float inputLockTimer = 0.0f;  // ignore buttons right after the on-screen keyboard closes
@@ -724,6 +730,7 @@ struct App::Impl {
     void openTorrentPicker(const std::vector<TorrentStream::FileEntry>& files, int defaultFileIndex);
     void confirmTorrentFile(int pickIndex);
     void cancelTorrentPlayback();
+    void openTorrentPickerInPlayback();
     void beginPlayLocal(const std::string& path, const std::string& title);
     void stopTorrent();
     void refreshDownloads();
@@ -2107,7 +2114,20 @@ void App::Impl::handleTap(float tx, float ty) {
                 }
                 return;
             case TA_TorrentFileCancel:
-                if (screen == Screen::Player && torrentPickOpen) cancelTorrentPlayback();
+                if (screen == Screen::Player && torrentPickOpen) {
+                    if (torrentPickInPlayback) {
+                        torrentPickOpen = false;
+                        torrentPickInPlayback = false;
+                        applog::info("torrent", "file picker closed");
+                    } else {
+                        cancelTorrentPlayback();
+                    }
+                }
+                return;
+            case TA_PlayerFiles:
+                if (screen == Screen::Player && torrentActive && torrentLoaded && !torrentPickOpen) {
+                    openTorrentPickerInPlayback();
+                }
                 return;
             case TA_PlayerToggleHud:
                 if (subMenuOpen) {
@@ -2186,7 +2206,7 @@ void App::Impl::handleTap(float tx, float ty) {
 void App::Impl::applySwipe(int sx, int sy) {
     if (oskOpen) return;
     if (screen == Screen::Player) {
-        if (playerLocked || subMenuOpen) return;
+        if (playerLocked || subMenuOpen || torrentPickOpen) return;
         if (sx != 0) {
             player.seekRelative(sx > 0 ? 10.0 : -10.0);
             showHud = true;
@@ -2410,8 +2430,12 @@ void App::Impl::beginPlay(const StreamSource& src) {
 void App::Impl::stopTorrent() {
     torrentPickOpen = false;
     torrentPickResolved = false;
+    torrentPickInPlayback = false;
+    torrentPickCurrent = -1;
+    torrentHasMultiFiles = false;
     torrentPickFiles.clear();
     torrentSwitchTo = -1;
+    torrentSwitchName.clear();
     if (!torrentActive && !torrentLoaded) return;
     TorrentStream::instance().stop();
     torrentActive = false;
@@ -2430,7 +2454,9 @@ void App::Impl::openTorrentPicker(const std::vector<TorrentStream::FileEntry>& f
             break;
         }
     }
-    torrentPickScroll = 0;
+    // Keep the selected row visible: put it in the middle of the list when possible.
+    const int maxScroll = std::max(0, static_cast<int>(torrentPickFiles.size()) - kRowsTorrentFiles);
+    torrentPickScroll = std::max(0, std::min(torrentPickSel - kRowsTorrentFiles / 2, maxScroll));
     applog::info("torrent", "file picker: " + std::to_string(torrentPickFiles.size()) +
                                 " video files, default index " + std::to_string(defaultFileIndex));
 }
@@ -2439,9 +2465,46 @@ void App::Impl::confirmTorrentFile(int pickIndex) {
     if (!torrentPickOpen) return;
     if (pickIndex < 0 || pickIndex >= static_cast<int>(torrentPickFiles.size())) return;
     const TorrentStream::FileEntry picked = torrentPickFiles[static_cast<size_t>(pickIndex)];
+    const bool inPlayback = torrentPickInPlayback;
     torrentPickOpen = false;
+    torrentPickInPlayback = false;
+    const size_t slash = picked.path.find_last_of('/');
+    const std::string baseName = slash == std::string::npos ? picked.path : picked.path.substr(slash + 1);
+    if (inPlayback) {
+        const int cur = torrentPickCurrent;
+        torrentPickCurrent = -1;
+        if (picked.index == cur) {
+            applog::info("torrent", "file picker: kept playing file " + std::to_string(picked.index));
+            return;
+        }
+        if (!TorrentStream::instance().selectFile(picked.index)) {
+            applog::warn("torrent", "file picker: selectFile refused for file " + std::to_string(picked.index));
+            hudNotice = "Could not switch file";
+            hudNoticeTimer = 2.5f;
+            return;
+        }
+        // Stop mpv on the old file. The update loop loads the stream again once the engine
+        // serves the chosen file (same local URL, new file behind it).
+        upNext.stop();
+        upNextStarted = false;
+        skipIntro.reset();
+        eofTimer = 0.0f;
+        subMenuOpen = false;
+        player.stop();
+        torrentLoaded = false;
+        torrentPickResolved = true;
+        torrentSwitchTo = picked.index;
+        torrentSwitchTick = 0.0f;
+        torrentSwitchName = baseName;
+        hudNotice = "Switching file...";
+        hudNoticeTimer = 2.5f;
+        applog::info("torrent", "file picker: switching to file " + std::to_string(picked.index) + " (" +
+                                    picked.path + ", " + std::to_string(picked.size) + " bytes)");
+        return;
+    }
     torrentPickResolved = true;
     torrentSwitchTo = -1;
+    torrentSwitchName.clear();
     if (picked.index != torrentPickDefault) {
         if (TorrentStream::instance().selectFile(picked.index)) {
             torrentSwitchTo = picked.index;
@@ -2456,10 +2519,32 @@ void App::Impl::confirmTorrentFile(int pickIndex) {
                                 ", " + std::to_string(picked.size) + " bytes)");
 }
 
+// Open the file picker while a torrent video is playing (ZR or the Files button).
+void App::Impl::openTorrentPickerInPlayback() {
+    if (!torrentActive || !torrentLoaded) return;
+    const std::vector<TorrentStream::FileEntry> all = TorrentStream::instance().files();
+    const std::vector<TorrentStream::FileEntry> playable = torrentPlayableFiles(all);
+    if (playable.size() <= 1) {
+        hudNotice = "This torrent has one video file";
+        hudNoticeTimer = 2.5f;
+        return;
+    }
+    const TorrentStream::Status ts = TorrentStream::instance().status();
+    const int cur = ts.fileIndex;
+    openTorrentPicker(playable, cur);
+    torrentPickInPlayback = true;
+    torrentPickCurrent = cur;
+    subMenuOpen = false;
+    showHud = true;
+    applog::info("torrent", "file picker opened during playback (current file " + std::to_string(cur) + ")");
+}
+
 void App::Impl::cancelTorrentPlayback() {
     applog::info("torrent", "file picker: cancelled");
     torrentPickOpen = false;
     torrentPickResolved = false;
+    torrentPickInPlayback = false;
+    torrentPickCurrent = -1;
     torrentSwitchTo = -1;
     playerLocked = false;
     unlockHold = 0.0f;
@@ -2530,6 +2615,10 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     torrentPickScroll = 0;
     torrentPickDefault = -1;
     torrentSwitchTo = -1;
+    torrentPickInPlayback = false;
+    torrentPickCurrent = -1;
+    torrentHasMultiFiles = false;
+    torrentSwitchName.clear();
     torrentPickFiles.clear();
     hudNotice = "Connecting to torrent peers...";
     hudNoticeTimer = 6.0f;
@@ -3049,6 +3138,11 @@ void App::Impl::update(float dt) {
     bool y = pressed(SDL_CONTROLLER_BUTTON_X);   // physical Y: secondary action
     const bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
     const bool minus = pressed(SDL_CONTROLLER_BUTTON_BACK);  // physical Minus button
+    // ZL/ZR are trigger axes on Switch: read both trigger axes and make one edge per press.
+    const bool triggerDown = pad && (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000 ||
+                                     SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000);
+    const bool zr = triggerDown && !prevTriggerDown;
+    prevTriggerDown = triggerDown;
     bool lb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
     bool rb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
 
@@ -3886,6 +3980,7 @@ void App::Impl::update(float dt) {
                         const std::vector<TorrentStream::FileEntry> all = TorrentStream::instance().files();
                         const std::vector<TorrentStream::FileEntry> playable = torrentPlayableFiles(all);
                         if (!playable.empty()) {
+                            torrentHasMultiFiles = playable.size() > 1;
                             if (playable.size() <= 1) {
                                 torrentPickResolved = true;
                                 torrentPickOpen = false;
@@ -3914,6 +4009,7 @@ void App::Impl::update(float dt) {
                         if (ts.fileIndex == torrentSwitchTo || torrentSwitchTick > 3.0f) {
                             if (ts.fileIndex != torrentSwitchTo) {
                                 applog::warn("torrent", "file switch did not arrive in time; using current file");
+                                torrentSwitchName.clear();
                             }
                             torrentSwitchTo = -1;
                         }
@@ -3928,13 +4024,47 @@ void App::Impl::update(float dt) {
                             } else {
                                 applog::info("torrent", "playing " + url + " | " + ts.name + " | " +
                                                            std::to_string(ts.totalBytes / (1024 * 1024)) + " MB");
-                                hudNotice = "Torrent stream ready: " + ts.name;
+                                if (!torrentSwitchName.empty()) {
+                                    // File switched while playing: mpv now plays the new file from
+                                    // the start. Read its embedded tracks again and re-add the
+                                    // addon subtitle that was selected.
+                                    hudNotice = "Now playing: " + torrentSwitchName;
+                                    torrentSwitchName.clear();
+                                    embeddedSynced = false;
+                                    embeddedSubs.clear();
+                                    embeddedSubId = -1;
+                                    subtitleApplyAttempts = 0;
+                                    eofTimer = 0.0f;
+                                    if (subtitleIndex >= 0) applySubtitle(subtitleIndex);
+                                } else {
+                                    hudNotice = "Torrent stream ready: " + ts.name;
+                                }
                                 hudNoticeTimer = 4.0f;
                             }
                         }
                     }
                 }
                 if (!playerError.empty()) break;
+            }
+
+            // File picker opened during torrent playback: Up/Down + A switches the file in
+            // place, B (or X) closes the picker and keeps the current video playing.
+            if (torrentActive && torrentLoaded && torrentPickOpen) {
+                const int count = static_cast<int>(torrentPickFiles.size());
+                if (count <= 0) {
+                    torrentPickOpen = false;
+                    torrentPickInPlayback = false;
+                } else {
+                    moveSel(torrentPickSel, torrentPickScroll, count, stepY, kRowsTorrentFiles);
+                    if (a) {
+                        confirmTorrentFile(torrentPickSel);
+                    } else if (b || x) {
+                        torrentPickOpen = false;
+                        torrentPickInPlayback = false;
+                        applog::info("torrent", "file picker closed");
+                    }
+                    break;
+                }
             }
 
             const double pos = player.position();
@@ -4062,6 +4192,10 @@ void App::Impl::update(float dt) {
                     break;
                 }
                 if (x) openSubtitleMenu();
+                if (zr) {
+                    openTorrentPickerInPlayback();
+                    break;
+                }
                 if (y) {
                     if (upNext.phase() == upnext::Phase::Showing) {
                         upNext.dismiss();
@@ -5622,7 +5756,8 @@ void App::Impl::renderTorrentFilePicker() {
     const int px = 140, py = 70, pw = kScreenW - 280, ph = 548;
     ui.roundRect(px, py, pw, ph, 18, colors::panel);
     ui.roundRect(px, py, 6, ph, 3, colors::accent);
-    ui.text("Choose a file to play", px + 36, py + 20, colors::accent, 26, true);
+    ui.text(torrentPickInPlayback ? "Switch video file" : "Choose a file to play", px + 36, py + 20,
+            colors::accent, 26, true);
     const int count = static_cast<int>(torrentPickFiles.size());
     const int sel = std::max(0, std::min(count - 1, torrentPickSel));
     ui.textRight(std::to_string(sel + 1) + " / " + std::to_string(count), px + pw - 136, py + 28,
@@ -5662,7 +5797,11 @@ void App::Impl::renderTorrentFilePicker() {
         // Second line: folder, marker for the engine's default pick, non-video warning.
         std::vector<std::string> parts;
         if (!folder.empty()) parts.push_back(folder);
-        if (i == torrentPickDefault) parts.push_back("default file");
+        if (i == torrentPickCurrent) {
+            parts.push_back("playing now");
+        } else if (i == torrentPickDefault) {
+            parts.push_back("default file");
+        }
         if (!fe.isVideo) parts.push_back("not a video type");
         std::string sub;
         for (const std::string& part : parts) {
@@ -5677,7 +5816,8 @@ void App::Impl::renderTorrentFilePicker() {
         ui.textRight("Up / Down: " + std::to_string(count) + " files in this torrent", px + pw - 36,
                      listY + kRowsTorrentFiles * (rowH + rowGap) - 2, colors::textDim, 14);
     }
-    drawHintRow("A Play   Up/Down Move   B Cancel", px + 36, pw - 72, py + ph - 46);
+    drawHintRow(torrentPickInPlayback ? "A Switch   Up/Down Move   B Close" : "A Play   Up/Down Move   B Cancel",
+                px + 36, pw - 72, py + ph - 46);
 }
 
 void App::Impl::renderPlayer() {
@@ -5724,8 +5864,8 @@ void App::Impl::renderPlayer() {
         }
     }
 
-    // Multi-file torrent: file picker before mpv opens the stream.
-    if (torrentActive && !torrentLoaded && torrentPickOpen) {
+    // Multi-file torrent: file picker before mpv opens the stream, or while playing.
+    if (torrentActive && torrentPickOpen) {
         renderTorrentFilePicker();
         return;
     }
@@ -5772,6 +5912,7 @@ void App::Impl::renderPlayer() {
     // Tap the video to show or hide the controls; buttons drawn later take priority.
     registerTouch(0, 0, kScreenW, kScreenH, TA_PlayerToggleHud);
     const bool paused = player.isPaused();
+    const bool multiFileTorrent = torrentActive && torrentLoaded && torrentHasMultiFiles;
     if (showHud || paused || subMenuOpen) {
         // Top bar.
         ui.rect(0, 0, kScreenW, 66, {0, 0, 0, 180});
@@ -5787,6 +5928,13 @@ void App::Impl::renderPlayer() {
         ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? withAlpha(colors::accent, 230) : SDL_Color{255, 255, 255, 36});
         ui.textCenter("CC", ccX + 30, 23, ccOn ? colors::onAccent : colors::text, 17, true);
         registerTouch(ccX, 10, 66, 46, TA_PlayerSubtitles);
+        if (multiFileTorrent) {
+            // Files button: opens the torrent file picker without leaving the player.
+            const int fx = ccX - 12 - 86;
+            ui.roundRect(fx, 14, 86, 38, 19, SDL_Color{255, 255, 255, 36});
+            ui.textCenter("Files", fx + 43, 23, colors::text, 17, true);
+            registerTouch(fx, 10, 92, 46, TA_PlayerFiles);
+        }
 
         // Bottom control panel.
         const int barTop = 558;
@@ -5845,8 +5993,9 @@ void App::Impl::renderPlayer() {
         ui.circle(centers[5], cy + 6, 3, {30, 30, 32, 255});
         registerTouch(centers[5] - 32, cy - 32, 64, 64, TA_PlayerLock);
 
-        ui.textCenter("A Pause   B Stop   X Subtitles   Y HUD   LB Skip Intro   RB Next   Minus Lock", kScreenW / 2,
-                      690, SDL_Color{170, 170, 170, 255}, 13);
+        ui.textCenter(multiFileTorrent ? "A Pause   B Stop   X Subtitles   Y HUD   ZR Files   LB Skip Intro   RB Next   Minus Lock"
+                                       : "A Pause   B Stop   X Subtitles   Y HUD   LB Skip Intro   RB Next   Minus Lock",
+                      kScreenW / 2, 690, SDL_Color{170, 170, 170, 255}, 13);
     }
 
     if (audioWarnLogged) {
