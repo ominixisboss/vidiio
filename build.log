@@ -1,0 +1,1370 @@
+>>> pacman attempt 1: dkp-pacman -Syu --noconfirm
+:: Synchronizing package databases...
+ dkp-libs downloading...
+ dkp-linux downloading...
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (9) devkitA64-r31-1  devkitARM-r68-1  devkita64-binutils-2.47-2  devkita64-gcc-16.2.0-2  devkita64-newlib-4.6.0.20260123-5  devkitarm-binutils-2.46.0-1  devkitarm-gcc-16.1.0-1  devkitarm-newlib-4.6.0.20260123-5  switch-cmake-1.6.1-1
+
+Total Download Size:   216.31 MiB
+Total Installed Size:  745.87 MiB
+Net Upgrade Size:       24.49 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ devkita64-gcc-16.2.0-2-x86_64 downloading...
+ devkitarm-gcc-16.1.0-1-x86_64 downloading...
+ devkita64-binutils-2.47-2-x86_64 downloading...
+ devkitarm-binutils-2.46.0-1-x86_64 downloading...
+ devkitarm-newlib-4.6.0.20260123-5-any downloading...
+ devkita64-newlib-4.6.0.20260123-5-any downloading...
+ switch-cmake-1.6.1-1-any downloading...
+ devkitARM-r68-1-any downloading...
+ devkitA64-r31-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+upgrading devkita64-binutils...
+upgrading devkita64-newlib...
+upgrading devkita64-gcc...
+upgrading devkitA64...
+upgrading devkitarm-binutils...
+upgrading devkitarm-newlib...
+upgrading devkitarm-gcc...
+upgrading devkitARM...
+upgrading switch-cmake...
+>>> pacman attempt 1: dkp-pacman -S --noconfirm --needed switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls switch-libplacebo switch-liblua51 switch-mesa switch-freetype switch-zlib switch-bzip2 switch-libass switch-libfribidi switch-libarchive switch-harfbuzz switch-dav1d switch-pkg-config switch-libpng switch-libjpeg-turbo switch-libwebp
+warning: catnip-0.2.0-1 is up to date -- skipping
+warning: deko3d-0.5.0-1 is up to date -- skipping
+warning: devkita64-cmake-1.1.3-1 is up to date -- skipping
+warning: libnx-4.12.0-1 is up to date -- skipping
+warning: switch-cmake-1.6.1-1 is up to date -- skipping
+warning: switch-examples-20260201-1 is up to date -- skipping
+warning: switch-pkg-config-0.28-4 is up to date -- skipping
+warning: devkit-env-1.0.1-2 is up to date -- skipping
+warning: devkitA64-gdb-14.1-1 is up to date -- skipping
+warning: devkita64-binutils-2.47-2 is up to date -- skipping
+warning: general-tools-1.4.4-1 is up to date -- skipping
+warning: switch-tools-1.13.1-1 is up to date -- skipping
+warning: uam-1.1.0-1 is up to date -- skipping
+warning: switch-sdl2-2.28.5-4 is up to date -- skipping
+warning: switch-sdl2_ttf-2.22.0-2 is up to date -- skipping
+warning: switch-curl-7.69.1-5 is up to date -- skipping
+warning: switch-mbedtls-2.28.10-1 is up to date -- skipping
+warning: switch-libplacebo-6.338.2-1 is up to date -- skipping
+warning: switch-liblua51-5.1.5-1 is up to date -- skipping
+warning: switch-mesa-20.1.0-5 is up to date -- skipping
+warning: switch-freetype-2.13.3-1 is up to date -- skipping
+warning: switch-zlib-1.3.1-1 is up to date -- skipping
+warning: switch-bzip2-1.0.8-1 is up to date -- skipping
+warning: switch-libass-0.17.3-1 is up to date -- skipping
+warning: switch-libfribidi-1.0.12-1 is up to date -- skipping
+warning: switch-libarchive-3.7.2-7 is up to date -- skipping
+warning: switch-harfbuzz-10.0.1-1 is up to date -- skipping
+warning: switch-dav1d-1.5.0-1 is up to date -- skipping
+warning: switch-pkg-config-0.28-4 is up to date -- skipping
+warning: switch-libpng-1.6.48-1 is up to date -- skipping
+warning: switch-libjpeg-turbo-2.1.2-2 is up to date -- skipping
+warning: switch-libwebp-1.0.2-2 is up to date -- skipping
+ there is nothing to do
+checking dependencies...
+
+Packages (2) switch-ffmpeg-7.1-5  switch-libmpv-0.39.0-4
+
+Total Removed Size:  36.04 MiB
+
+:: Do you want to remove these packages? [Y/n] 
+:: Processing package changes...
+removing switch-libmpv...
+removing switch-ffmpeg...
+loading packages...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (2) switch-ffmpeg-7.1-1  switch-libmpv-0.36.0-3
+
+Total Installed Size:  36.33 MiB
+
+:: Proceed with installation? [Y/n] 
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing switch-ffmpeg...
+warning: warning given when extracting /opt/devkitpro/pacman/var/lib/pacman/local/switch-ffmpeg-7.1-1/mtree (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/._devkitpro
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/._portlibs
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/._switch
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/._include
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libavcodec
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._ac3_parser.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/ac3_parser.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._adts_parser.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/adts_parser.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._avcodec.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/avcodec.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._avdct.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/avdct.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._avfft.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/avfft.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._bsf.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/bsf.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._codec.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/codec.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._codec_desc.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/codec_desc.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._codec_id.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/codec_id.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._codec_par.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/codec_par.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._d3d11va.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/d3d11va.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._defs.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/defs.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._dirac.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/dirac.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._dv_profile.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/dv_profile.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._dxva2.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/dxva2.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._jni.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/jni.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._mediacodec.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/mediacodec.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._packet.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/packet.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._qsv.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/qsv.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._vdpau.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/vdpau.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._version_major.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/version_major.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._videotoolbox.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/videotoolbox.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavcodec/._vorbis_parser.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavcodec/vorbis_parser.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libavfilter
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavfilter/._avfilter.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/avfilter.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavfilter/._buffersink.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/buffersink.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavfilter/._buffersrc.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/buffersrc.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavfilter/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavfilter/._version_major.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavfilter/version_major.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libavformat
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavformat/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavformat/._avformat.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavformat/avformat.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavformat/._avio.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavformat/avio.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavformat/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavformat/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavformat/._version_major.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavformat/version_major.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libavutil
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._adler32.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/adler32.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._aes.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/aes.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._aes_ctr.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/aes_ctr.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._ambient_viewing_environment.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/ambient_viewing_environment.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._attributes.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/attributes.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._audio_fifo.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/audio_fifo.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._avassert.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/avassert.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._avconfig.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/avconfig.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._avstring.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/avstring.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._avutil.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/avutil.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._base64.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/base64.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._blowfish.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/blowfish.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._bprint.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/bprint.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._bswap.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/bswap.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._buffer.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/buffer.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._camellia.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/camellia.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._cast5.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/cast5.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._channel_layout.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/channel_layout.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._common.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/common.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._cpu.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/cpu.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._crc.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/crc.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._csp.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/csp.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._des.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/des.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._detection_bbox.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/detection_bbox.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._dict.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/dict.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._display.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/display.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._dovi_meta.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/dovi_meta.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._downmix_info.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/downmix_info.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._encryption_info.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/encryption_info.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._error.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/error.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._eval.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/eval.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._executor.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/executor.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._ffversion.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/ffversion.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._fifo.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/fifo.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._file.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/file.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._film_grain_params.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/film_grain_params.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._frame.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/frame.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hash.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hash.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hdr_dynamic_metadata.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hdr_dynamic_metadata.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hdr_dynamic_vivid_metadata.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hdr_dynamic_vivid_metadata.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hmac.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hmac.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_cuda.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_cuda.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_d3d11va.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_d3d11va.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_d3d12va.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_d3d12va.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_drm.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_drm.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_dxva2.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_dxva2.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_mediacodec.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_mediacodec.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_nvtegra.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_nvtegra.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_opencl.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_opencl.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_qsv.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_qsv.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_vaapi.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_vaapi.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_vdpau.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_vdpau.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_videotoolbox.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_videotoolbox.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._hwcontext_vulkan.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/hwcontext_vulkan.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._iamf.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/iamf.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._imgutils.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/imgutils.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._intfloat.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/intfloat.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._intreadwrite.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/intreadwrite.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._lfg.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/lfg.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._log.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/log.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._lzo.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/lzo.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._macros.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/macros.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._mastering_display_metadata.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/mastering_display_metadata.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._mathematics.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/mathematics.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._md5.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/md5.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._mem.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/mem.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._motion_vector.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/motion_vector.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._murmur3.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/murmur3.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._nvhost_ioctl.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/nvhost_ioctl.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._nvmap_ioctl.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/nvmap_ioctl.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._nvtegra.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/nvtegra.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._opt.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/opt.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._parseutils.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/parseutils.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._pixdesc.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/pixdesc.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._pixelutils.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/pixelutils.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._pixfmt.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/pixfmt.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._random_seed.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/random_seed.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._rational.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/rational.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._rc4.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/rc4.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._replaygain.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/replaygain.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._ripemd.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/ripemd.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._samplefmt.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/samplefmt.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._sha.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/sha.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._sha512.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/sha512.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._spherical.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/spherical.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._stereo3d.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/stereo3d.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._tea.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/tea.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._threadmessage.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/threadmessage.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._time.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/time.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._timecode.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/timecode.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._timestamp.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/timestamp.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._tree.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/tree.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._twofish.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/twofish.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._tx.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/tx.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._uuid.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/uuid.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._video_enc_params.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/video_enc_params.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._video_hint.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/video_hint.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libavutil/._xtea.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libavutil/xtea.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libswresample
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswresample/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswresample/._swresample.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswresample/swresample.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswresample/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswresample/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswresample/._version_major.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswresample/version_major.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/._libswscale
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswscale/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswscale/._swscale.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswscale/swscale.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswscale/._version.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswscale/version.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/include/libswscale/._version_major.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/libswscale/version_major.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/._lib
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libavcodec.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libavcodec.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libavfilter.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libavfilter.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libavformat.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libavformat.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libavutil.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libavutil.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libswresample.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libswresample.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libswscale.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libswscale.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/._pkgconfig
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libavcodec.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libavcodec.pc (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libavfilter.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libavfilter.pc (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libavformat.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libavformat.pc (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libavutil.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libavutil.pc (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libswresample.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libswresample.pc (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-ffmpeg. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._libswscale.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/libswscale.pc (Cannot restore extended attributes on this file system.)
+installing switch-libmpv...
+warning: warning given when extracting /opt/devkitpro/pacman/var/lib/pacman/local/switch-libmpv-0.36.0-3/mtree (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/._devkitpro
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/._portlibs
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/._switch
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/._include
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/include/._mpv
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/mpv/ (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/include/mpv/._client.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/mpv/client.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/include/mpv/._render.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/mpv/render.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/include/mpv/._render_gl.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/mpv/render_gl.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/include/mpv/._stream_cb.h
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/include/mpv/stream_cb.h (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/._lib
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/lib/._libmpv.a
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/libmpv.a (Cannot restore extended attributes on this file system.)
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/lib/._pkgconfig
+warning: file not found in file list for package switch-libmpv. skipping extraction of opt/devkitpro/portlibs/switch/lib/pkgconfig/._mpv.pc
+warning: warning given when extracting /opt/devkitpro/portlibs/switch/lib/pkgconfig/mpv.pc (Cannot restore extended attributes on this file system.)
+patching file configure.ac
+patching file include/curl/curl.h
+patching file lib/Makefile.inc
+patching file lib/curl_setup.h
+patching file lib/hos.c
+patching file lib/hos.h
+patching file lib/url.c
+patching file lib/vtls/libnx.c
+patching file lib/vtls/libnx.h
+patching file lib/vtls/vtls.c
+patching file lib/vtls/vtls.h
+patching file lib/x509asn1.c
+patching file lib/x509asn1.h
+checking whether to enable maintainer-specific portions of Makefiles... no
+checking whether make supports nested variables... yes
+checking whether to enable debug build options... no
+checking whether to enable compiler optimizer... (assumed) yes
+checking whether to enable strict compiler warnings... no
+checking whether to enable compiler warnings as errors... no
+checking whether to enable curl debug memory tracking... no
+checking whether to enable hiding of library internal symbols... yes
+checking whether to enable c-ares for DNS lookups... no
+checking whether to disable dependency on -lrt... (assumed no)
+checking whether to enable ESNI support... no
+checking for path separator... :
+checking for sed... /usr/bin/sed
+checking for grep... /usr/bin/grep
+checking for egrep... /usr/bin/grep -E
+checking for a BSD-compatible install... /usr/bin/install -c
+checking for aarch64-none-elf-gcc... aarch64-none-elf-gcc
+checking whether the C compiler works... yes
+checking for C compiler default output file name... a.out
+checking for suffix of executables... 
+checking whether we are cross compiling... yes
+checking for suffix of object files... o
+checking whether we are using the GNU C compiler... yes
+checking whether aarch64-none-elf-gcc accepts -g... yes
+checking for aarch64-none-elf-gcc option to accept ISO C89... none needed
+checking whether aarch64-none-elf-gcc understands -c and -o together... yes
+checking how to run the C preprocessor... aarch64-none-elf-gcc -E
+checking for a sed that does not truncate output... (cached) /usr/bin/sed
+checking for code coverage support... no
+checking whether build environment is sane... yes
+checking for aarch64-none-elf-strip... aarch64-none-elf-strip
+checking for a thread-safe mkdir -p... /usr/bin/mkdir -p
+checking for gawk... no
+checking for mawk... mawk
+checking whether make sets $(MAKE)... yes
+checking whether make supports the include directive... yes (GNU style)
+checking dependency style of aarch64-none-elf-gcc... gcc3
+checking curl version... 7.69.1
+checking build system type... x86_64-pc-linux-gnu
+checking host system type... aarch64-none-elf
+checking for grep that handles long lines and -e... (cached) /usr/bin/grep
+checking for egrep... /usr/bin/grep -E
+checking if OS is AIX (to define _ALL_SOURCE)... no
+checking if _THREAD_SAFE is already defined... no
+checking if _THREAD_SAFE is actually needed... no
+checking if _THREAD_SAFE is onwards defined... no
+checking if _REENTRANT is already defined... no
+checking if _REENTRANT is actually needed... no
+checking if _REENTRANT is onwards defined... no
+checking for special C compiler options needed for large files... no
+checking for _FILE_OFFSET_BITS value needed for large files... no
+checking how to print strings... printf
+checking for a sed that does not truncate output... (cached) /usr/bin/sed
+checking for fgrep... /usr/bin/grep -F
+checking for ld used by aarch64-none-elf-gcc... /opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld
+checking if the linker (/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld) is GNU ld... yes
+checking for BSD- or MS-compatible name lister (nm)... /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -B
+checking the name lister (/opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -B) interface... BSD nm
+checking whether ln -s works... yes
+checking the maximum length of command line arguments... 3145728
+checking how to convert x86_64-pc-linux-gnu file names to aarch64-none-elf format... func_convert_file_noop
+checking how to convert x86_64-pc-linux-gnu file names to toolchain format... func_convert_file_noop
+checking for /opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld option to reload object files... -r
+checking for aarch64-none-elf-objdump... aarch64-none-elf-objdump
+checking how to recognize dependent libraries... unknown
+checking for aarch64-none-elf-dlltool... no
+checking for dlltool... no
+checking how to associate runtime and link libraries... printf %s\n
+checking for aarch64-none-elf-ar... aarch64-none-elf-gcc-ar
+checking for archiver @FILE support... @
+checking for aarch64-none-elf-strip... (cached) aarch64-none-elf-strip
+checking for aarch64-none-elf-ranlib... aarch64-none-elf-gcc-ranlib
+checking command to parse /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -B output from aarch64-none-elf-gcc object... ok
+checking for sysroot... no
+checking for a working dd... /usr/bin/dd
+checking how to truncate binary pipes... /usr/bin/dd bs=4096 count=1
+checking for aarch64-none-elf-mt... no
+checking for mt... no
+checking if : is a manifest tool... no
+checking for ANSI C header files... yes
+checking for sys/types.h... yes
+checking for sys/stat.h... yes
+checking for stdlib.h... yes
+checking for string.h... yes
+checking for memory.h... yes
+checking for strings.h... yes
+checking for inttypes.h... yes
+checking for stdint.h... yes
+checking for unistd.h... yes
+checking for dlfcn.h... no
+checking for objdir... .libs
+checking if aarch64-none-elf-gcc supports -fno-rtti -fno-exceptions... no
+checking for aarch64-none-elf-gcc option to produce PIC... -fPIC -DPIC
+checking if aarch64-none-elf-gcc PIC flag -fPIC -DPIC works... yes
+checking if aarch64-none-elf-gcc static flag -static works... yes
+checking if aarch64-none-elf-gcc supports -c -o file.o... yes
+checking if aarch64-none-elf-gcc supports -c -o file.o... (cached) yes
+checking whether the aarch64-none-elf-gcc linker (/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld) supports shared libraries... yes
+checking dynamic linker characteristics... no
+checking how to hardcode library paths into programs... immediate
+checking whether stripping libraries is possible... yes
+checking if libtool supports shared libraries... no
+checking whether to build shared libraries... no
+checking whether to build static libraries... yes
+checking whether to build shared libraries with -version-info... no
+checking whether to build shared libraries with -no-undefined... no
+checking whether to build shared libraries with -mimpure-text... no
+checking whether to build shared libraries with PIC... yes
+checking whether to build static libraries with PIC... no
+checking whether to build shared libraries only... no
+checking whether to build static libraries only... yes
+checking for inline... inline
+checking if cpp -P is needed... yes
+checking if cpp -P works... yes
+checking if compiler is DEC/Compaq/HP C... no
+checking if compiler is HP-UX C... no
+checking if compiler is IBM C... no
+checking if compiler is Intel C... no
+checking if compiler is clang... no
+checking if compiler is GNU C... yes
+checking if compiler is LCC... no
+checking if compiler is SGI MIPSpro C... no
+checking if compiler is SGI MIPS C... no
+checking if compiler is SunPro C... no
+checking if compiler is Tiny C... no
+checking if compiler is Watcom C... no
+checking if compiler accepts some basic options... yes
+configure: compiler options added: -Werror-implicit-function-declaration 
+checking if compiler accepts debug disabling options... yes
+configure: compiler options added: 
+checking if compiler optimizer assumed setting might be used... no
+checking if compiler accepts strict warning options... yes
+configure: compiler options added: -Wno-system-headers 
+checking if compiler halts on compilation errors... yes
+checking if compiler halts on negative sized arrays... yes
+checking if compiler halts on function prototype mismatch... yes
+checking if compiler supports hiding library internal symbols... yes
+checking for windows.h... no
+checking whether build target is a native Windows one... no
+checking whether build target supports WIN32 file API... no
+checking for good-to-use Mac CFLAGS... no
+checking to see if the compiler supports __builtin_available()... no
+checking whether to support http... yes
+checking whether to support ftp... yes
+checking whether to support file... yes
+checking whether to support ldap... yes
+checking whether to support ldaps... yes
+checking whether to support rtsp... yes
+checking whether to support proxies... yes
+checking whether to support dict... yes
+checking whether to support telnet... yes
+checking whether to support tftp... yes
+checking whether to support pop3... yes
+checking whether to support imap... yes
+checking whether to support smb... yes
+checking whether to support smtp... yes
+checking whether to support gopher... yes
+checking whether to provide built-in manual... no
+checking whether to enable generation of C code... yes
+checking whether to use libgcc... no
+checking if X/Open network library is required... no
+checking for gethostbyname... yes
+checking for windows.h... (cached) no
+checking for winsock.h... (cached) no
+checking for winsock2.h... (cached) no
+checking for proto/bsdsocket.h... no
+checking for connect in libraries... yes
+checking whether time.h and sys/time.h may both be included... yes
+checking for sys/types.h... (cached) yes
+checking sys/time.h usability... yes
+checking sys/time.h presence... yes
+checking for sys/time.h... yes
+checking time.h usability... yes
+checking time.h presence... yes
+checking for time.h... yes
+checking for monotonic clock_gettime... yes
+checking for clock_gettime in libraries... no additional lib required
+checking for aarch64-none-elf-pkg-config... /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for zlib options with pkg-config... found
+checking zlib.h usability... yes
+checking zlib.h presence... yes
+checking for zlib.h... yes
+configure: found both libz and libz.h header
+checking for BrotliDecoderDecompress in -lbrotlidec... no
+checking brotli/decode.h usability... no
+checking brotli/decode.h presence... no
+checking for brotli/decode.h... no
+checking for lber.h... no
+checking for ldap.h... no
+checking for ldapssl.h... no
+checking for ldap_ssl.h... no
+checking for LDAP libraries... cannot find LDAP libraries
+configure: WARNING: Cannot find libraries for LDAP support: LDAP disabled
+checking whether to enable IPv6... no
+checking if argv can be written to... no
+configure: WARNING: the previous check could not be made default was used
+checking if GSS-API support is requested... no
+checking whether to enable Windows native SSL/TLS (Windows native builds only)... no
+checking whether to enable Secure Transport... no
+checking whether to enable Amiga native SSL/TLS (AmiSSL)... no
+checking for mbedtls_havege_init in -lmbedtls... no
+checking for mbedtls_ssl_init in -lmbedtls... yes
+configure: detected mbedTLS
+configure: built with one SSL backend
+checking default CA cert bundle/path... configure: WARNING: skipped the ca-cert path detection when cross-compiling
+no
+checking whether to use builtin CA store of SSL library... no
+checking for library containing psl_builtin... no
+configure: WARNING: libpsl was not found
+checking for RTMP_Init in -lrtmp... no
+checking whether versioned symbols are wanted... no
+checking whether to enable Windows native IDN (Windows native builds only)... no
+checking whether to build with libidn2... (assumed) yes
+checking for aarch64-none-elf-pkg-config... (cached) /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for libidn2 options with pkg-config... no
+configure: IDN_LIBS: "-lidn2"
+configure: IDN_LDFLAGS: ""
+configure: IDN_CPPFLAGS: ""
+configure: IDN_DIR: ""
+checking if idn2_lookup_ul can be linked... no
+checking idn2.h usability... no
+checking idn2.h presence... no
+checking for idn2.h... no
+configure: WARNING: Cannot find libraries for IDN support: IDN disabled
+checking for aarch64-none-elf-pkg-config... (cached) /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for libnghttp2 options with pkg-config... no
+checking for aarch64-none-elf-pkg-config... (cached) /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for libngtcp2 options with pkg-config... no
+checking for aarch64-none-elf-pkg-config... (cached) /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for quiche options with pkg-config... no
+checking for aarch64-none-elf-pkg-config... (cached) /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config
+checking for fish options with pkg-config... no
+checking for ANSI C header files... (cached) yes
+checking for malloc.h... yes
+checking for memory.h... no
+checking for sys/types.h... (cached) yes
+checking for sys/time.h... (cached) yes
+checking for sys/select.h... yes
+checking for sys/socket.h... yes
+checking for sys/ioctl.h... yes
+checking for sys/uio.h... no
+checking for assert.h... yes
+checking for unistd.h... (cached) yes
+checking for stdlib.h... (cached) yes
+checking for arpa/inet.h... yes
+checking for net/if.h... yes
+checking for netinet/in.h... yes
+checking for netinet/in6.h... no
+checking for sys/un.h... no
+checking for linux/tcp.h... no
+checking for netinet/tcp.h... yes
+checking for netdb.h... yes
+checking for sys/sockio.h... yes
+checking for sys/stat.h... (cached) yes
+checking for sys/param.h... yes
+checking for termios.h... no
+checking for termio.h... no
+checking for sgtty.h... no
+checking for fcntl.h... yes
+checking for alloca.h... yes
+checking for time.h... (cached) yes
+checking for io.h... no
+checking for pwd.h... yes
+checking for utime.h... yes
+checking for sys/utime.h... yes
+checking for sys/poll.h... yes
+checking for poll.h... yes
+checking for socket.h... no
+checking for sys/resource.h... yes
+checking for libgen.h... yes
+checking for locale.h... yes
+checking for errno.h... yes
+checking for stdbool.h... yes
+checking for arpa/tftp.h... no
+checking for sys/filio.h... yes
+checking for sys/wait.h... yes
+checking for setjmp.h... yes
+checking for an ANSI C-conforming const... yes
+checking for compiler support of C99 variadic macro style... yes
+checking for compiler support of old gcc variadic macro style... yes
+checking for size_t... yes
+checking whether time.h and sys/time.h may both be included... (cached) yes
+checking for sys/types.h... (cached) yes
+checking for sys/time.h... (cached) yes
+checking for time.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for struct timeval... yes
+checking size of size_t... 8
+checking size of long... 8
+checking size of int... 4
+checking size of short... 2
+checking size of time_t... 8
+checking size of off_t... 8
+checking size of curl_off_t... 8
+checking for long long... yes
+checking if numberLL works... yes
+checking for ssize_t... yes
+checking for bool... yes
+checking for sa_family_t... yes
+checking if time_t is unsigned... no
+checking for sys/types.h... (cached) yes
+checking for poll.h... (cached) yes
+checking for sys/poll.h... (cached) yes
+checking for in_addr_t... yes
+checking for struct sockaddr_storage... yes
+checking signal.h usability... yes
+checking signal.h presence... yes
+checking for signal.h... yes
+checking for sig_atomic_t... yes
+checking if sig_atomic_t is already defined as volatile... no
+checking return type of signal handlers... void
+checking for sys/select.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for select... yes
+checking types of args and return type for select... int,fd_set *,struct timeval *,int
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for recv... yes
+checking types of args and return type for recv... int,void *,size_t,int,ssize_t
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for send... yes
+checking types of args and return type for send... int,const void *,size_t,int,ssize_t
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for MSG_NOSIGNAL... yes
+checking for sys/types.h... (cached) yes
+checking for unistd.h... (cached) yes
+checking if alarm can be linked... no
+checking if alarm might be used... no
+checking for sys/types.h... (cached) yes
+checking for string.h... (cached) yes
+checking for strings.h... (cached) yes
+checking for sys/types.h... (cached) yes
+checking for libgen.h... (cached) yes
+checking if basename can be linked... no
+checking if basename might be used... no
+checking for sys/types.h... (cached) yes
+checking for socket.h... (cached) no
+checking if closesocket can be linked... no
+checking if closesocket might be used... no
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking if CloseSocket can be linked... no
+checking if CloseSocket might be used... no
+checking if connect can be linked... yes
+checking if connect is prototyped... yes
+checking if connect is compilable... yes
+checking if connect usage allowed... yes
+checking if connect might be used... yes
+checking for sys/types.h... (cached) yes
+checking for unistd.h... (cached) yes
+checking for fcntl.h... (cached) yes
+checking if fcntl can be linked... yes
+checking if fcntl is prototyped... yes
+checking if fcntl is compilable... yes
+checking if fcntl usage allowed... yes
+checking if fcntl might be used... yes
+checking if fcntl O_NONBLOCK is compilable... yes
+checking if fcntl O_NONBLOCK usage allowed... yes
+checking if fcntl O_NONBLOCK might be used... yes
+checking for windows.h... (cached) no
+checking for winsock2.h... (cached) no
+checking for ws2tcpip.h... (cached) no
+checking for sys/types.h... (cached) yes
+checking for netdb.h... (cached) yes
+checking if freeaddrinfo can be linked... yes
+checking if freeaddrinfo is prototyped... yes
+checking if freeaddrinfo is compilable... yes
+checking if freeaddrinfo usage allowed... yes
+checking if freeaddrinfo might be used... yes
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for netinet/in.h... (cached) yes
+checking for ifaddrs.h... no
+checking if freeifaddrs can be linked... no
+checking if freeifaddrs might be used... no
+checking for sys/types.h... (cached) yes
+checking for sys/xattr.h... no
+checking if fsetxattr can be linked... no
+checking if fsetxattr might be used... no
+checking if ftruncate can be linked... yes
+checking if ftruncate is prototyped... yes
+checking if ftruncate is compilable... yes
+checking if ftruncate usage allowed... yes
+checking if ftruncate might be used... yes
+checking for sys/types.h... (cached) yes
+checking for stdlib.h... (cached) yes
+checking if getaddrinfo can be linked... yes
+checking if getaddrinfo is prototyped... yes
+checking if getaddrinfo is compilable... yes
+checking if getaddrinfo usage allowed... yes
+checking if getaddrinfo might be used... yes
+checking if getaddrinfo is threadsafe... yes
+checking if gai_strerror can be linked... yes
+checking if gai_strerror is prototyped... yes
+checking if gai_strerror is compilable... yes
+checking if gai_strerror usage allowed... yes
+checking if gai_strerror might be used... yes
+checking if gethostbyaddr can be linked... yes
+checking if gethostbyaddr is prototyped... yes
+checking if gethostbyaddr is compilable... yes
+checking if gethostbyaddr usage allowed... yes
+checking if gethostbyaddr might be used... yes
+checking if gethostbyaddr_r can be linked... no
+checking if gethostbyaddr_r might be used... no
+checking if gethostbyname can be linked... yes
+checking if gethostbyname is prototyped... yes
+checking if gethostbyname is compilable... yes
+checking if gethostbyname usage allowed... yes
+checking if gethostbyname might be used... yes
+checking if gethostbyname_r can be linked... no
+checking if gethostbyname_r might be used... no
+checking if gethostname can be linked... yes
+checking if gethostname is prototyped... yes
+checking if gethostname is compilable... yes
+checking for gethostname arg 2 data type... size_t
+checking if gethostname usage allowed... yes
+checking if gethostname might be used... yes
+checking if getpeername can be linked... yes
+checking if getpeername is prototyped... yes
+checking if getpeername is compilable... yes
+checking if getpeername usage allowed... yes
+checking if getpeername might be used... yes
+checking if getsockname can be linked... yes
+checking if getsockname is prototyped... yes
+checking if getsockname is compilable... yes
+checking if getsockname usage allowed... yes
+checking if getsockname might be used... yes
+checking for net/if.h... (cached) yes
+checking if if_nametoindex can be linked... no
+checking if if_nametoindex might be used... no
+checking if getifaddrs can be linked... no
+checking if getifaddrs might be used... no
+checking if getservbyport_r can be linked... no
+checking if getservbyport_r might be used... no
+checking for sys/types.h... (cached) yes
+checking for sys/time.h... (cached) yes
+checking for time.h... (cached) yes
+checking if gmtime_r can be linked... yes
+checking if gmtime_r is prototyped... yes
+checking if gmtime_r is compilable... yes
+checking if gmtime_r usage allowed... yes
+checking if gmtime_r might be used... yes
+checking for sys/types.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for netinet/in.h... (cached) yes
+checking for arpa/inet.h... (cached) yes
+checking if inet_ntoa_r can be linked... no
+checking if inet_ntoa_r might be used... no
+checking if inet_ntop can be linked... yes
+checking if inet_ntop is prototyped... yes
+checking if inet_ntop is compilable... yes
+checking if inet_ntop usage allowed... yes
+checking if inet_ntop might be used... yes
+checking if inet_pton can be linked... yes
+checking if inet_pton is prototyped... yes
+checking if inet_pton is compilable... yes
+checking if inet_pton usage allowed... yes
+checking if inet_pton might be used... yes
+checking for sys/types.h... (cached) yes
+checking for unistd.h... (cached) yes
+checking for sys/socket.h... (cached) yes
+checking for sys/ioctl.h... (cached) yes
+checking for stropts.h... no
+checking if ioctl can be linked... yes
+checking if ioctl is prototyped... yes
+checking if ioctl is compilable... yes
+checking if ioctl usage allowed... yes
+checking if ioctl might be used... yes
+checking if ioctl FIONBIO is compilable... yes
+checking if ioctl FIONBIO usage allowed... yes
+checking if ioctl FIONBIO might be used... yes
+checking if ioctl SIOCGIFADDR is compilable... yes
+checking if ioctl SIOCGIFADDR usage allowed... yes
+checking if ioctl SIOCGIFADDR might be used... yes
+checking if ioctlsocket can be linked... no
+checking if ioctlsocket might be used... no
+checking if IoctlSocket can be linked... no
+checking if IoctlSocket might be used... no
+checking if localtime_r can be linked... yes
+checking if localtime_r is prototyped... yes
+checking if localtime_r is compilable... yes
+checking if localtime_r usage allowed... yes
+checking if localtime_r might be used... yes
+checking if memrchr can be linked... yes
+checking if memrchr is prototyped... no
+checking if memrchr might be used... no
+checking if poll can be linked... yes
+checking if poll is prototyped... yes
+checking if poll is compilable... yes
+checking if poll usage allowed... yes
+checking if poll might be used... yes
+checking if setsockopt can be linked... yes
+checking if setsockopt is prototyped... yes
+checking if setsockopt is compilable... yes
+checking if setsockopt usage allowed... yes
+checking if setsockopt might be used... yes
+checking if setsockopt SO_NONBLOCK is compilable... no
+checking if setsockopt SO_NONBLOCK might be used... no
+checking for sys/types.h... (cached) yes
+checking for signal.h... (cached) yes
+checking if sigaction can be linked... no
+checking if sigaction might be used... no
+checking if siginterrupt can be linked... no
+checking if siginterrupt might be used... no
+checking if signal can be linked... yes
+checking if signal is prototyped... yes
+checking if signal is compilable... yes
+checking if signal usage allowed... yes
+checking if signal might be used... yes
+checking for sys/types.h... (cached) yes
+checking for setjmp.h... (cached) yes
+checking if sigsetjmp can be linked... no
+checking if sigsetjmp seems a macro... no
+checking if sigsetjmp might be used... no
+checking if socket can be linked... yes
+checking if socket is prototyped... yes
+checking if socket is compilable... yes
+checking if socket usage allowed... yes
+checking if socket might be used... yes
+checking if socketpair can be linked... yes
+checking if socketpair is prototyped... yes
+checking if socketpair is compilable... yes
+checking if socketpair usage allowed... yes
+checking if socketpair might be used... yes
+checking if strcasecmp can be linked... yes
+checking if strcasecmp is prototyped... yes
+checking if strcasecmp is compilable... yes
+checking if strcasecmp usage allowed... yes
+checking if strcasecmp might be used... yes
+checking if strcmpi can be linked... no
+checking if strcmpi might be used... no
+checking if strdup can be linked... yes
+checking if strdup is prototyped... yes
+checking if strdup is compilable... yes
+checking if strdup usage allowed... yes
+checking if strdup might be used... yes
+checking if strerror_r can be linked... yes
+checking if strerror_r is prototyped... yes
+checking if strerror_r is compilable... yes
+checking if strerror_r is glibc like... no
+checking if strerror_r is POSIX like... yes
+checking if strerror_r usage allowed... yes
+checking if strerror_r might be used... yes
+checking if stricmp can be linked... no
+checking if stricmp might be used... no
+checking if strncasecmp can be linked... yes
+checking if strncasecmp is prototyped... yes
+checking if strncasecmp is compilable... yes
+checking if strncasecmp usage allowed... yes
+checking if strncasecmp might be used... yes
+checking if strncmpi can be linked... no
+checking if strncmpi might be used... no
+checking if strnicmp can be linked... no
+checking if strnicmp might be used... no
+checking if strstr can be linked... yes
+checking if strstr is prototyped... yes
+checking if strstr is compilable... yes
+checking if strstr usage allowed... yes
+checking if strstr might be used... yes
+checking if strtok_r can be linked... yes
+checking if strtok_r is prototyped... yes
+checking if strtok_r is compilable... yes
+checking if strtok_r usage allowed... yes
+checking if strtok_r might be used... yes
+checking if strtoll can be linked... yes
+checking if strtoll is prototyped... yes
+checking if strtoll is compilable... yes
+checking if strtoll usage allowed... yes
+checking if strtoll might be used... yes
+checking for sys/types.h... (cached) yes
+checking for sys/uio.h... (cached) no
+checking if writev can be linked... no
+checking if writev might be used... no
+checking whether getpwuid_r is declared... yes
+checking for fnmatch... yes
+checking for geteuid... no
+checking deeper for geteuid... but still no
+checking for getpass_r... no
+checking deeper for getpass_r... but still no
+checking for getppid... no
+checking deeper for getppid... but still no
+checking for getpwuid... no
+checking deeper for getpwuid... but still no
+checking for getpwuid_r... no
+checking deeper for getpwuid_r... but still no
+checking for getrlimit... no
+checking deeper for getrlimit... but still no
+checking for gettimeofday... yes
+checking for if_nametoindex... no
+checking deeper for if_nametoindex... but still no
+checking for mach_absolute_time... no
+checking deeper for mach_absolute_time... but still no
+checking for pipe... no
+checking deeper for pipe... but still no
+checking for setlocale... yes
+checking for setmode... no
+checking deeper for setmode... but still no
+checking for setrlimit... no
+checking deeper for setrlimit... but still no
+checking for usleep... yes
+checking for utime... yes
+checking for utimes... yes
+checking how to set a socket into non-blocking mode... fcntl O_NONBLOCK
+checking for perl... /usr/bin/perl
+checking for gnroff... no
+checking for nroff... no
+configure: WARNING: disabling built-in manual
+checking whether to enable the threaded resolver... no
+checking whether to use POSIX threads for threaded resolver... auto
+checking whether to enable verbose strings... yes
+checking whether to enable SSPI support (Windows native builds only)... no
+checking whether to enable cryptographic authentication methods... yes
+checking whether to enable NTLM delegation to winbind's helper... no
+checking whether to enable TLS-SRP authentication... yes
+checking whether to enable Unix domain sockets... no
+checking whether to support cookies... yes
+checking whether to support HTTP authentication... yes
+checking whether to support DoH... yes
+checking whether to support the MIME API... yes
+checking whether to support date parsing... yes
+checking whether to support netrc parsing... yes
+checking whether to support progress-meter... yes
+checking whether to support DNS shuffling... yes
+checking whether to support alt-svc... no
+checking whether hiding of library internal symbols will actually happen... yes
+checking that generated files are newer than configure... done
+configure: creating ./config.status
+config.status: creating Makefile
+config.status: creating docs/Makefile
+config.status: creating docs/examples/Makefile
+config.status: creating docs/libcurl/Makefile
+config.status: creating docs/libcurl/opts/Makefile
+config.status: creating docs/cmdline-opts/Makefile
+config.status: creating include/Makefile
+config.status: creating include/curl/Makefile
+config.status: creating src/Makefile
+config.status: creating lib/Makefile
+config.status: creating scripts/Makefile
+config.status: creating lib/libcurl.vers
+config.status: creating tests/Makefile
+config.status: creating tests/certs/Makefile
+config.status: creating tests/certs/scripts/Makefile
+config.status: creating tests/data/Makefile
+config.status: creating tests/server/Makefile
+config.status: creating tests/libtest/Makefile
+config.status: creating tests/unit/Makefile
+config.status: creating packages/Makefile
+config.status: creating packages/vms/Makefile
+config.status: creating curl-config
+config.status: creating libcurl.pc
+config.status: creating lib/curl_config.h
+config.status: executing depfiles commands
+config.status: executing libtool commands
+configure: amending lib/Makefile
+configure: amending src/Makefile
+configure: amending tests/unit/Makefile
+configure: amending tests/server/Makefile
+configure: amending tests/libtest/Makefile
+configure: amending docs/examples/Makefile
+configure: Configured to build curl/libcurl:
+
+  Host setup:       aarch64-none-elf
+  Install prefix:   /opt/devkitpro/portlibs/switch
+  Compiler:         aarch64-none-elf-gcc
+   CFLAGS:          -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIC -ftls-model=local-exec -O2 -ffunction-sections -fdata-sections -Werror-implicit-function-declaration -Wno-system-headers
+   CPPFLAGS:        -isystem /opt/devkitpro/portlibs/switch/include -D__SWITCH__ -isystem /opt/devkitpro/portlibs/switch/include -isystem /opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -I/include
+   LDFLAGS:         -L/opt/devkitpro/portlibs/switch/lib -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIC -ftls-model=local-exec -L/opt/devkitpro/portlibs/switch/lib -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -L/lib
+   LIBS:            -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx
+
+  curl version:     7.69.1
+  SSL:              enabled (mbedTLS)
+  SSH:              no      (--with-{libssh,libssh2})
+  zlib:             enabled
+  brotli:           no      (--with-brotli)
+  GSS-API:          no      (--with-gssapi)
+  TLS-SRP:          no      (--enable-tls-srp)
+  resolver:         default (--enable-ares / --enable-threaded-resolver)
+  IPv6:             no      (--enable-ipv6)
+  Unix sockets:     no      (--enable-unix-sockets)
+  IDN:              no      (--with-{libidn2,winidn})
+  Build libcurl:    Shared=no, Static=yes
+  Built-in manual:  no      (--enable-manual)
+  --libcurl option: enabled (--disable-libcurl-option)
+  Verbose errors:   enabled (--disable-verbose)
+  Code coverage:    disabled
+  SSPI:             no      (--enable-sspi)
+  ca cert bundle:   no
+  ca cert path:     no
+  ca fallback:      no
+  LDAP:             no      (--enable-ldap / --with-ldap-lib / --with-lber-lib)
+  LDAPS:            no      (--enable-ldaps)
+  RTSP:             enabled
+  RTMP:             no      (--with-librtmp)
+  Metalink:         no      (--with-libmetalink)
+  PSL:              no      (libpsl not found)
+  Alt-svc:          no      (--enable-alt-svc)
+  HTTP2:            disabled (--with-nghttp2)
+  HTTP3:            disabled (--with-ngtcp2, --with-quiche)
+  ESNI:             no      (--enable-esni)
+  Protocols:        DICT FILE FTP FTPS GOPHER HTTP HTTPS IMAP IMAPS POP3 POP3S RTSP SMB SMBS SMTP SMTPS TELNET TFTP
+  Features:         SSL libz NTLM
+
+make: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make  all-am
+make[1]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+  CC       libcurl_la-file.lo
+  CC       libcurl_la-timeval.lo
+  CC       libcurl_la-base64.lo
+  CC       libcurl_la-hostip.lo
+  CC       libcurl_la-progress.lo
+  CC       libcurl_la-formdata.lo
+  CC       libcurl_la-cookie.lo
+  CC       libcurl_la-http.lo
+  CC       libcurl_la-sendf.lo
+  CC       libcurl_la-ftp.lo
+  CC       libcurl_la-url.lo
+  CC       libcurl_la-dict.lo
+  CC       libcurl_la-if2ip.lo
+  CC       libcurl_la-speedcheck.lo
+  CC       libcurl_la-ldap.lo
+  CC       libcurl_la-version.lo
+  CC       libcurl_la-getenv.lo
+  CC       libcurl_la-escape.lo
+  CC       libcurl_la-mprintf.lo
+  CC       libcurl_la-telnet.lo
+  CC       libcurl_la-netrc.lo
+  CC       libcurl_la-getinfo.lo
+  CC       libcurl_la-transfer.lo
+  CC       libcurl_la-strcase.lo
+  CC       libcurl_la-easy.lo
+  CC       libcurl_la-security.lo
+  CC       libcurl_la-curl_fnmatch.lo
+  CC       libcurl_la-fileinfo.lo
+  CC       libcurl_la-ftplistparser.lo
+  CC       libcurl_la-wildcard.lo
+  CC       libcurl_la-krb5.lo
+  CC       libcurl_la-memdebug.lo
+  CC       libcurl_la-http_chunks.lo
+  CC       libcurl_la-strtok.lo
+  CC       libcurl_la-connect.lo
+  CC       libcurl_la-llist.lo
+  CC       libcurl_la-hash.lo
+  CC       libcurl_la-multi.lo
+  CC       libcurl_la-content_encoding.lo
+  CC       libcurl_la-share.lo
+  CC       libcurl_la-http_digest.lo
+  CC       libcurl_la-md4.lo
+  CC       libcurl_la-md5.lo
+  CC       libcurl_la-http_negotiate.lo
+  CC       libcurl_la-inet_pton.lo
+  CC       libcurl_la-strtoofft.lo
+  CC       libcurl_la-strerror.lo
+  CC       libcurl_la-amigaos.lo
+  CC       libcurl_la-hostasyn.lo
+  CC       libcurl_la-hostip4.lo
+  CC       libcurl_la-hostip6.lo
+  CC       libcurl_la-hostsyn.lo
+  CC       libcurl_la-inet_ntop.lo
+  CC       libcurl_la-parsedate.lo
+  CC       libcurl_la-select.lo
+  CC       libcurl_la-tftp.lo
+  CC       libcurl_la-splay.lo
+  CC       libcurl_la-strdup.lo
+  CC       libcurl_la-socks.lo
+  CC       libcurl_la-curl_addrinfo.lo
+  CC       libcurl_la-socks_gssapi.lo
+  CC       libcurl_la-socks_sspi.lo
+  CC       libcurl_la-curl_sspi.lo
+  CC       libcurl_la-slist.lo
+  CC       libcurl_la-nonblock.lo
+  CC       libcurl_la-curl_memrchr.lo
+  CC       libcurl_la-imap.lo
+  CC       libcurl_la-pop3.lo
+  CC       libcurl_la-smtp.lo
+  CC       libcurl_la-pingpong.lo
+  CC       libcurl_la-rtsp.lo
+  CC       libcurl_la-curl_threads.lo
+  CC       libcurl_la-warnless.lo
+  CC       libcurl_la-hmac.lo
+  CC       libcurl_la-curl_rtmp.lo
+  CC       libcurl_la-openldap.lo
+  CC       libcurl_la-curl_gethostname.lo
+  CC       libcurl_la-gopher.lo
+  CC       libcurl_la-idn_win32.lo
+  CC       libcurl_la-http_proxy.lo
+  CC       libcurl_la-non-ascii.lo
+  CC       libcurl_la-asyn-ares.lo
+  CC       libcurl_la-asyn-thread.lo
+  CC       libcurl_la-curl_gssapi.lo
+  CC       libcurl_la-http_ntlm.lo
+  CC       libcurl_la-curl_ntlm_wb.lo
+  CC       libcurl_la-curl_ntlm_core.lo
+  CC       libcurl_la-curl_sasl.lo
+  CC       libcurl_la-rand.lo
+  CC       libcurl_la-curl_multibyte.lo
+  CC       libcurl_la-hostcheck.lo
+  CC       libcurl_la-conncache.lo
+  CC       libcurl_la-dotdot.lo
+  CC       libcurl_la-x509asn1.lo
+  CC       libcurl_la-http2.lo
+  CC       libcurl_la-smb.lo
+  CC       libcurl_la-curl_endian.lo
+  CC       libcurl_la-curl_des.lo
+  CC       libcurl_la-system_win32.lo
+  CC       libcurl_la-mime.lo
+  CC       libcurl_la-sha256.lo
+  CC       libcurl_la-setopt.lo
+  CC       libcurl_la-curl_path.lo
+  CC       libcurl_la-curl_ctype.lo
+  CC       libcurl_la-curl_range.lo
+  CC       libcurl_la-psl.lo
+  CC       libcurl_la-doh.lo
+  CC       libcurl_la-urlapi.lo
+  CC       libcurl_la-curl_get_line.lo
+  CC       libcurl_la-altsvc.lo
+  CC       libcurl_la-socketpair.lo
+  CC       libcurl_la-rename.lo
+  CC       vauth/libcurl_la-vauth.lo
+  CC       vauth/libcurl_la-cleartext.lo
+  CC       vauth/libcurl_la-cram.lo
+  CC       vauth/libcurl_la-digest.lo
+  CC       vauth/libcurl_la-digest_sspi.lo
+  CC       vauth/libcurl_la-krb5_gssapi.lo
+  CC       vauth/libcurl_la-krb5_sspi.lo
+  CC       vauth/libcurl_la-ntlm.lo
+  CC       vauth/libcurl_la-ntlm_sspi.lo
+  CC       vauth/libcurl_la-oauth2.lo
+  CC       vauth/libcurl_la-spnego_gssapi.lo
+  CC       vauth/libcurl_la-spnego_sspi.lo
+  CC       vtls/libcurl_la-openssl.lo
+  CC       vtls/libcurl_la-gtls.lo
+  CC       vtls/libcurl_la-vtls.lo
+  CC       vtls/libcurl_la-nss.lo
+  CC       vtls/libcurl_la-mbedtls_threadlock.lo
+  CC       vtls/libcurl_la-wolfssl.lo
+  CC       vtls/libcurl_la-schannel.lo
+  CC       vtls/libcurl_la-schannel_verify.lo
+  CC       vtls/libcurl_la-sectransp.lo
+  CC       vtls/libcurl_la-gskit.lo
+  CC       vtls/libcurl_la-mbedtls.lo
+  CC       vtls/libcurl_la-mesalink.lo
+  CC       vtls/libcurl_la-bearssl.lo
+  CC       vquic/libcurl_la-ngtcp2.lo
+  CC       vquic/libcurl_la-quiche.lo
+  CC       vssh/libcurl_la-libssh2.lo
+  CC       vssh/libcurl_la-libssh.lo
+  CC       vssh/libcurl_la-wolfssh.lo
+  CCLD     libcurl.la
+make[1]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make[1]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+ /usr/bin/mkdir -p '/opt/devkitpro/portlibs/switch/lib'
+ /bin/bash ../libtool   --mode=install /usr/bin/install -c   libcurl.la '/opt/devkitpro/portlibs/switch/lib'
+libtool: install: /usr/bin/install -c .libs/libcurl.lai /opt/devkitpro/portlibs/switch/lib/libcurl.la
+libtool: install: /usr/bin/install -c .libs/libcurl.a /opt/devkitpro/portlibs/switch/lib/libcurl.a
+libtool: install: chmod 644 /opt/devkitpro/portlibs/switch/lib/libcurl.a
+libtool: install: aarch64-none-elf-gcc-ranlib /opt/devkitpro/portlibs/switch/lib/libcurl.a
+make[1]: Nothing to be done for 'install-data-am'.
+make[1]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/lib'
+make: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+Making install in curl
+make[1]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include/curl'
+make[2]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include/curl'
+make[2]: Nothing to be done for 'install-exec-am'.
+ /usr/bin/mkdir -p '/opt/devkitpro/portlibs/switch/include/curl'
+ /usr/bin/install -c -m 644 curl.h curlver.h easy.h mprintf.h stdcheaders.h multi.h typecheck-gcc.h system.h urlapi.h '/opt/devkitpro/portlibs/switch/include/curl'
+make[2]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include/curl'
+make[1]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include/curl'
+make[1]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+make[2]: Entering directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+make[2]: Nothing to be done for 'install-exec-am'.
+make[2]: Nothing to be done for 'install-data-am'.
+make[2]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+make[1]: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+make: Leaving directory '/tmp/switch-curl-mbedtls/curl-7.69.1/include'
+ /usr/bin/mkdir -p '/opt/devkitpro/portlibs/switch/bin'
+ /usr/bin/install -c curl-config '/opt/devkitpro/portlibs/switch/bin'
+ /usr/bin/mkdir -p '/opt/devkitpro/portlibs/switch/lib/pkgconfig'
+ /usr/bin/install -c -m 644 libcurl.pc '/opt/devkitpro/portlibs/switch/lib/pkgconfig'
+make: aarch64-none-elf-pkg-config: No such file or directory
+make: aarch64-none-elf-pkg-config: No such file or directory
+addons.cpp
+anilist.cpp
+cinemeta.cpp
+curl_http.cpp
+downloads.cpp
+favorites.cpp
+log.cpp
+mse.cpp
+progress.cpp
+subtitles.cpp
+theme.cpp
+torrent.cpp
+upnext.cpp
+verifier.cpp
+app.cpp
+download_engine.cpp
+gai_compat.cpp
+keyboard.cpp
+main.cpp
+player.cpp
+posters.cpp
+torrentstream.cpp
+ui.cpp
+built ... vidiio.nacp
+linking vidiio.elf
+Visiting directories...
+Calculating metadata...
+Writing /__w/vidiio/vidiio/switch/romfs/font.ttf to RomFS image...
+built ... vidiio.nro
