@@ -49,6 +49,7 @@ import com.ominix.vidiio.data.model.StreamSource
 import com.ominix.vidiio.data.repository.SourceHealth
 import com.ominix.vidiio.ui.components.SourceHealthBadge
 import com.ominix.vidiio.ui.components.tvFocusRing
+import com.ominix.vidiio.ui.tv.LocalIsTv
 import com.ominix.vidiio.ui.components.GlassCard
 import com.ominix.vidiio.ui.components.RiveLoader
 import com.ominix.vidiio.ui.viewmodel.DetailsUiState
@@ -520,6 +521,15 @@ fun MovieDetailContent(
                     s.name?.takeIf { it.isNotBlank() } ?: "Season ${s.seasonNumber}"
                 }
                 var seasonMenuOpen by remember(movie.id) { mutableStateOf(false) }
+                // On a TV, put the remote on the open menu, on the season you are on.
+                val isTv = LocalIsTv.current
+                val seasonFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                LaunchedEffect(seasonMenuOpen, isTv) {
+                    if (isTv && seasonMenuOpen) {
+                        kotlinx.coroutines.delay(120)
+                        runCatching { seasonFocus.requestFocus() }
+                    }
+                }
                 val currentSeason = movie.seasons.getOrNull(selectedSeasonIndex.coerceIn(0, movie.seasons.lastIndex))
                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     // A drop-down keeps long lists easy to use: One Pace alone has 34 seasons.
@@ -551,6 +561,9 @@ fun MovieDetailContent(
                                         fontWeight = if (index == selectedSeasonIndex) FontWeight.Bold else FontWeight.Normal
                                     )
                                 },
+                                modifier = if (isTv && index == selectedSeasonIndex) {
+                                    Modifier.focusRequester(seasonFocus)
+                                } else Modifier,
                                 onClick = {
                                     selectedSeasonIndex = index
                                     seasonMenuOpen = false
@@ -690,6 +703,16 @@ fun SourceSelectorBottomSheet(
     val enabledSources by viewModel.enabledSources.collectAsState()
     val stremioAddons by viewModel.stremioAddons.collectAsState()
     val streamAddons by viewModel.streamAddons.collectAsState()
+    // A TV remote has no pointer: as soon as the sheet is up, land on the first row.
+    val isTv = LocalIsTv.current
+    val firstRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (!isTv) return@LaunchedEffect
+        repeat(12) {
+            kotlinx.coroutines.delay(150)
+            if (runCatching { firstRowFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
 
     fun addonLabel(url: String): String =
         runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url.take(30)
@@ -758,7 +781,8 @@ fun SourceSelectorBottomSheet(
                     SourceToggleRow(
                         name = name,
                         isEnabled = enabledSources.contains(id),
-                        onToggle = { viewModel.toggleSource(id) }
+                        onToggle = { viewModel.toggleSource(id) },
+                        modifier = if (index == 0) Modifier.focusRequester(firstRowFocus) else Modifier
                     )
                 }
 
@@ -791,9 +815,9 @@ fun SourceSelectorBottomSheet(
 
 /** One source row in the selector: the whole row is the toggle, so a remote press flips it once. */
 @Composable
-private fun SourceToggleRow(name: String, isEnabled: Boolean, onToggle: () -> Unit) {
+private fun SourceToggleRow(name: String, isEnabled: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     GlassCard(
-        modifier = Modifier.padding(vertical = 2.dp),
+        modifier = modifier.padding(vertical = 2.dp),
         onClick = onToggle,
         alpha = 0.05f
     ) {
