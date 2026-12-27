@@ -30,6 +30,21 @@ import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 
+/**
+ * Details title for an addon title. Some addons (the official One Pace addon) put an update banner
+ * at the start of the meta name ("OUTDATED - CHECK DESCRIPTION - One Pace"); drop it, keep the name.
+ */
+internal fun cleanAddonTitle(raw: String): String {
+    var title = raw.trim()
+    for (marker in listOf("OUTDATED - CHECK DESCRIPTION -", "OUTDATED -")) {
+        if (title.startsWith(marker, ignoreCase = true)) {
+            title = title.substring(marker.length).trim()
+            break
+        }
+    }
+    return title.ifBlank { raw }
+}
+
 class MovieRepository(
     private val tmdbService: TMDBService,
     private val scrapers: List<Scraper>,
@@ -411,7 +426,7 @@ class MovieRepository(
                         )
                     }
                 movie.copy(
-                    title = meta.name,
+                    title = cleanAddonTitle(meta.name),
                     posterUrl = meta.poster ?: movie.posterUrl,
                     backdropUrl = meta.background ?: movie.backdropUrl,
                     synopsis = meta.description ?: movie.synopsis,
