@@ -126,20 +126,37 @@ static void testBuiltinUrls() {
     bool hasPengu = false;
     bool hasFreeClaw = false;
     bool hasMoviezz = false;
+    bool hasOnePaceOne = false;
+    bool hasOnePaceTwo = false;
     const std::string freeClawUrl = "https://freeclaw.duckbuck812.workers.dev/c/eyJ0IjoiM3M1YTBzM2Y1YyJ9/manifest.json";
     const std::string moviezzUrl = "https://moviezz.pxxl.pro/u/b798e3d0c4e1041950e826f0818899d4/manifest.json";
+    const std::string onepaceOneUrl = "https://fedew04.github.io/OnePaceStremio/manifest.json";
     for (const auto& u : urls) {
         if (u.find("torrentio.strem.fun") != std::string::npos) hasTorrentio = true;
         if (u.find("hd.plavio.site") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPlavio = true;
         if (u.find("pengu.uk") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPengu = true;
         if (u == freeClawUrl) hasFreeClaw = true;
         if (u == moviezzUrl) hasMoviezz = true;
+        if (u == onepaceOneUrl) hasOnePaceOne = true;
+        if (u.find("onepace.e6ip.com") != std::string::npos) hasOnePaceTwo = true;
     }
     CHECK(hasTorrentio);
     CHECK(hasPlavio);
     CHECK(hasPengu);
     CHECK(hasFreeClaw);
     CHECK(hasMoviezz);
+    CHECK(hasOnePaceOne);
+    CHECK(hasOnePaceTwo);
+
+    // The two One Pace addons carry separate labels, whatever their manifest says.
+    AddonManifest m;
+    CHECK(parseManifest(R"({"id": "com.onepace.fedew", "name": "!!! OUTDATED !!! One Pace Addon"})", onepaceOneUrl, m));
+    CHECK_EQ_STR(m.name, "One Pace Source One (Official)");
+    CHECK(parseManifest(R"({"id": "org.onepace.rdbridge", "name": "One Pace Addon | P2P"})",
+                        "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json", m));
+    CHECK_EQ_STR(m.name, "One Pace Source Two (Fan Made)");
+    CHECK(parseManifest(R"({"id": "other", "name": "Other Addon"})", "https://example.com/manifest.json", m));
+    CHECK_EQ_STR(m.name, "Other Addon");
 }
 
 static void testStreamsResponse() {

@@ -83,8 +83,8 @@ class AddonManager(
             val loaded = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
                 stremioService.getManifest(url)
             }
-            manifest = loaded
-            if (loaded != null) synchronized(manifestLock) { manifestCache[url] = loaded }
+            manifest = loaded?.let { labeledManifest(url, it) }
+            if (manifest != null) synchronized(manifestLock) { manifestCache[url] = manifest }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("AddonManager", "Error fetching manifest from $url", e)
@@ -94,6 +94,21 @@ class AddonManager(
         }
         return manifest
     }
+
+    /** Clear labels for the two bundled One Pace addons, so their streams and rows are told apart. */
+    private fun labeledManifest(url: String, manifest: Manifest): Manifest {
+        val label = when {
+            url.contains("OnePaceStremio", ignoreCase = true) -> "One Pace Source One (Official)"
+            url.contains("onepace.e6ip.com", ignoreCase = true) -> "One Pace Source Two (Fan Made)"
+            else -> return manifest
+        }
+        return manifest.copy(name = label)
+    }
+
+    /** Row title of a catalogue: the labelled addon name for One Pace, else the catalogue name. */
+    private fun catalogTitle(addon: InstalledAddon, catalog: com.ominix.vidiio.data.model.stremio.Catalog): String =
+        if (addon.url.contains("onepace", ignoreCase = true)) addon.manifest.name
+        else catalog.name?.takeIf { it.isNotBlank() } ?: addon.manifest.name
 
     suspend fun getStreamSources(type: String, id: String): List<StreamSource> = coroutineScope {
         val disabledSources = settingsRepository.sourcesFlow.first()
@@ -353,7 +368,7 @@ class AddonManager(
                     async {
                         try {
                             val url = "${addon.baseUrl}catalog/${catalog.type}/${catalog.id}.json"
-                            (catalog.name ?: addon.manifest.name) to (kotlinx.coroutines.withTimeoutOrNull(ADDON_CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
+                            catalogTitle(addon, catalog) to (kotlinx.coroutines.withTimeoutOrNull(ADDON_CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             Log.e("AddonManager", "Error fetching catalog ${catalog.name}", e); null
@@ -372,7 +387,7 @@ class AddonManager(
                     async {
                         runCatching {
                             val url = "${addon.baseUrl}catalog/${catalog.type}/${catalog.id}.json"
-                            (catalog.name ?: addon.manifest.name) to (kotlinx.coroutines.withTimeoutOrNull(CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
+                            catalogTitle(addon, catalog) to (kotlinx.coroutines.withTimeoutOrNull(CATALOG_TIMEOUT_MS) { stremioService.getCatalog(url).metas } ?: emptyList())
                         }.getOrNull()
                     }
                 }
@@ -552,6 +567,8 @@ class AddonManager(
             "https://cyberflix.elfhosted.com/manifest.json",
             "https://comet.elfhosted.com/manifest.json",
             "https://mediafusion.elfhosted.com/manifest.json",
+            // One Pace: source one is the official addon, source two is the fan-made P2P addon.
+            "https://fedew04.github.io/OnePaceStremio/manifest.json",
             "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
             "https://addon.notorrent2.workers.dev/manifest.json",
             "https://opensubtitles-v3.strem.io/manifest.json",

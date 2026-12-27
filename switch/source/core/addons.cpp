@@ -366,6 +366,8 @@ const std::vector<std::string>& builtinAddonUrls() {
         "https://cyberflix.elfhosted.com/manifest.json",
         "https://comet.elfhosted.com/manifest.json",
         "https://mediafusion.elfhosted.com/manifest.json",
+        // One Pace: source one is the official addon, source two is the fan-made P2P addon.
+        "https://fedew04.github.io/OnePaceStremio/manifest.json",
         "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
         "https://addon.notorrent2.workers.dev/manifest.json",
         "https://opensubtitles-v3.strem.io/manifest.json",
@@ -390,6 +392,13 @@ bool parseManifest(const std::string& body, const std::string& manifestUrl, Addo
     AddonManifest m;
     m.id = id;
     m.name = name;
+    // Bundled One Pace addons get clear labels so the two sources are told apart.
+    const std::string lowerUrl = strutil::toLower(manifestUrl);
+    if (strutil::contains(lowerUrl, "onepacestremio")) {
+        m.name = "One Pace Source One (Official)";
+    } else if (strutil::contains(lowerUrl, "onepace.e6ip.com")) {
+        m.name = "One Pace Source Two (Fan Made)";
+    }
     m.description = strField(root, "description");
     m.version = strField(root, "version");
     m.manifestUrl = manifestUrl;

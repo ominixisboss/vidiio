@@ -186,7 +186,8 @@ private fun AnimeContent(
 
         // One Pace (and any other bundled anime addon) leads the popular shelf, ahead of the AniList
         // titles. It is a TMDB-style title, so it opens straight to details rather than being matched.
-        val addonMovies = state.addons.orEmpty().flatMap { it.movies }
+        // Each card carries its addon label (One Pace Source One / Source Two), so the copies stay apart.
+        val addonMovies = state.addons.orEmpty().flatMap { shelf -> shelf.movies.map { shelf.name to it } }
         if (addonMovies.isNotEmpty() || !state.popularSeason.isNullOrEmpty()) {
             item(key = "popular") {
                 BrowseSection("Popular Anime", null, Palette.primary) {
@@ -194,10 +195,10 @@ private fun AnimeContent(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(addonMovies, key = { "addon-${it.id}" }) { movie ->
+                        items(addonMovies, key = { "${it.first}-${it.second.id}" }) { (label, movie) ->
                             PosterCard(
                                 palette = Palette, title = movie.title, imageUrl = movie.posterUrl,
-                                subtitle = "Every arc, in order", score = movie.rating, strip = null,
+                                subtitle = label, score = movie.rating, strip = null,
                                 stripColor = Palette.tertiary, cornerChip = null, loading = false,
                                 onClick = { onOpenMovie(movie) }
                             )

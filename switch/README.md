@@ -58,8 +58,9 @@ What it does:
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
-- **Torrents**: magnet links from Torrentio (and other addons, including One Pace) stream
-  inside the NRO. The magnet keeps the addon's own trackers as well as the public ones.
+- **Torrents**: magnet links from Torrentio (and other addons, including the two bundled
+  One Pace addons: Source One (Official) and Source Two (Fan Made)) stream inside the NRO.
+  The magnet keeps the addon's own trackers as well as the public ones.
   The torrent engine connects to HTTP(S) and UDP (BEP 15) trackers (MSE/PE protocol
   encryption with plaintext fallback, BEP 9 metadata), asks every tracker in turn, uses the
   addon's file index (`fileIdx`) when it sends one and otherwise picks the best video file.
