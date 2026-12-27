@@ -34,7 +34,7 @@ What it does:
   (AniList) at the same time. Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links), plus the bundled FreeClaw and Moviezz
-  addons.
+  addons and the two One Pace addons (Source One (Official) and Source Two (Fan Made)).
 - **Check every source** before you pick it: each direct link is probed for a media
   response, and results are sorted like the Android app: working direct links first, then
   torrents, then unverified, then dead. Direct links that report a size over 4 GB are left
