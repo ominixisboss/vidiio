@@ -52,6 +52,10 @@ class AddonManager(
 
     suspend fun getInstalledAddons(): List<InstalledAddon> = loadAddons(allAddonUrls(), MANIFEST_TIMEOUT_MS)
 
+    /** Installed addons that offer streams (bundled and user-added), for the source selector. */
+    suspend fun getStreamAddons(): List<InstalledAddon> =
+        getInstalledAddons().filter { it.manifest.hasResource("stream") }
+
     /** Manifests for [urls]; an addon that fails or is slow within [timeoutMs] is left out. */
     private suspend fun loadAddons(urls: List<String>, timeoutMs: Long): List<InstalledAddon> = coroutineScope {
         urls.map { url ->

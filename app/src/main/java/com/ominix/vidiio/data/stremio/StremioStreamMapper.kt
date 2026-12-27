@@ -20,10 +20,17 @@ private val PUBLIC_TRACKERS = listOf(
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-fun buildMagnet(infoHash: String, displayName: String?): String {
+fun buildMagnet(infoHash: String, displayName: String?, sources: List<String>? = null): String {
     val sb = StringBuilder("magnet:?xt=urn:btih:").append(infoHash.trim())
     if (!displayName.isNullOrBlank()) sb.append("&dn=").append(enc(displayName))
-    PUBLIC_TRACKERS.forEach { sb.append("&tr=").append(enc(it)) }
+    // Trackers the addon supplies (One Pace lists its own) come first, then the public ones.
+    val trackers = LinkedHashSet<String>()
+    sources.orEmpty().forEach { entry ->
+        val t = entry.trim()
+        if (t.startsWith("tracker:", ignoreCase = true)) trackers.add(t.substringAfter(':').trim())
+    }
+    trackers.addAll(PUBLIC_TRACKERS)
+    trackers.filter { it.isNotBlank() }.forEach { sb.append("&tr=").append(enc(it)) }
     return sb.toString()
 }
 
@@ -75,7 +82,7 @@ fun StremioStream.toStreamSource(addonName: String? = null): StreamSource? {
 
     val streamUrl = when {
         !url.isNullOrBlank() -> url!!
-        !infoHash.isNullOrBlank() -> buildMagnet(infoHash!!, filename ?: label.substringBefore('\n'))
+        !infoHash.isNullOrBlank() -> buildMagnet(infoHash!!, filename ?: label.substringBefore('\n'), sources)
         else -> return null
     }
 

@@ -384,6 +384,10 @@ class MovieRepository(
                 val meta = withTimeoutOrNull(12_000) { addonManager.getMeta(stremioType, movie.id) }
                     ?: return movie
                 val fallbackStill = meta.background ?: meta.poster
+                // Season names from the addon (One Pace names every arc); older data has none.
+                val seasonNames = meta.seasons.orEmpty()
+                    .mapNotNull { s -> s.season?.let { it to s.name } }
+                    .toMap()
                 val seasons = meta.videos.orEmpty()
                     .groupBy { it.season ?: 1 }
                     .toSortedMap()
@@ -393,7 +397,7 @@ class MovieRepository(
                             ?.let { ONE_PACE_ARCS[it] }
                         Season(
                             seasonNumber = seasonNo,
-                            name = arc,
+                            name = seasonNames[seasonNo]?.takeIf { it.isNotBlank() } ?: arc,
                             episodes = sorted.mapIndexed { i, v ->
                                 Episode(
                                     id = v.id,

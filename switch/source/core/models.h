@@ -6,6 +6,9 @@
 #include <utility>
 #include <vector>
 
+// The Switch player cannot seek in HTTP streams larger than 4 GB, so bigger files are hidden.
+constexpr long long kMaxPlayableStreamBytes = 4LL * 1024 * 1024 * 1024;
+
 struct Header {
     std::string name;
     std::string value;

@@ -37,7 +37,8 @@ What it does:
   addons.
 - **Check every source** before you pick it: each direct link is probed for a media
   response, and results are sorted like the Android app: working direct links first, then
-  torrents, then unverified, then dead.
+  torrents, then unverified, then dead. Direct links that report a size over 4 GB are left
+  out: the Switch player cannot play them.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
   The player uses FFmpeg's demuxers and decoders, so MKV, MP4, AVI, MOV, MPEG-TS, FLV,
@@ -57,10 +58,12 @@ What it does:
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
-- **Torrents**: magnet links from Torrentio (and other addons) stream inside the NRO. The
-  torrent engine connects to HTTP(S) and UDP (BEP 15) trackers (MSE/PE protocol encryption
-  with plaintext fallback, BEP 9 metadata), asks every tracker in turn, uses the addon's
-  file index (`fileIdx`) when it sends one and otherwise picks the best video file.
+- **Torrents**: magnet links from Torrentio (and other addons, including One Pace) stream
+  inside the NRO. The magnet keeps the addon's own trackers as well as the public ones.
+  The torrent engine connects to HTTP(S) and UDP (BEP 15) trackers (MSE/PE protocol
+  encryption with plaintext fallback, BEP 9 metadata), asks every tracker in turn, uses the
+  addon's file index (`fileIdx`) when it sends one and otherwise picks the best video file.
+  Files over 4 GB are skipped; when every file is that big the player says so.
   Before playback starts, a file picker appears for multi-file torrents: choose any video
   file with Up/Down and A (the addon's file or the best video is selected first), or press
   B to cancel. While a torrent video is playing, press **ZR** (or tap **Files** in the top
@@ -284,6 +287,9 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   in the torrent. A switch while playing starts the chosen file from the beginning and
   keeps the selected addon subtitle.
 - HLS (`.m3u8`) streams and torrents cannot be downloaded (they play directly).
+- Direct streams that report a size over 4 GB are hidden, and torrent files over 4 GB are
+  skipped: the Switch player cannot play files that big. HLS playlists are kept and play in
+  small segments.
 - Keyboard: the Switch system keyboard (`swkbd`) is tried first; if it fails, the in-app
   on-screen keyboard takes over. The log shows the `swkbdShow` return code and which
   keyboard was used. The in-app keyboard has letters, digits, space and a few symbols only.

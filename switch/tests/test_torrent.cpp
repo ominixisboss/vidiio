@@ -368,6 +368,11 @@ static void testMultiFileAndPicker() {
     // Case-insensitive extension.
     a = {mk("MOVIE.MKV", 5000000), mk("other.txt", 9)};
     CHECK_EQ_INT(pickVideoFile(a), 0);
+    // Files over 4 GB are skipped in favour of a file that fits the Switch stream limit.
+    a = {mk("Movie.2160p.mkv", 5LL * 1024 * 1024 * 1024), mk("Movie.1080p.mkv", 3LL * 1024 * 1024 * 1024)};
+    CHECK_EQ_INT(pickVideoFile(a), 1);
+    a = {mk("Movie.remux.mkv", 8LL * 1024 * 1024 * 1024)};
+    CHECK_EQ_INT(pickVideoFile(a), -1);
     // More container types count as video (MPEG-TS/M2TS, FLV, MPG, RMVB...).
     a = {mk("Show.S01E01.m2ts", 4000000000LL), mk("Show.S01E01.nfo", 5000)};
     CHECK_EQ_INT(pickVideoFile(a), 0);

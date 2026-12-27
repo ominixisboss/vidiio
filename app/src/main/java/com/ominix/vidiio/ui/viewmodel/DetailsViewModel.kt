@@ -55,7 +55,7 @@ class DetailsViewModel(
     subdlService: SubdlService,
     private val settingsRepository: SettingsRepository,
     watchProgressRepository: WatchProgressRepository,
-    addonManager: AddonManager,
+    private val addonManager: AddonManager,
     movie: Movie,
     initialEpisodeId: String? = null,
     torrServerEngine: com.ominix.vidiio.torrent.TorrServerEngine? = null
@@ -94,6 +94,10 @@ class DetailsViewModel(
     val stremioAddons: StateFlow<Set<String>> = settingsRepository.stremioAddonsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
+    /** Every installed stream addon (bundled ones included) as name to URL, for the source selector. */
+    private val _streamAddons = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val streamAddons: StateFlow<List<Pair<String, String>>> = _streamAddons
+
     val uiState: StateFlow<DetailsUiState> = combine(
         session.movie,
         session.streamSources,
@@ -118,6 +122,10 @@ class DetailsViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DetailsUiState.Loading)
 
     init {
+        viewModelScope.launch {
+            runCatching { addonManager.getStreamAddons().map { it.manifest.name to it.url } }
+                .onSuccess { if (it.isNotEmpty()) _streamAddons.value = it }
+        }
         // Favourite state follows whichever movie the session resolved.
         session.movie
             .onEach { resolved ->
@@ -156,7 +164,8 @@ class DetailsViewModel(
         viewModelScope.launch {
             val currentSources = settingsRepository.sourcesFlow.first().toMutableSet()
             if (currentSources.contains(sourceId)) {
-                currentSources.remove(sourceId)
+                // Never leave the viewer with no source at all (same rule as Settings).
+                if (currentSources.size > 1) currentSources.remove(sourceId)
             } else {
                 currentSources.add(sourceId)
             }

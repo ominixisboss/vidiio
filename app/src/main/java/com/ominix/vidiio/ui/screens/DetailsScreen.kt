@@ -43,6 +43,7 @@ import coil.compose.AsyncImage
 import com.ominix.vidiio.data.model.Movie
 import com.ominix.vidiio.data.model.Episode
 import com.ominix.vidiio.data.model.MovieType
+import com.ominix.vidiio.data.model.Season
 import com.ominix.vidiio.ui.components.tvClickable
 import com.ominix.vidiio.data.model.StreamSource
 import com.ominix.vidiio.data.repository.SourceHealth
@@ -515,24 +516,50 @@ fun MovieDetailContent(
         if (movie.type == MovieType.TV_SHOW && movie.seasons.isNotEmpty()) {
             item {
                 Spacer(modifier = Modifier.height(16.dp))
-                SecondaryScrollableTabRow(
-                    selectedTabIndex = selectedSeasonIndex,
-                    containerColor = Color.Transparent,
-                    edgePadding = 16.dp,
-                    divider = {}
-                ) {
-                    movie.seasons.forEachIndexed { index, season ->
-                        Tab(
-                            selected = selectedSeasonIndex == index,
-                            onClick = { selectedSeasonIndex = index },
-                            text = {
-                                Text(
-                                    season.name ?: "Season ${season.seasonNumber}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (selectedSeasonIndex == index) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
+                val seasonName: (Season) -> String = { s ->
+                    s.name?.takeIf { it.isNotBlank() } ?: "Season ${s.seasonNumber}"
+                }
+                var seasonMenuOpen by remember(movie.id) { mutableStateOf(false) }
+                val currentSeason = movie.seasons.getOrNull(selectedSeasonIndex.coerceIn(0, movie.seasons.lastIndex))
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    // A drop-down keeps long lists easy to use: One Pace alone has 34 seasons.
+                    OutlinedButton(
+                        onClick = { seasonMenuOpen = true },
+                        modifier = Modifier.fillMaxWidth().tvFocusRing(RoundedCornerShape(24.dp)),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text(
+                            text = currentSeason?.let(seasonName) ?: "Choose season",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
                         )
+                        Icon(Icons.Rounded.ExpandMore, contentDescription = "Choose season")
+                    }
+                    DropdownMenu(
+                        expanded = seasonMenuOpen,
+                        onDismissRequest = { seasonMenuOpen = false },
+                        modifier = Modifier.heightIn(max = 360.dp)
+                    ) {
+                        movie.seasons.forEachIndexed { index, season ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = seasonName(season),
+                                        fontWeight = if (index == selectedSeasonIndex) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    selectedSeasonIndex = index
+                                    seasonMenuOpen = false
+                                },
+                                trailingIcon = if (index == selectedSeasonIndex) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = "Selected") }
+                                } else null
+                            )
+                        }
                     }
                 }
             }
@@ -662,9 +689,29 @@ fun SourceSelectorBottomSheet(
     val sheetState = rememberModalBottomSheetState()
     val enabledSources by viewModel.enabledSources.collectAsState()
     val stremioAddons by viewModel.stremioAddons.collectAsState()
+    val streamAddons by viewModel.streamAddons.collectAsState()
 
     fun addonLabel(url: String): String =
         runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url.take(30)
+
+    // Bundled addons keep their own source id (plaviohd / penguplay); every other addon is
+    // switched off with "disabled_<url>", the same keys the addon fetcher checks.
+    fun addonToggleId(url: String): String {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("plavio") -> "plaviohd"
+            lower.contains("pengu.uk") -> "penguplay"
+            else -> "disabled_$url"
+        }
+    }
+
+    fun isToggleEnabled(toggleId: String): Boolean =
+        if (toggleId.startsWith("disabled_")) !enabledSources.contains(toggleId)
+        else enabledSources.contains(toggleId)
+
+    // Every installed stream addon with its real name, or the saved URLs until they load.
+    val addonRows: List<Pair<String, String>> =
+        streamAddons.ifEmpty { stremioAddons.map { "${addonLabel(it)} (Stream Addon)" to it } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -686,15 +733,16 @@ fun SourceSelectorBottomSheet(
             )
 
             val builtinSources = listOf(
-                "plaviohd" to "PlavioHD (Multi-Source Scraper)",
-                "penguplay" to "PenguPlay (Live & Stream Scraper)",
                 "knaben" to "Knaben (Torrent Scraper)",
                 "tg" to "TorrentGalaxy (Torrent Scraper)",
                 "1337x" to "1337x (Torrent Scraper)",
                 "yts" to "YTS (Movies Scraper)"
             )
 
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 item {
                     Text(
                         "BUILT-IN TORRENT SCRAPERS",
@@ -707,33 +755,17 @@ fun SourceSelectorBottomSheet(
 
                 items(builtinSources.size) { index ->
                     val (id, name) = builtinSources[index]
-                    val isEnabled = enabledSources.contains(id)
-
-                    GlassCard(
-                        modifier = Modifier.padding(vertical = 2.dp),
-                        onClick = { viewModel.toggleSource(id) },
-                        alpha = 0.05f
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(text = name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Checkbox(
-                                checked = isEnabled,
-                                onCheckedChange = { viewModel.toggleSource(id) },
-                                colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                    }
+                    SourceToggleRow(
+                        name = name,
+                        isEnabled = enabledSources.contains(id),
+                        onToggle = { viewModel.toggleSource(id) }
+                    )
                 }
 
-                if (stremioAddons.isNotEmpty()) {
+                if (addonRows.isNotEmpty()) {
                     item {
                         Text(
-                            "INSTALLED STREMIO STREAM ADDONS",
+                            "STREAM ADDONS",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -741,35 +773,42 @@ fun SourceSelectorBottomSheet(
                         )
                     }
 
-                    val addonsList = stremioAddons.toList()
-                    items(addonsList.size) { index ->
-                        val url = addonsList[index]
-                        val name = "${addonLabel(url)} (Stream Addon)"
-                        val isDisabled = enabledSources.contains("disabled_$url")
-
-                        GlassCard(
-                            modifier = Modifier.padding(vertical = 2.dp),
-                            onClick = { viewModel.toggleSource("disabled_$url") },
-                            alpha = 0.05f
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(text = name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Checkbox(
-                                    checked = !isDisabled,
-                                    onCheckedChange = { viewModel.toggleSource("disabled_$url") },
-                                    colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                        }
+                    items(addonRows.size) { index ->
+                        val (name, url) = addonRows[index]
+                        val toggleId = addonToggleId(url)
+                        SourceToggleRow(
+                            name = name,
+                            isEnabled = isToggleEnabled(toggleId),
+                            onToggle = { viewModel.toggleSource(toggleId) }
+                        )
                     }
                 }
             }
             Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+/** One source row in the selector: the whole row is the toggle, so a remote press flips it once. */
+@Composable
+private fun SourceToggleRow(name: String, isEnabled: Boolean, onToggle: () -> Unit) {
+    GlassCard(
+        modifier = Modifier.padding(vertical = 2.dp),
+        onClick = onToggle,
+        alpha = 0.05f
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Checkbox(
+                checked = isEnabled,
+                onCheckedChange = null,
+                colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
+            )
         }
     }
 }

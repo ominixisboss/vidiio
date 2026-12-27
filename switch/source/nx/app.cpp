@@ -295,17 +295,18 @@ struct SettingRow {
     std::string value;
 };
 
-// Video files a multi-file torrent can play, in torrent order. When no file has a video
-// extension (unusual containers), every non-empty file is offered instead.
+// Video files a multi-file torrent can play, in torrent order. Files over 4 GB are left
+// out (the Switch player cannot play them). When no file has a video extension (unusual
+// containers), every non-empty file under the limit is offered instead.
 std::vector<TorrentStream::FileEntry> torrentPlayableFiles(
     const std::vector<TorrentStream::FileEntry>& all) {
     std::vector<TorrentStream::FileEntry> out;
     for (const TorrentStream::FileEntry& f : all) {
-        if (f.size > 0 && f.isVideo) out.push_back(f);
+        if (f.size > 0 && f.size <= kMaxPlayableStreamBytes && f.isVideo) out.push_back(f);
     }
     if (!out.empty()) return out;
     for (const TorrentStream::FileEntry& f : all) {
-        if (f.size > 0) out.push_back(f);
+        if (f.size > 0 && f.size <= kMaxPlayableStreamBytes) out.push_back(f);
     }
     return out;
 }
@@ -3979,6 +3980,14 @@ void App::Impl::update(float dt) {
                     if (!torrentPickResolved) {
                         const std::vector<TorrentStream::FileEntry> all = TorrentStream::instance().files();
                         const std::vector<TorrentStream::FileEntry> playable = torrentPlayableFiles(all);
+                        if (!all.empty() && playable.empty()) {
+                            // Every file is over 4 GB: nothing in this torrent can play on the Switch.
+                            playerError = "This torrent's video file is over 4 GB and cannot play on Switch.";
+                            applog::warn("torrent", "no playable file under 4 GB (" + std::to_string(all.size()) +
+                                                          " files, " + std::to_string(ts.totalBytes) + " bytes)");
+                            stopTorrent();
+                            break;
+                        }
                         if (!playable.empty()) {
                             torrentHasMultiFiles = playable.size() > 1;
                             if (playable.size() <= 1) {

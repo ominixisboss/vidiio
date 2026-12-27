@@ -151,16 +151,19 @@ static void testStreamsResponse() {
         {"title": "PenguPlay promo", "url": "https://pengu.uk/content/signin.mp4?token=1"},
         {"title": "You must sign in at pengu.uk to watch", "url": "https://pengu.uk/streams/1.mkv"},
         {"title": "PPV Feed", "externalUrl": "https://example.com/watch?url=https%3A%2F%2Fplayer.example%2Fstream"},
-        {"name": "Torrentio", "title": "Interstellar 2014 1080p", "infoHash": "ABC123DEF", "fileIdx": 3},
+        {"name": "Torrentio", "title": "Interstellar 2014 1080p", "infoHash": "ABC123DEF", "fileIdx": 3,
+         "sources": ["tracker:http://bt.example.com:80/announce", "dht:1.2.3.4:6881"]},
         {"name": "HLS", "title": "Live channel", "url": "https://cdn.example/live/master.m3u8?token=abc"},
         {"name": "Stremio", "title": "Some Movie 1080p", "url": "https://cdn.example/movie.mkv"},
-        {"name": "Moviezz 4K VidLink", "description": "Ray Gunn (2026)\n4K\nSource: VidLink", "url": "https://cdn.example/moviezz.mkv"}
+        {"name": "Moviezz 4K VidLink", "description": "Ray Gunn (2026)\n4K\nSource: VidLink", "url": "https://cdn.example/moviezz.mkv"},
+        {"name": "HDHub", "title": "Huge Movie 2025 1080p 5.2 GB", "url": "https://cdn.example/huge.mkv"},
+        {"name": "HLS", "title": "Big live 5 GB", "url": "https://cdn.example/live/big.m3u8"}
     ]})";
 
     std::vector<StreamSource> out = parseStreamsResponse(body, "HDHub");
-    // Two sign-in clips and the web-page-only entry are dropped.
-    CHECK_EQ_INT(out.size(), 6);
-    if (out.size() != 6) return;
+    // Two sign-in clips, the web-page-only entry and the 5.2 GB file are dropped.
+    CHECK_EQ_INT(out.size(), 7);
+    if (out.size() != 7) return;
 
     const StreamSource& direct = out[0];
     CHECK_EQ_INT(direct.fileIndex, -1);
@@ -183,6 +186,9 @@ static void testStreamsResponse() {
     CHECK(magnet.isTorrent);
     CHECK(strutil::startsWith(magnet.url, "magnet:?xt=urn:btih:ABC123DEF"));
     CHECK(magnet.url.find("&tr=") != std::string::npos);
+    // The addon's tracker from `sources` is kept; DHT nodes are not trackers.
+    CHECK(magnet.url.find("bt.example.com") != std::string::npos);
+    CHECK(magnet.url.find("1.2.3.4") == std::string::npos);
     CHECK_EQ_INT(magnet.fileIndex, 3);  // Stremio fileIdx picks the file inside the torrent
     CHECK_EQ_STR(magnet.quality, "1080P");
     CHECK(magnet.serverName.find("Torrentio") != std::string::npos);
@@ -199,6 +205,11 @@ static void testStreamsResponse() {
     CHECK(described.serverName.find("Moviezz") != std::string::npos);
     CHECK(described.serverName.find("Ray Gunn") != std::string::npos);
     CHECK_EQ_STR(described.quality, "4K");
+
+    // HLS is kept even when the label says over 4 GB: mpv reads it in small segments.
+    const StreamSource& bigHls = out[6];
+    CHECK(bigHls.isM3u8);
+    CHECK_EQ_STR(bigHls.url, "https://cdn.example/live/big.m3u8");
 
     // A bad body yields nothing instead of throwing.
     CHECK(parseStreamsResponse("{ nope", "HDHub").empty());

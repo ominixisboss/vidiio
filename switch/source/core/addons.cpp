@@ -95,15 +95,73 @@ bool hasHeaderIgnoreCase(const std::vector<Header>& headers, const std::string& 
     return false;
 }
 
-std::string buildMagnet(const std::string& infoHash, const std::string& displayName) {
+std::string buildMagnet(const std::string& infoHash, const std::string& displayName,
+                        const std::vector<std::string>& extraTrackers = {}) {
     std::string magnet = "magnet:?xt=urn:btih:" + strutil::trim(infoHash);
     if (!strutil::trim(displayName).empty()) {
         magnet += "&dn=" + strutil::urlEncode(displayName);
     }
+    // Addon trackers first (One Pace lists its own trackers), then the public ones.
+    std::vector<std::string> trackers;
+    for (const std::string& t : extraTrackers) {
+        if (!t.empty() && std::find(trackers.begin(), trackers.end(), t) == trackers.end()) trackers.push_back(t);
+    }
     for (const char* tracker : kPublicTrackers) {
-        magnet += "&tr=" + strutil::urlEncode(tracker);
+        const std::string t = tracker;
+        if (std::find(trackers.begin(), trackers.end(), t) == trackers.end()) trackers.push_back(t);
+    }
+    for (const std::string& t : trackers) {
+        magnet += "&tr=" + strutil::urlEncode(t);
     }
     return magnet;
+}
+
+// Trackers from a stream's `sources` array (Stremio: "tracker:http://..."); DHT nodes are skipped.
+std::vector<std::string> trackersFromSources(const json& obj) {
+    std::vector<std::string> out;
+    auto it = obj.find("sources");
+    if (it == obj.end() || !it->is_array()) return out;
+    for (const json& s : *it) {
+        if (!s.is_string()) continue;
+        const std::string entry = strutil::trim(s.get<std::string>());
+        if (strutil::toLower(entry).compare(0, 8, "tracker:") != 0) continue;
+        const std::string tracker = strutil::trim(entry.substr(8));
+        if (!tracker.empty() && std::find(out.begin(), out.end(), tracker) == out.end()) out.push_back(tracker);
+    }
+    return out;
+}
+
+// Bytes from a size label like "1.6 GB" or "700 MB"; 0 when it cannot be read.
+long long sizeTextBytes(const std::string& text) {
+    double value = 0.0;
+    double scale = 1.0;
+    bool anyDigit = false;
+    bool afterDot = false;
+    size_t i = 0;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c >= '0' && c <= '9') {
+            anyDigit = true;
+            if (afterDot) {
+                scale /= 10.0;
+                value += (c - '0') * scale;
+            } else {
+                value = value * 10.0 + (c - '0');
+            }
+        } else if (c == '.' && !afterDot) {
+            afterDot = true;
+        } else if (anyDigit) {
+            break;
+        }
+    }
+    if (!anyDigit) return 0;
+    while (i < text.size() && text[i] == ' ') ++i;
+    if (i >= text.size()) return 0;
+    const char unit = (text[i] >= 'A' && text[i] <= 'Z') ? static_cast<char>(text[i] - 'A' + 'a') : text[i];
+    if (unit == 'g') return static_cast<long long>(value * 1024.0 * 1024.0 * 1024.0);
+    if (unit == 'm') return static_cast<long long>(value * 1024.0 * 1024.0);
+    if (unit == 't') return static_cast<long long>(value * 1024.0 * 1024.0 * 1024.0 * 1024.0);
+    return 0;
 }
 
 const std::regex& qualityRegex() {
@@ -222,7 +280,7 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
         return false;
     } else if (!infoHash.empty()) {
         const std::string dn = !filename.empty() ? filename : label.substr(0, label.find('\n'));
-        streamUrl = buildMagnet(infoHash, dn);
+        streamUrl = buildMagnet(infoHash, dn, trackersFromSources(obj));
         isTorrent = true;
     } else {
         return false;
@@ -271,6 +329,16 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
     out.seeders = findSeeders(label);
     out.fileIndex = isTorrent ? fileIndex : -1;
     out.headers = std::move(headers);
+
+    // Direct links over 4 GB fail in the Switch player, so leave them out of the list.
+    // (HLS playlists are kept: mpv reads them in small segments.) Torrents are kept and
+    // their files are filtered once the metadata gives each file's size.
+    long long knownBytes = sizeBytes;
+    if (knownBytes <= 0) knownBytes = sizeTextBytes(size);
+    if (!isTorrent && !out.isM3u8 && knownBytes > kMaxPlayableStreamBytes) {
+        applog::info("addons", "dropped stream over 4 GB: " + displayName + " (" + size + ")");
+        return false;
+    }
     return true;
 }
 

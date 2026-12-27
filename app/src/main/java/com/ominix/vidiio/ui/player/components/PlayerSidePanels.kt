@@ -401,8 +401,6 @@ fun SourcesPanel(
                                         Text("★ RECOMMENDED", color = Color(0xFF4CAF50), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                     }
                                 }
-                                    }
-                                }
                                 if (source.is4K) {
                                     Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFFFB300)) {
                                         Text("4K UHD", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
@@ -444,3 +442,5 @@ fun SourcesPanel(
                 }
             }
         }
+    }
+}

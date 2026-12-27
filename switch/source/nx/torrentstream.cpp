@@ -6,6 +6,7 @@
 
 #include "../core/curl_http.h"
 #include "../core/log.h"
+#include "../core/models.h"
 #include "../core/mse.h"
 #include "../core/strutil.h"
 #include "../core/torrent.h"
@@ -1206,12 +1207,17 @@ bool TorrentStream::Impl::checkMetadataReady() {
     return true;
 }
 
-// File to stream first: the file the addon chose (Stremio fileIdx) when it is in range,
-// else the best video file, else the first file.
+// File to stream first: the file the addon chose (Stremio fileIdx) when it is in range
+// and fits the Switch 4 GB stream limit, else the best video file, else the first file.
 int TorrentStream::Impl::pickInitialFile() const {
+    auto fits = [](long long len) { return len > 0 && len <= kMaxPlayableStreamBytes; };
     if (preferredFile >= 0 && preferredFile < static_cast<int>(info.files.size()) &&
-        info.files[static_cast<size_t>(preferredFile)].length > 0) {
+        fits(info.files[static_cast<size_t>(preferredFile)].length)) {
         return preferredFile;
+    }
+    if (info.videoFileIndex >= 0 && info.videoFileIndex < static_cast<int>(info.files.size()) &&
+        fits(info.files[static_cast<size_t>(info.videoFileIndex)].length)) {
+        return info.videoFileIndex;
     }
     return info.videoFileIndex >= 0 ? info.videoFileIndex : 0;
 }

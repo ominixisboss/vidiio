@@ -2,6 +2,7 @@
 // peer wire framing, HTTP Range helpers). Pure C++17: no sockets, no libcurl, no SDL.
 #include "torrent.h"
 
+#include "models.h"
 #include "strutil.h"
 
 #include <algorithm>
@@ -671,6 +672,8 @@ int pickVideoFile(const std::vector<TorrentInfo::File>& files) {
         for (int i = 0; i < static_cast<int>(files.size()); ++i) {
             const TorrentInfo::File& f = files[i];
             if (f.length <= 0) continue;
+            // Files over 4 GB cannot play in the Switch player.
+            if (f.length > kMaxPlayableStreamBytes) continue;
             if (needVideoExt && !hasVideoExtension(f.path)) continue;
             if (needMinSize && f.length < kMinVideoFileBytes) continue;
             if (skipJunk && isJunkPath(f.path)) continue;

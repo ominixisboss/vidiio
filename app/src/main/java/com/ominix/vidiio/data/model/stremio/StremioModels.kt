@@ -108,7 +108,17 @@ data class StremioMetaDetail(
     val releaseInfo: String? = null,
     val imdbRating: String? = null,
     val genres: List<String>? = null,
-    val videos: List<StremioVideo>? = null
+    val videos: List<StremioVideo>? = null,
+    /** Named seasons, when the addon supplies them (One Pace names each arc). */
+    val seasons: List<StremioSeason>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class StremioSeason(
+    val season: Int? = null,
+    val name: String? = null,
+    val overview: String? = null,
+    val poster: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -132,5 +142,7 @@ data class StremioStream(
     val url: String? = null,
     val infoHash: String? = null,
     val fileIdx: Int? = null,
+    /** Trackers for an infoHash stream, as "tracker:http://..." (and "dht:..." nodes). */
+    val sources: List<String>? = null,
     val behaviorHints: Map<String, Any>? = null
 )
