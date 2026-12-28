@@ -147,7 +147,9 @@ and anime sources only (AniList and the two One Pace add-ons; no movie / TV stre
   Favorites, watch progress, posters and downloads use the same SD card files as Vidiio,
   so My List carries across both NROs; Continue Watching in Vidiio Anime lists One Pace
   entries only. AniList titles in My List are saved by their AniList id and open the
-  AniList Details page.
+  AniList Details page. My List and the Home My List shelf show One Pace and AniList titles
+  only: movie and TV favorites that Vidiio saved in the same favorites file are skipped in
+  Vidiio Anime, and the My List count on the Library screen counts only these titles.
 - **Sources (anime only)**: the bundled add-ons are AniList Anime (catalogue, episode
   lists and official watch links, built in), One Pace Source One, One Pace Source Two (the
   only stream sources: One Pace episodes) and the subtitle add-ons (OpenSubtitles v3,
@@ -168,6 +170,55 @@ and anime sources only (AniList and the two One Pace add-ons; no movie / TV stre
 - **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 5` (the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top), and AniList detail loads log `anime: detail ready: ... | stream match: off (anime sources only)`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`.
+
+### Check list on the Switch
+
+Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks like
+`2026-12-28 01:00:00.000 [INFO] app: addons loaded: 5 of 5` (date, level, tag, message).
+
+1. **Sources**: the log shows `app: addons loaded: 5 of 5`, then `app: addons ready: 6
+   (AniList Anime catalogue add-on is built in)` and `onepace: catalogue: N titles`. A
+   number below 5 in "addons loaded" means an add-on did not answer; the `addons` tag
+   lines name the 5 manifests (One Pace Source One / Two and the 3 subtitle add-ons).
+2. **Boot and top bar**: the boot shows the emblem (`ui: anime logo ready: ... bytes, boot
+   200 px, header 48 px`). Home opens with the top tab bar: emblem, Home, Browse, Search,
+   Library; the active tab is underlined in the theme accent. There is no bottom nav bar;
+   the hints sit at the bottom edge. Sub-screens show their title on the right.
+3. **Tabs**: **LB / RB** or a tap on the top bar moves between the tabs. The log shows
+   `app: section -> Browse` (also `Home`, `Search`, `Library` and the tab labels). Browse
+   shows the One Pace tab first, then the AniList tabs; every card has its title under it.
+4. **Home banner and rails**: the 300 px banner shows the art, the ONE PACE / ANIME tag,
+   the title, the meta line, one description line and the **Start Watching** button; the
+   dots switch titles. Rails have an accent bar heading and titles under the posters.
+   **A** on the banner opens the One Pace Details page (`onepace: open detail: "..."
+   (pp_...)`, then `onepace: detail ready for pp_...: N episodes, M arcs`).
+5. **AniList title (not One Pace)**: open one from Trending or Popular. Details shows the
+   episodes and the Official links tab. **A** on an episode opens its official page, or
+   shows "No official link for this episode...". A film's Episodes tab points to Official
+   links. Log: `anime: open detail: "<title>" (AniList <id>)`, then `anime: detail ready:
+   "<title>" (AniList <id>) | anilist=ok episodes=N links=M | stream match: off (anime
+   sources only)`, and `anime: official watch link: <site> https://...` when a link opens.
+   No `sources: request:` line appears for an AniList title.
+6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
+   `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
+   (Official), One Pace Source Two (Fan Made)`, then `addons: streams from One Pace Source
+   One (Official): N in X ms` and `play: start: ... | addon=... | quality=...`.
+7. **Add-ons**: Library > Add-ons shows 6 entries: AniList Anime, One Pace Source One, One
+   Pace Source Two, OpenSubtitles v3, OpenSubtitles v3 Pro and SubSource. No HDHub,
+   PlavioHD, PenguPlay or Torrentio. Toggling one logs `addons: <name> enabled` or
+   `addons: <name> disabled`.
+8. **My List**: Library > My List and the Home My List shelf show One Pace and AniList
+   titles only; movie / TV favorites saved in Vidiio are not shown, and the Library row
+   count matches. **Minus** on an AniList title adds it, and it opens the AniList Details
+   page. The All / Anime / One Pace filters work inside these titles.
+9. **Continue Watching**: the Home shelf lists One Pace entries only; **X** on a card
+   removes it (`progress: removed from Continue Watching: pp_...`).
+10. **Watch guide and themes**: **Y** on Browse opens the guide (`guide: open One Piece
+    watch guide: 33 arcs`). Library > Settings > Theme changes all 14 themes
+    (`ui: theme -> Straw Hat`; `ui: theme: <id>` at start).
+11. **Main NRO**: `vidiio.nro` still opens with the bottom nav, the Movies / TV Shows /
+    Anime tabs and the movie / TV add-ons (`app: addons loaded: 16 of 16`,
+    `app: addons ready: 17 (AniList Anime catalogue add-on is built in)`).
 
 ## Controls
 

@@ -395,6 +395,18 @@ bool favoriteMatchesFilter(int filter, const FavoriteEntry& f) {
 #endif
 }
 
+// Vidiio Anime: the favorites file is shared with Vidiio, so movie and TV favorites saved
+// by the main app are in it. My List and the Home My List shelf show One Pace titles
+// (pp_ ids) and AniList titles (type "anime") only.
+bool favoriteInAnimeEdition(const FavoriteEntry& f) {
+#ifdef VIDIIO_ANIME_EDITION
+    return isOnePaceId(f.id) || f.type == "anime";
+#else
+    (void)f;
+    return true;
+#endif
+}
+
 #ifdef VIDIIO_ANIME_EDITION
 const char* const kFavoriteFilters[3] = {"All", "Anime", "One Pace"};
 #else
@@ -1056,6 +1068,7 @@ struct App::Impl {
     std::vector<ProgressEntry> continueEntries() const;
     std::vector<SearchResult> visibleSearchResults() const;
     std::vector<FavoriteEntry> filteredFavorites() const;
+    int editionFavoriteCount() const;
 
     // Touch input.
     void registerTouch(int x, int y, int w, int h, int action, int a = 0, int b = 0);
@@ -2282,7 +2295,7 @@ bool App::Impl::homeShelfAvailable(int kind) const {
         std::lock_guard<std::mutex> lk(st->m);
         return !st->items.empty();
     }
-    if (kind == 5) return favorites.size() > 0;
+    if (kind == 5) return editionFavoriteCount() > 0;
     return false;
 #else
     if (kind == 2 || kind == 0) {
@@ -2303,7 +2316,7 @@ bool App::Impl::homeShelfAvailable(int kind) const {
         std::lock_guard<std::mutex> lk(st->m);
         return !st->items.empty();
     }
-    if (kind == 5) return favorites.size() > 0;
+    if (kind == 5) return editionFavoriteCount() > 0;
     return false;
 #endif
 }
@@ -2391,7 +2404,10 @@ std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
         }
 #endif
     } else if (kind == 5) {
-        for (const FavoriteEntry& f : favorites.recent()) out.push_back(mediaFromFavorite(f));
+        for (const FavoriteEntry& f : favorites.recent()) {
+            if (!favoriteInAnimeEdition(f)) continue;
+            out.push_back(mediaFromFavorite(f));
+        }
     }
     return out;
 }
@@ -2411,9 +2427,20 @@ std::vector<SearchResult> App::Impl::visibleSearchResults() const {
 std::vector<FavoriteEntry> App::Impl::filteredFavorites() const {
     std::vector<FavoriteEntry> out;
     for (const FavoriteEntry& f : favorites.recent()) {
+        if (!favoriteInAnimeEdition(f)) continue;
         if (favoriteMatchesFilter(favFilter, f)) out.push_back(f);
     }
     return out;
+}
+
+// Entries My List can show in this edition: all favorites in Vidiio, One Pace and AniList
+// favorites only in Vidiio Anime.
+int App::Impl::editionFavoriteCount() const {
+    int n = 0;
+    for (const FavoriteEntry& f : favorites.recent()) {
+        if (favoriteInAnimeEdition(f)) ++n;
+    }
+    return n;
 }
 
 void App::Impl::registerTouch(int x, int y, int w, int h, int action, int a, int b) {
@@ -6793,7 +6820,7 @@ void App::Impl::renderLibrary() {
         int icon;
     };
     std::vector<Row> rows;
-    const int favCount = static_cast<int>(favorites.size());
+    const int favCount = editionFavoriteCount();
     rows.push_back({"My List", favCount == 0 ? std::string("No saved titles") :
                                        std::to_string(favCount) + (favCount == 1 ? " saved title" : " saved titles"),
                     0});
@@ -7599,7 +7626,7 @@ void App::Impl::renderFavorites() {
     drawChips(kFilters, favFilter, 76, favChipFocus, TA_FavFilter);
     if (filtered.empty()) {
         drawHeart(kScreenW / 2, 292, 46, SDL_Color{58, 58, 62, 255});
-        ui.textCenter(favorites.size() == 0 ? "Your list is empty." : "Nothing in this filter.", kScreenW / 2, 386,
+        ui.textCenter(editionFavoriteCount() == 0 ? "Your list is empty." : "Nothing in this filter.", kScreenW / 2, 386,
                       colors::textDim, 24);
         ui.textCenter(kAnimeEdition
                           ? "Press Minus on an anime or One Pace title to add it here, or tap the heart on Details."
