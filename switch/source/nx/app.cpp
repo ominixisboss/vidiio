@@ -93,8 +93,8 @@ struct TabDef {
 };
 const TabDef kTabs[] = {
 #ifdef VIDIIO_ANIME_EDITION
-    // Vidiio Anime (Switch only): One Pace and anime sections only.
-    {Screen::Home, "Home"},   {Screen::Anime, "Anime"}, {Screen::Search, "Search"},
+    // Vidiio Anime (Switch only): anime sections only, in the Crunchyroll-style top tab bar.
+    {Screen::Home, "Home"},   {Screen::Anime, "Browse"}, {Screen::Search, "Search"},
     {Screen::Library, "Library"},
 #else
     {Screen::Home, "Home"},   {Screen::Movies, "Movies"}, {Screen::TvShows, "TV Shows"},
@@ -182,7 +182,8 @@ struct TouchTarget {
 FavoriteEntry favoriteFromItem(const MediaItem& item) {
     FavoriteEntry e;
     e.id = item.id;
-    e.type = (item.type == "series" || item.type == "anime") ? "series" : "movie";
+    // AniList cards carry type "anime": keep it so My List opens the AniList details page.
+    e.type = item.type == "anime" ? "anime" : (item.type == "series" ? "series" : "movie");
     e.name = item.name;
     e.poster = item.poster;
     e.releaseInfo = item.releaseInfo;
@@ -569,6 +570,22 @@ MediaItem animeAsRow(const AnimeItem& a) {
     it.poster = a.poster;
     it.releaseInfo = anilistDisplayMeta(a);
     return it;
+}
+
+// Card title: One Pace catalogue cards carry a " - <source>" suffix; the card title drops
+// it (the Details header does the same).
+std::string cardTitle(const MediaItem& it) {
+    std::string name = it.name;
+    if (isOnePaceId(it.id)) {
+        for (const OnePaceSource& s : onePaceSources()) {
+            const std::string suffix = " - " + s.shortLabel;
+            if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                name = name.substr(0, name.size() - suffix.size());
+                break;
+            }
+        }
+    }
+    return name;
 }
 
 // One season of a series, anime or One Pace title: its episodes as indexes into the sorted
@@ -1036,6 +1053,7 @@ struct App::Impl {
     MediaItem currentTitleItem() const;
     bool homeShelfAvailable(int kind) const;
     std::vector<MediaItem> homeShelfItems(int kind);
+    std::vector<ProgressEntry> continueEntries() const;
     std::vector<SearchResult> visibleSearchResults() const;
     std::vector<FavoriteEntry> filteredFavorites() const;
 
@@ -1641,10 +1659,15 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
             info->loading = false;
         }
         // Match to Cinemeta so the stream add-ons can still find sources for episodes.
+        // Vidiio Anime has anime sources only (One Pace), so AniList titles are not matched
+        // to a movie / TV catalogue: their episodes and official links come from AniList.
         MediaItem resolved;
-        const bool ok = resolveAnime(http, media, resolved);
+        bool ok = false;
         std::vector<Episode> eps;
-        if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
+        if (!kAnimeEdition) {
+            ok = resolveAnime(http, media, resolved);
+            if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
+        }
         {
             std::lock_guard<std::mutex> lk(match->m);
             match->ok = ok;
@@ -1656,7 +1679,8 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
                                   std::to_string(media.id) + ") | anilist=" + (valid ? "ok" : "failed") +
                                   " episodes=" + std::to_string(epCount) + " links=" +
                                   std::to_string(linkCount) + " | stream match: " +
-                                  (ok ? resolved.type + " " + resolved.id : std::string("none")));
+                                  (kAnimeEdition ? std::string("off (anime sources only)")
+                                                 : (ok ? resolved.type + " " + resolved.id : std::string("none"))));
     });
 }
 
@@ -1708,7 +1732,16 @@ void App::Impl::activateAnimeTab(int tab) {
 void App::Impl::toggleDetailFavorite() {
     MediaItem favItem = detailItem;
     if (detailAnime) {
-        if (!animeResolvedItem(favItem)) {
+        if (kAnimeEdition) {
+            // Vidiio Anime: AniList titles go into My List by their AniList id (there is no
+            // movie / TV stream match in this NRO).
+            const AnimeItem info = animeDetailItem();
+            favItem.id = std::to_string(info.id);
+            favItem.type = "anime";
+            favItem.name = animeTitle(info);
+            favItem.poster = info.poster;
+            favItem.description = info.description;
+        } else if (!animeResolvedItem(favItem)) {
             hudNotice = "No stream match yet: My List needs a matched title";
             hudNoticeTimer = 3.0f;
             return;
@@ -1721,6 +1754,12 @@ void App::Impl::toggleDetailFavorite() {
 }
 
 void App::Impl::startAnimeMovieSources() {
+    if (kAnimeEdition) {
+        // Vidiio Anime streams One Pace titles only: films use their official links.
+        hudNotice = "Vidiio Anime streams One Pace titles. See the Official links tab.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
     MediaItem resolved;
     std::vector<Episode> cine;
     if (!animeMatch(resolved, cine)) {
@@ -1742,6 +1781,20 @@ void App::Impl::playAnimeEpisode(int index) {
         }
     }
     if (ep.number <= 0) return;
+    if (kAnimeEdition) {
+        // Vidiio Anime streams One Pace titles only: an AniList episode opens its official
+        // watch page when AniList lists one for that episode.
+        if (ep.watchUrl.empty()) {
+            hudNotice = "No official link for this episode. See the Official links tab.";
+            hudNoticeTimer = 3.5f;
+            return;
+        }
+        linkViewOpen = true;
+        linkViewSite = ep.site;
+        linkViewUrl = ep.watchUrl;
+        applog::info("anime", "official watch link: " + linkViewSite + " " + linkViewUrl);
+        return;
+    }
     MediaItem resolved;
     std::vector<Episode> cine;
     if (!animeMatch(resolved, cine)) {
@@ -2198,8 +2251,22 @@ MediaItem App::Impl::currentTitleItem() const {
     return it;
 }
 
+// Vidiio Anime: Continue Watching lists One Pace progress only (the anime NRO plays One
+// Pace); the main app keeps every movie, series and anime entry.
+std::vector<ProgressEntry> App::Impl::continueEntries() const {
+    std::vector<ProgressEntry> recent = progress.recent(20);
+    if (!kAnimeEdition) return recent;
+    std::vector<ProgressEntry> out;
+    for (ProgressEntry& e : recent) {
+        std::string sid;
+        int s = 0, ep = 0;
+        if (parseEpisodeKey(e.key, sid, s, ep) && isOnePaceId(sid)) out.push_back(std::move(e));
+    }
+    return out;
+}
+
 bool App::Impl::homeShelfAvailable(int kind) const {
-    if (kind == 1) return progress.size() > 0;
+    if (kind == 1) return !continueEntries().empty();
 #ifdef VIDIIO_ANIME_EDITION
     // Vidiio Anime shelves: 0 Featured (One Pace), 1 Continue Watching, 2 Trending Anime,
     // 3 Popular Anime, 4 One Pace, 5 My List.
@@ -2244,7 +2311,7 @@ bool App::Impl::homeShelfAvailable(int kind) const {
 std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
     std::vector<MediaItem> out;
     if (kind == 1) {
-        for (const ProgressEntry& e : progress.recent(20)) {
+        for (const ProgressEntry& e : continueEntries()) {
             MediaItem it;
             it.id = e.key;
             it.name = e.title.empty() ? e.key : e.title;
@@ -2428,7 +2495,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 const int kind = t.b;
                 const int idx = t.a;
                 if (kind == 1) {
-                    std::vector<ProgressEntry> recent = progress.recent(20);
+                    std::vector<ProgressEntry> recent = continueEntries();
                     if (idx >= 0 && idx < static_cast<int>(recent.size())) {
                         homeSel[1] = idx;
                         openProgressEntry(recent[static_cast<size_t>(idx)]);
@@ -2444,7 +2511,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_RemoveProgress: {
-                std::vector<ProgressEntry> recent = progress.recent(20);
+                std::vector<ProgressEntry> recent = continueEntries();
                 if (t.a >= 0 && t.a < static_cast<int>(recent.size())) {
                     removeProgressEntry(recent[static_cast<size_t>(t.a)].key);
                     hudNotice = "Removed from Continue Watching";
@@ -4187,9 +4254,9 @@ void App::Impl::update(float dt) {
                 }
                 manifestsState.reset();
 #ifdef VIDIIO_ANIME_EDITION
-                // Vidiio Anime opens on the Anime section (One Pace is its first tab). The
-                // Home shelves read the Trending (tab 1) and Popular (tab 2) AniList tabs.
-                screen = Screen::Anime;
+                // Vidiio Anime opens on Home (featured banner and shelves). The shelves read
+                // the One Pace catalogue and the AniList Trending (tab 1) and Popular (tab 2) tabs.
+                screen = Screen::Home;
                 ensureSection(Screen::Anime);
                 if (!animeReady(kAnimeTrendingTab)) startAnime(kAnimeTrendingTab);
                 if (!animeReady(2)) startAnime(2);
@@ -4246,14 +4313,14 @@ void App::Impl::update(float dt) {
                 const int sel = count > 0 ? std::max(0, std::min(count - 1, homeSel[homeRowKind])) : -1;
                 if (a && sel >= 0) {
                     if (homeRowKind == 1) {
-                        std::vector<ProgressEntry> recent = progress.recent(20);
+                        std::vector<ProgressEntry> recent = continueEntries();
                         if (sel < static_cast<int>(recent.size())) openProgressEntry(recent[static_cast<size_t>(sel)]);
                     } else {
                         openItem(items[static_cast<size_t>(sel)]);
                     }
                 }
                 if (y && homeRowKind == 1 && sel >= 0) {
-                    std::vector<ProgressEntry> recent = progress.recent(20);
+                    std::vector<ProgressEntry> recent = continueEntries();
                     if (sel < static_cast<int>(recent.size())) {
                         removeProgressEntry(recent[static_cast<size_t>(sel)].key);
                         hudNotice = "Removed from Continue Watching";
@@ -4692,7 +4759,13 @@ void App::Impl::update(float dt) {
                 }
                 if (detailTab == 0) {
                     if (isMovie) {
-                        if (a) startAnimeMovieSources();
+                        if (a) {
+                            if (kAnimeEdition) {
+                                activateAnimeTab(1);  // Vidiio Anime: films use official links
+                            } else {
+                                startAnimeMovieSources();
+                            }
+                        }
                     } else {
                         std::vector<AnimeEpisode> animeEps;
                         std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&animeEps);
@@ -5499,6 +5572,7 @@ void App::Impl::drawHeart(int cx, int cy, int r, SDL_Color c) {
 }
 
 void App::Impl::drawNavBar() {
+    if (kAnimeEdition) return;  // Vidiio Anime: the tabs sit in the Crunchyroll-style top bar
     const int y = kScreenH - kNavH;
     ui.rect(0, y, kScreenW, kNavH, colors::nav);
     ui.rect(0, y, kScreenW, 1, colors::line);
@@ -5519,6 +5593,42 @@ void App::Impl::drawNavBar() {
 }
 
 void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
+    if (kAnimeEdition) {
+        // Vidiio Anime: Crunchyroll-style top tab bar on every screen: the emblem and the
+        // section tabs, with the active tab underlined in the theme accent, and the page
+        // title (sub-screens only) on the right. Theme colours only: no Crunchyroll orange.
+        ui.rect(0, 0, kScreenW, kHeaderH, colors::bg);
+        ui.rect(0, kHeaderH - 1, kScreenW, 1, colors::line);
+        int x = 24;
+        if (animeLogoHome) {
+            const int ly = (kHeaderH - kHomeLogoSize) / 2;
+            SDL_Rect dst{x, ly, kHomeLogoSize, kHomeLogoSize};
+            SDL_RenderCopy(renderer, animeLogoHome, nullptr, &dst);
+            x += kHomeLogoSize + 26;
+        } else {
+            const std::string name = kAppName;
+            ui.text(name, x, 16, colors::accent, 26, true);
+            x += ui.textWidth(name, 26, true) + 26;
+        }
+        const int active = activeTabIndex();
+        for (int i = 0; i < kTabCount; ++i) {
+            const std::string label = kTabs[i].label;
+            const bool on = (i == active);
+            const int tw = ui.textWidth(label, 18, true);
+            ui.text(label, x, 21, on ? colors::text : SDL_Color{150, 150, 150, 255}, 18, true);
+            if (on) ui.rect(x, kHeaderH - 4, tw, 3, colors::accent);
+            registerTouch(x - 10, 2, tw + 20, kHeaderH - 4, TA_Nav, i);
+            x += tw + 30;
+        }
+        int rx = kScreenW - 24;
+        if (!title.empty() && !isSection(screen)) {
+            const std::string shown = fit(title, 360, 17, true);
+            ui.textRight(shown, rx, 23, colors::textDim, 17, true);
+            rx -= ui.textWidth(shown, 17, true) + 18;
+        }
+        if (appletMode) ui.textRight("Applet mode: no sound", rx, 25, colors::warn, 14);
+        return;
+    }
     if (homeLogo) {
         if (kAnimeEdition && animeLogoHome) {
             // Vidiio Anime: the One Piece emblem replaces the plain text logo.
@@ -5551,7 +5661,8 @@ void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
 // Controller-friendly hint line: each button name sits in a small rounded badge and the
 // action text follows it ("[A] Open  [B] Back"), so the controls are quick to scan.
 void App::Impl::drawHint(const std::string& hints) {
-    drawHintRow(hints, 28, kScreenW - 56, kContentBottom);
+    // Vidiio Anime has no bottom nav bar: the control hints sit at the bottom edge.
+    drawHintRow(hints, 28, kScreenW - 56, kAnimeEdition ? kScreenH - 46 : kContentBottom);
 }
 
 void App::Impl::drawHintRow(const std::string& hints, int x0, int maxW, int baseY) {
@@ -5659,8 +5770,14 @@ void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, in
             if (i >= total) break;
             // Cards cut by the content edge (mid-scroll) take no touches.
             const bool fully = y >= y0 - 4 && y + cardH <= viewBottom;
-            drawPosterCard(items[static_cast<size_t>(i)], i == sel, x0 + c * (cardW + gapX), y, cardW, cardH,
+            const int cx = x0 + c * (cardW + gapX);
+            drawPosterCard(items[static_cast<size_t>(i)], i == sel, cx, y, cardW, cardH,
                            fully ? action : -1, i, param);
+            // Vidiio Anime: Crunchyroll-style cards show the title under the poster.
+            if (kAnimeEdition && gapY >= 28) {
+                ui.text(fit(cardTitle(items[static_cast<size_t>(i)]), cardW, 16, i == sel), cx, y + cardH + 8,
+                        i == sel ? colors::text : SDL_Color{205, 205, 205, 255}, 16, i == sel);
+            }
         }
     }
     SDL_RenderSetClipRect(renderer, nullptr);
@@ -5840,7 +5957,11 @@ void App::Impl::renderHome() {
     static const char* kShelfTitle[6] = {"Featured", "Continue Watching", "Popular Movies", "Popular TV Shows",
                                          "Trending Anime", "My List"};
 #endif
-    auto shelfH = [](int k) { return k == 0 ? 238 : (k == 1 ? 200 : 262); };
+    // Vidiio Anime: a taller Crunchyroll-style featured banner (300 px) on the anime Home.
+    auto shelfH = [](int k) {
+        if (kAnimeEdition) return k == 0 ? 300 : (k == 1 ? 200 : 268);
+        return k == 0 ? 238 : (k == 1 ? 200 : 262);
+    };
     const int gap = 10;
     const int viewTop = kHeaderH;
     const int viewH = kContentBottom - viewTop;
@@ -5878,8 +5999,8 @@ void App::Impl::renderHome() {
         if (k == 0) {
             if (count > 0) {
                 const int hs = std::max(0, std::min(count - 1, homeSel[0]));
-                renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, 238, count, hs,
-                           fullyVisible(y, 238));
+                renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, h, count, hs,
+                           fullyVisible(y, h));
             }
         } else {
             const bool isCont = (k == 1);
@@ -5888,7 +6009,13 @@ void App::Impl::renderHome() {
             const int cgap = 14;
             const int railY = y + 32;
             const int maxCards = isCont ? 5 : 8;
-            ui.text(kShelfTitle[k], 28, y + 2, colors::text, 20, true);
+            if (kAnimeEdition) {
+                // Vidiio Anime: a short accent bar marks each rail heading (Crunchyroll-like).
+                ui.rect(28, y + 6, 4, 18, colors::accent);
+                ui.text(kShelfTitle[k], 40, y + 2, colors::text, 21, true);
+            } else {
+                ui.text(kShelfTitle[k], 28, y + 2, colors::text, 20, true);
+            }
             const int sel = count > 0 ? std::max(0, std::min(count - 1, homeSel[k])) : -1;
             const int scroll = std::max(0, std::min(homeScroll[k], std::max(0, count - maxCards)));
             if (count > maxCards) {
@@ -5896,7 +6023,7 @@ void App::Impl::renderHome() {
                              colors::textDim, 15);
             }
             if (isCont) {
-                const std::vector<ProgressEntry> recent = progress.recent(20);
+                const std::vector<ProgressEntry> recent = continueEntries();
                 for (int c = 0; c < maxCards; ++c) {
                     const int i = scroll + c;
                     if (i >= count || i >= static_cast<int>(recent.size())) break;
@@ -5926,6 +6053,12 @@ void App::Impl::renderHome() {
                         drawPosterCard(items[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx, railY,
                                        cardW, cardH, TA_HomeCard, i, k);
                     }
+                    if (kAnimeEdition) {
+                        // Vidiio Anime: Crunchyroll-style rails show the title under each poster.
+                        const bool on = i == sel && k == homeRowKind;
+                        ui.text(fit(cardTitle(items[static_cast<size_t>(i)]), cardW, 15, on), cx, railY + cardH + 6,
+                                on ? colors::text : SDL_Color{205, 205, 205, 255}, 15, on);
+                    }
                 }
             }
         }
@@ -5935,7 +6068,8 @@ void App::Impl::renderHome() {
     if (homeRowKind == 1) {
         drawHint("A Play   Y Remove   Left/Right Browse   Up/Down Shelf   X Search   Minus Favorite");
     } else if (homeRowKind == 0) {
-        drawHint("Left/Right Featured   Up/Down Shelf   A Open   Minus Favorite   X Search");
+        drawHint(kAnimeEdition ? "Left/Right Featured   Up/Down Shelf   A Start Watching   Minus Favorite   X Search"
+                               : "Left/Right Featured   Up/Down Shelf   A Open   Minus Favorite   X Search");
     } else {
         drawHint("A Open   Minus Favorite   Left/Right Browse   Up/Down Shelf   LB/RB Sections   X Search");
     }
@@ -5943,6 +6077,48 @@ void App::Impl::renderHome() {
 
 void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int w, int h, int dots, int activeDot,
                            bool touchable) {
+    if (kAnimeEdition) {
+        // Vidiio Anime: Crunchyroll-style featured banner: category tag, big title, meta
+        // line, one description line and a "Start Watching" pill in the theme accent.
+        if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 22, colors::accent);
+        ui.roundRect(x, y, w, h, 18, colors::menu);
+        SDL_Texture* tex = posters.texture(it.poster, w, h, true);
+        if (tex) {
+            SDL_Rect dst{x, y, w, h};
+            SDL_RenderCopy(renderer, tex, nullptr, &dst);
+        }
+        ui.rect(x + 1, y + 1, w - 2, h - 2, {0, 0, 0, 96});
+        ui.rect(x + 1, y + h - 206, w - 2, 204, {0, 0, 0, 186});
+        const bool onePace = isOnePaceId(it.id);
+        const std::string tag = onePace ? "ONE PACE" : "ANIME";
+        const int tagW = ui.textWidth(tag, 14, true) + 22;
+        ui.roundRect(x + 28, y + h - 196, tagW, 26, 13, colors::accent);
+        ui.text(tag, x + 39, y + h - 191, colors::onAccent, 14, true);
+        ui.text(fit(it.name, w - 200, 42, true), x + 28, y + h - 162, colors::text, 42, true);
+        std::string meta = onePace ? "One Pace" : "Anime series";
+        if (!it.releaseInfo.empty()) meta += "  ·  " + it.releaseInfo;
+        if (!it.imdbRating.empty()) meta += "  ·  " + it.imdbRating;
+        ui.text(fit(meta, w - 200, 17, true), x + 28, y + h - 110, colors::accent, 17, true);
+        if (!it.description.empty()) {
+            ui.paragraph(it.description, x + 28, y + h - 84, w - 280, SDL_Color{225, 225, 225, 255}, 16, 1);
+        }
+        // "Start Watching" pill: same action as opening the featured title (A).
+        const int bw = 232, bh = 44, bx = x + 28, by = y + h - 52;
+        ui.roundRect(bx, by, bw, bh, bh / 2, colors::accent);
+        drawPlayTriangle(ui, bx + 22, by + 12, 10, 20, colors::onAccent);
+        ui.text("Start Watching", bx + 44, by + 11, colors::onAccent, 19, true);
+        if (touchable) registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
+        if (touchable) registerTouch(bx, by, bw, bh, TA_HomeCard, activeDot, 0);
+        // Pagination dots on the top right of the banner (on top of the banner touch target).
+        for (int d = 0; d < dots; ++d) {
+            const int cx = x + w - 30 - (dots - 1 - d) * 20;
+            const int cy = y + 24;
+            ui.circle(cx, cy, 7, {0, 0, 0, 150});
+            ui.circle(cx, cy, d == activeDot ? 5 : 3, d == activeDot ? colors::accent : SDL_Color{215, 215, 215, 220});
+            if (touchable && d != activeDot) registerTouch(cx - 12, cy - 14, 24, 28, TA_HomeCard, d, 0);
+        }
+        return;
+    }
     if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 20, colors::accent);
     ui.roundRect(x, y, w, h, 16, colors::menu);
     SDL_Texture* tex = posters.texture(it.poster, w, h, true);
@@ -5980,6 +6156,19 @@ void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x,
     if (parseEpisodeKey(e.key, seriesId, season, episode)) id = seriesId;
     std::string poster;
     if (const FavoriteEntry* f = favorites.get(id)) poster = f->poster;
+    // Vidiio Anime: One Pace titles take their poster from the One Pace catalogue.
+    if (poster.empty() && kAnimeEdition && isOnePaceId(id)) {
+        std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+        if (pc) {
+            std::lock_guard<std::mutex> lk(pc->m);
+            for (const OnePaceTitle& t : pc->items) {
+                if (t.item.id == id) {
+                    poster = t.item.poster;
+                    break;
+                }
+            }
+        }
+    }
     for (int kind = 0; kind < 2 && poster.empty(); ++kind) {
         const int tabs = kind == 0 ? kMovieTabCount : kSeriesTabCount;
         for (int t = 0; t < tabs && poster.empty(); ++t) {
@@ -6061,7 +6250,9 @@ void App::Impl::renderBrowse(int kind) {
         drawHint(listHint);
         return;
     }
-    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 42 : 14;
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     const std::vector<MediaItem> items = st->items;
     lk.unlock();
@@ -6130,7 +6321,9 @@ void App::Impl::renderAnime() {
             items.reserve(pc->items.size());
             for (const OnePaceTitle& t : pc->items) items.push_back(t.item);
         }
-        constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+        const int kCardW = 150, kGapX = 18;
+        const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+        const int kGapY = kAnimeEdition ? 42 : 14;
         const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
         int sel = animeSel;
         int scroll = animeScroll;
@@ -6170,7 +6363,9 @@ void App::Impl::renderAnime() {
     items.reserve(st->items.size());
     for (const AnimeItem& a : st->items) items.push_back(animeAsRow(a));
     lk.unlock();
-    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 42 : 14;
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = animeSel;
     int scroll = animeScroll;
@@ -6807,7 +7002,9 @@ void App::Impl::renderSearch() {
     std::vector<MediaItem> items;
     items.reserve(visible.size());
     for (const SearchResult& r : visible) items.push_back(r.anime ? animeAsRow(r.ani) : r.item);
-    constexpr int kCardW = 150, kCardH = 222, kGapX = 18, kGapY = 12;
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 190 : 222;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 40 : 12;
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = searchSel;
     int scroll = searchScroll;
@@ -6828,8 +7025,10 @@ void App::Impl::renderDetail() {
             const int bx = 140, byy = 170, bw = kScreenW - 280, bh = 320;
             ui.roundRect(bx, byy, bw, bh, 18, colors::menu);
             ui.roundRect(bx, byy, 6, bh, 3, colors::accent);
-            ui.text(fit("Watch officially on " + linkViewSite, bw - 64, 26, true), bx + 32, byy + 22,
-                    colors::text, 26, true);
+            const std::string linkTitle = linkViewSite.empty()
+                                              ? std::string("Official watch page")
+                                              : ("Watch officially on " + linkViewSite);
+            ui.text(fit(linkTitle, bw - 64, 26, true), bx + 32, byy + 22, colors::text, 26, true);
             std::vector<std::string> lines = ui.wrap(linkViewUrl, bw - 64, 20, false);
             if (lines.size() > 5) lines.resize(5);
             int ly = byy + 74;
@@ -6840,7 +7039,11 @@ void App::Impl::renderDetail() {
             ui.text("Open this link in a browser on your phone or PC.", bx + 32, byy + bh - 70, colors::textDim, 18);
             ui.text("Press B or tap to close", bx + 32, byy + bh - 40, colors::textDim, 16);
             // Replace the page hint with the card hint (the dimmed page hint is still at that line).
-            ui.rect(0, kContentBottom, kScreenW, 26, colors::bg);
+            if (kAnimeEdition) {
+                ui.rect(0, kScreenH - 56, kScreenW, 56, colors::bg);
+            } else {
+                ui.rect(0, kContentBottom, kScreenW, 26, colors::bg);
+            }
             drawHint("B / Tap Close   Plus Quit");
         }
         return;
@@ -7027,7 +7230,8 @@ void App::Impl::renderAnimeDetail() {
     const bool isMovie = a.isMovie;
     MediaItem favItem;
     const bool matched = animeResolvedItem(favItem);
-    const bool fav = matched && favorites.has(favItem.id);
+    // Vidiio Anime: AniList titles are saved in My List by their AniList id.
+    const bool fav = kAnimeEdition ? favorites.has(std::to_string(a.id)) : (matched && favorites.has(favItem.id));
 
     // Poster on the left (same place as the normal details page).
     const int px = 28, py = 80, pw = 196, ph = 294;
@@ -7068,18 +7272,24 @@ void App::Impl::renderAnimeDetail() {
     ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 11, favFg, 19, true);
     registerTouch(rx, by, 222, 44, TA_DetailFavorite);
     const int ms = animeMatchStatus();
-    std::string matchText;
-    SDL_Color matchColor = colors::textDim;
-    if (ms == 0) {
-        matchText = "Looking for a stream match...";
-    } else if (ms == 1) {
-        matchText = "Stream add-ons ready: " + favItem.name;
-        matchColor = colors::good;
+    if (kAnimeEdition) {
+        // Vidiio Anime streams One Pace titles only; other anime use the official pages.
+        ui.text(fit("Official watch pages: see the Official links tab.", rw - 240, 16, false), rx + 238, by + 13,
+                colors::textDim, 16);
     } else {
-        matchText = "No stream match. Use the official links.";
-        matchColor = colors::warn;
+        std::string matchText;
+        SDL_Color matchColor = colors::textDim;
+        if (ms == 0) {
+            matchText = "Looking for a stream match...";
+        } else if (ms == 1) {
+            matchText = "Stream add-ons ready: " + favItem.name;
+            matchColor = colors::good;
+        } else {
+            matchText = "No stream match. Use the official links.";
+            matchColor = colors::warn;
+        }
+        ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
     }
-    ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
 
     // Loading and failure states of the AniList detail request.
     bool loading = true, valid = false;
@@ -7115,6 +7325,17 @@ void App::Impl::renderAnimeDetail() {
 
     const int rowY = 346;
     if (tab == 0 && isMovie) {
+        if (kAnimeEdition) {
+            // Vidiio Anime streams One Pace titles only: films show their official pages.
+            ui.roundRect(rx, rowY, rw, 96, 16, colors::row);
+            ui.roundRect(rx, rowY, 6, 96, 3, colors::accent);
+            ui.text("AniList films are not streamed in Vidiio Anime.", rx + 26, rowY + 18, colors::text, 20, true);
+            ui.text(fit("Vidiio Anime streams One Pace titles only. The official watch pages are on the Official links tab.",
+                        rw - 52, 16, false),
+                    rx + 26, rowY + 52, colors::textDim, 16);
+            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
+            return;
+        }
         // Film: send the matched Cinemeta id to the stream add-ons.
         const bool canFind = (ms == 1);
         ui.roundRect(rx, rowY, 300, 48, 24, canFind ? colors::accent : SDL_Color{60, 60, 64, 255});
@@ -7175,9 +7396,15 @@ void App::Impl::renderAnimeDetail() {
             if (!ep.watchUrl.empty()) ui.textRight("Official", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
             registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
         }
-        drawHint(hasSelect
-                     ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
-                     : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+        if (kAnimeEdition) {
+            drawHint(hasSelect
+                         ? "A Open link   Up/Down Episode   Left/Right Links   Up to Season   B Back"
+                         : "A Open link   Up/Down Episode   Left/Right Links   Minus Favorite   B Back   Plus Quit");
+        } else {
+            drawHint(hasSelect
+                         ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
+                         : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+        }
         return;
     }
 
@@ -7218,8 +7445,9 @@ void App::Impl::renderAnimeDetail() {
 
 void App::Impl::renderAddons() {
     drawHeader("Add-ons", false);
-    ui.text("Enable or disable add-ons: streams, subtitles and the AniList anime catalogue", 28, 74,
-            colors::textDim, 17);
+    ui.text(kAnimeEdition ? "Anime sources: AniList, the One Pace add-ons and subtitles"
+                          : "Enable or disable add-ons: streams, subtitles and the AniList anime catalogue",
+            28, 74, colors::textDim, 17);
     if (addons.empty()) {
         ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 330, colors::warn, 24);
         drawHint("B Back   LB/RB Sections   Plus Quit");
@@ -7383,7 +7611,9 @@ void App::Impl::renderFavorites() {
     std::vector<MediaItem> items;
     items.reserve(filtered.size());
     for (const FavoriteEntry& f : filtered) items.push_back(mediaFromFavorite(f));
-    constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 42 : 14;
     const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = favSel;
     int scroll = favScroll;

@@ -120,13 +120,22 @@ What it does:
 ## Vidiio Anime (Switch-only NRO)
 
 `vidiio-anime.nro` is a second, Switch-only NRO built from the same sources with
-`-DVIDIIO_ANIME_EDITION=1` (`make anime`). It is for One Pace and anime only:
+`-DVIDIIO_ANIME_EDITION=1` (`make anime`). It is a separate anime app: a Crunchyroll-style
+layout (top tab bar, big featured banner with a **Start Watching** button, poster rails with
+titles under the posters) drawn with the app's own theme colours (no Crunchyroll orange),
+and anime sources only (AniList and the two One Pace add-ons; no movie / TV stream add-ons):
 
-- **Sections**: Home, Anime, Search and Library (**LB / RB**). It opens on the Anime
-  section, where the first tab is One Pace. Movies and TV Shows are not shown.
-- **Home**: shelves for Featured (One Pace), Continue Watching, Trending Anime, Popular
-  Anime, One Pace and My List.
-- **Anime**: One Pace (both bundled One Pace addons) and the AniList tabs (Trending,
+- **Sections**: Home, Browse, Search and Library (**LB / RB**) in a Crunchyroll-style top tab
+  bar: the emblem, then the tabs, with the active tab underlined in the theme accent; there
+  is no bottom nav bar and the control hints sit at the bottom edge. It opens on Home.
+  Movies and TV Shows are not shown; on sub-screens the page title sits quiet on the right
+  of the top bar.
+- **Home**: a 300 px featured banner (art, ONE PACE / ANIME tag, big title, meta line, one
+  description line and a **Start Watching** button; dots switch featured titles), then
+  shelves with an accent bar heading for Continue Watching, Trending Anime, Popular Anime,
+  One Pace and My List. Every poster shows its title under it. Continue Watching lists
+  One Pace progress only and takes One Pace posters from the One Pace catalogue.
+- **Browse**: One Pace (both bundled One Pace addons) and the AniList tabs (Trending,
   Popular, Top Rated, This Season, Next Season, Airing and genres). Every One Pace title
   opens its arcs as seasons, with the same season / arc selector as a TV show or an anime
   with 2+ seasons (Up at the first episode, Left / Right switches the arc, A or Down goes
@@ -136,7 +145,19 @@ What it does:
   same as in Vidiio.
 - **Library**: My List (filters: All, Anime, One Pace), Downloads, Add-ons and Settings.
   Favorites, watch progress, posters and downloads use the same SD card files as Vidiio,
-  so Continue Watching and My List carry across both NROs.
+  so My List carries across both NROs; Continue Watching in Vidiio Anime lists One Pace
+  entries only. AniList titles in My List are saved by their AniList id and open the
+  AniList Details page.
+- **Sources (anime only)**: the bundled add-ons are AniList Anime (catalogue, episode
+  lists and official watch links, built in), One Pace Source One, One Pace Source Two (the
+  only stream sources: One Pace episodes) and the subtitle add-ons (OpenSubtitles v3,
+  OpenSubtitles v3 Pro, SubSource). The Vidiio movie / TV add-ons (HDHub, PlavioHD,
+  PenguPlay, Torrentio and the rest) are not bundled. AniList anime that are not One Pace
+  are not matched to a movie / TV catalogue: the Details page shows the AniList episodes
+  and official links, **A** on an episode opens its official watch page (or the Official
+  links tab when AniList has no episode page), a film's first tab points to the Official
+  links, and **Minus** saves the title to My List by its AniList id. One Pace titles
+  stream from the two One Pace add-ons as before.
 - **Themes**: all 10 Vidiio themes plus 4 Switch-only themes: Straw Hat (the default),
   Grand Line, Gear Five and Sunny. The choice is saved to
   `sdmc:/switch/vidiio_anime_theme.txt` and loaded at the next start.
@@ -144,7 +165,7 @@ What it does:
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
 - **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **A** opens the selected arc in One Pace, **B** goes back, touch scrolls and selects rows (tap the selected row again to open it), and tapping the top card jumps back to the first arc. Arc progress marks come from the finished-episode store of every One Pace title you have finished episodes in (One Pace, Muhn Pace, Onigashima Paced, ...); the episode lists of those titles load in the background when the guide opens. An arc whose One Pace episodes are all finished shows a green tick and a **Finished** tag, and an arc with some finished episodes shows an amber **In progress X/Y** tag (finished of total One Pace episodes). When several titles have progress for the same arc, a finished arc beats an in-progress one; between two in-progress arcs the title with the higher finished share wins, then more finished episodes, and ties go to the main One Pace title. **A** on an arc that One Pace covers (or is still releasing) opens the One Pace title that has your progress for that arc (the main One Pace title when no title has progress there): its Details page opens with that arc as the selected season (the season selector shows the arc and the episode list shows its episodes); **A** on an arc One Pace has not covered yet (Elbaph) shows a notice. When the episode lists of a title cannot be loaded (for example offline), the guide still works with the marks of the titles that loaded, and the progress tags stay hidden when none loaded. The guide table itself is offline data (it needs no network) and the guide is only in `vidiio-anime.nro`.
 - **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo.
-- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready.
+- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 5` (the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top), and AniList detail loads log `anime: detail ready: ... | stream match: off (anime sources only)`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`.
 
@@ -353,7 +374,7 @@ Skip Intro logic, the poster cache helpers, the
 AniList anime client (catalogues, search, detail with episode lists and official watch
 links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, search,
 add-on labels, arc names from season names and from video id prefixes, episode meta, stream
-video ids) and its bundle, the colour themes (table, standard count, lookup, settings file
+video ids) and its bundle, the anime-only add-on list (the two One Pace add-ons and the subtitle add-ons; no movie / TV add-ons), the colour themes (table, standard count, lookup, settings file
 and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, unmarking an episode and a whole arc, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc, arc name matching, finished / in progress arc states, and merged marks across several One Pace titles with the title to open for each arc), and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
@@ -361,9 +382,12 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 ## Limitations
 
 - The Switch-only Vidiio Anime NRO (`vidiio-anime.nro`) is built for the Switch only; there
-  is no Android version. Its Home shelves, Search and My List filters, its own log/theme
+  is no Android version. Its Crunchyroll-style layout (top tab bar, featured banner, titles
+  under the posters), anime-only add-on list (AniList, the two One Pace add-ons and the
+  subtitle add-ons), Home shelves, Search and My List filters, its own log/theme
   files, the 4 extra themes, the One Pace arc progress and Next Arc feature and the One Piece watch guide were built and host-tested, but the NRO has not been run on
-  real Switch hardware yet.
+  real Switch hardware yet. Vidiio Anime streams One Pace titles only: other AniList anime
+  open their official watch pages.
 - Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers (no DHT, no uTP). Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
   not accept it; incoming encrypted connections are not accepted. The cache is in

@@ -1,6 +1,7 @@
 // Stremio addon protocol: manifests, stream lists, and the stream -> StreamSource mapping.
 // Port of the Android AddonManager + StremioStreamMapper rules, without Android or OkHttp.
 #include "addons.h"
+#include "edition.h"
 #include "log.h"
 #include "strutil.h"
 #include "json.hpp"
@@ -352,7 +353,21 @@ bool AddonManifest::hasType(const std::string& type) const {
     return std::find(types.begin(), types.end(), type) != types.end();
 }
 
+const std::vector<std::string>& animeBuiltinAddonUrls() {
+    // Vidiio Anime: anime sources only. The two bundled One Pace add-ons (their catalogues,
+    // metas and streams) and the subtitle add-ons; no movie / TV stream add-ons.
+    static const std::vector<std::string> urls = {
+        "https://fedew04.github.io/OnePaceStremio/manifest.json",
+        "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
+        "https://opensubtitles-v3.strem.io/manifest.json",
+        "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOnRydWV9/manifest.json",
+        "https://subsource.strem.top/c2tfMGE1MWViZmRmNjA0MzVmZWEwNDdlYWQzYTQ3ZmFmYTZjNGRjY2E3NWE3OTMyZTQ0NDVlMWJlZTIwMGQ2NTcyYy9lbmdsaXNoL2hpSW5jbHVkZS90eXBlOjAv/manifest.json",
+    };
+    return urls;
+}
+
 const std::vector<std::string>& builtinAddonUrls() {
+    if (kAnimeEdition) return animeBuiltinAddonUrls();
     static const std::vector<std::string> urls = {
         // Direct-stream addon first: its HTTP links play on the Switch without a torrent client.
         "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9/manifest.json",

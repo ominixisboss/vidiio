@@ -776,9 +776,44 @@ static void testLog() {
     applog::info("test", "dropped when no log is open");
 }
 
+static void testAnimeBuiltinUrls() {
+    std::printf("[test] anime builtin addon urls\n");
+    // Vidiio Anime: anime sources only: the two One Pace add-ons and the subtitle add-ons.
+    const auto& urls = animeBuiltinAddonUrls();
+    CHECK_EQ_INT(urls.size(), 5);
+    if (urls.empty()) return;
+    bool hasOnePaceOne = false, hasOnePaceTwo = false, hasSubtitle = false, hasOther = false;
+    const std::string onepaceOneUrl = "https://fedew04.github.io/OnePaceStremio/manifest.json";
+    for (const auto& u : urls) {
+        if (u == onepaceOneUrl) {
+            hasOnePaceOne = true;
+        } else if (u.find("onepace.e6ip.com") != std::string::npos) {
+            hasOnePaceTwo = true;
+        } else if (u.find("opensubtitles") != std::string::npos || u.find("subsource") != std::string::npos) {
+            hasSubtitle = true;
+        } else {
+            hasOther = true;
+        }
+    }
+    CHECK(hasOnePaceOne);
+    CHECK(hasOnePaceTwo);
+    CHECK(hasSubtitle);
+    CHECK(!hasOther);
+    // No movie / TV stream add-on in the anime list.
+    for (const auto& u : urls) {
+        CHECK(u.find("hdhub") == std::string::npos && u.find("plavio") == std::string::npos &&
+              u.find("pengu.uk") == std::string::npos && u.find("torrentio") == std::string::npos &&
+              u.find("knightcrawler") == std::string::npos && u.find("cyberflix") == std::string::npos &&
+              u.find("comet") == std::string::npos && u.find("mediafusion") == std::string::npos &&
+              u.find("notorrent2") == std::string::npos && u.find("freeclaw") == std::string::npos &&
+              u.find("moviezz") == std::string::npos);
+    }
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
+    testAnimeBuiltinUrls();
     testStreamsResponse();
     testCinemeta();
     testOnePace();
