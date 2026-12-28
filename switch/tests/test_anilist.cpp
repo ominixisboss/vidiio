@@ -734,6 +734,20 @@ static void testParseDetail() {
         capped));
     CHECK_EQ_INT(capped.episodes.size(), 2000);
     CHECK_EQ_INT(capped.episodes.back().number, 2000);
+
+    // Airing show with no episode count yet: list the episodes that have aired (the ones
+    // before the next airing episode).
+    AnimeDetail airing;
+    CHECK(parseAnimeDetailResponse(
+        R"({"data":{"Media":{"id":7,"isAdult":false,"format":"TV","title":{"romaji":"Airing"},"episodes":null,"nextAiringEpisode":{"episode":5,"airingAt":1900000000}}}})",
+        airing));
+    CHECK(airing.valid);
+    CHECK_EQ_INT(airing.episodes.size(), 4);
+    if (airing.episodes.size() == 4) {
+        CHECK_EQ_INT(airing.episodes[0].season, 1);
+        CHECK_EQ_INT(airing.episodes[0].number, 1);
+        CHECK_EQ_INT(airing.episodes.back().number, 4);
+    }
 }
 
 static void testFetchDetail() {
@@ -766,6 +780,195 @@ static void testFetchDetail() {
     CHECK(!fetchAnimeDetail(http, 21).valid);
 }
 
+static Episode cinemetaEpisode(int season, int episode, const std::string& name,
+                               const std::string& released) {
+    Episode e;
+    e.season = season;
+    e.episode = episode;
+    e.name = name;
+    e.released = released;
+    return e;
+}
+
+static void testBuildEpisodeList() {
+    // Jujutsu Kaisen style: one AniList entry (Season 1, 24 eps, 2020) and a Cinemeta entry
+    // with specials plus Seasons 1 (24) and 2 (23). The list gets every season, skips the
+    // specials, keeps the Cinemeta names and the AniList official link on Season 1.
+    AnimeDetail d;
+    d.valid = true;
+    d.item.id = 113415;
+    d.item.title = "JUJUTSU KAISEN";
+    d.item.format = "TV";
+    d.item.episodes = 24;
+    d.item.year = 2020;
+    for (int n = 1; n <= 24; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "Episode " + std::to_string(n) + " - AniList";
+        if (n == 1) {
+            ep.watchUrl = "https://www.crunchyroll.com/jjk/ep-1";
+            ep.site = "Crunchyroll";
+        }
+        d.episodes.push_back(ep);
+    }
+    std::vector<Episode> cine;
+    cine.push_back(cinemetaEpisode(0, 1, "Special", "2020-01-01T00:00:00.000Z"));
+    for (int n = 1; n <= 24; ++n) {
+        cine.push_back(cinemetaEpisode(1, n, "S1 title " + std::to_string(n), "2020-10-03T00:00:00.000Z"));
+    }
+    for (int n = 1; n <= 23; ++n) {
+        cine.push_back(cinemetaEpisode(2, n, "S2 title " + std::to_string(n), "2023-07-05T00:00:00.000Z"));
+    }
+    int opened = 0;
+    std::vector<AnimeEpisode> full = buildAnimeEpisodeList(d, cine, &opened);
+    CHECK_EQ_INT(opened, 1);
+    CHECK_EQ_INT(full.size(), 47);
+    if (full.size() == 47) {
+        CHECK_EQ_INT(full[0].season, 1);
+        CHECK_EQ_INT(full[0].number, 1);
+        CHECK_EQ_STR(full[0].title, "S1 title 1");  // Cinemeta name wins over the AniList title
+        CHECK_EQ_STR(full[0].watchUrl, "https://www.crunchyroll.com/jjk/ep-1");
+        CHECK_EQ_STR(full[0].site, "Crunchyroll");
+        CHECK_EQ_INT(full[23].season, 1);
+        CHECK_EQ_INT(full[23].number, 24);
+        CHECK_EQ_INT(full[24].season, 2);
+        CHECK_EQ_INT(full[24].number, 1);
+        CHECK_EQ_STR(full[24].title, "S2 title 1");
+        CHECK(full[24].watchUrl.empty());
+        CHECK_EQ_INT(full[46].season, 2);
+        CHECK_EQ_INT(full[46].number, 23);
+    }
+
+    // Opened "Season 2" entry: the season suffix picks Cinemeta season 2 (no season is
+    // guessed as season 1), and its AniList titles and links fill gaps left by Cinemeta.
+    AnimeDetail s2;
+    s2.valid = true;
+    s2.item.id = 145064;
+    s2.item.title = "JUJUTSU KAISEN Season 2";
+    s2.item.format = "TV";
+    s2.item.episodes = 3;
+    s2.item.year = 2023;
+    for (int n = 1; n <= 3; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "AniList S2E" + std::to_string(n);
+        ep.watchUrl = "https://example/ep-" + std::to_string(n);
+        s2.episodes.push_back(ep);
+    }
+    std::vector<Episode> cine2;
+    for (int n = 1; n <= 3; ++n) {
+        cine2.push_back(cinemetaEpisode(1, n, "", "2020-12-05T00:00:00.000Z"));
+    }
+    for (int n = 1; n <= 3; ++n) {
+        cine2.push_back(cinemetaEpisode(2, n, "Hidden " + std::to_string(n), "2023-07-05T00:00:00.000Z"));
+    }
+    opened = 0;
+    full = buildAnimeEpisodeList(s2, cine2, &opened);
+    CHECK_EQ_INT(opened, 2);
+    CHECK_EQ_INT(full.size(), 6);
+    if (full.size() == 6) {
+        CHECK_EQ_INT(full[0].season, 1);
+        CHECK_EQ_STR(full[0].title, "Episode 1");  // not the opened season: no AniList row
+        CHECK_EQ_INT(full[3].season, 2);
+        CHECK_EQ_STR(full[3].title, "Hidden 1");
+        CHECK_EQ_STR(full[3].watchUrl, "https://example/ep-1");
+    }
+
+    // No season suffix ("Mugen Train Arc" style): the year picks the season even when two
+    // seasons have the same episode count, and AniList fills an empty Cinemeta name.
+    AnimeDetail arc;
+    arc.valid = true;
+    arc.item.id = 129874;
+    arc.item.title = "Demon Slayer: Kimetsu no Yaiba Mugen Train Arc";
+    arc.item.format = "TV";
+    arc.item.episodes = 2;
+    arc.item.year = 2021;
+    for (int n = 1; n <= 2; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "AniList Arc E" + std::to_string(n);
+        arc.episodes.push_back(ep);
+    }
+    std::vector<Episode> cine3;
+    for (int n = 1; n <= 2; ++n) {
+        cine3.push_back(cinemetaEpisode(1, n, "", "2019-04-06T00:00:00.000Z"));
+    }
+    for (int n = 1; n <= 2; ++n) {
+        cine3.push_back(cinemetaEpisode(2, n, "", "2021-10-10T00:00:00.000Z"));
+    }
+    opened = 0;
+    full = buildAnimeEpisodeList(arc, cine3, &opened);
+    CHECK_EQ_INT(opened, 2);
+    CHECK_EQ_INT(full.size(), 4);
+    if (full.size() == 4) {
+        CHECK_EQ_STR(full[2].title, "AniList Arc E1");
+        CHECK_EQ_INT(full[2].season, 2);
+    }
+
+    // A new AniList season that Cinemeta does not list yet is added as its own season.
+    AnimeDetail newer;
+    newer.valid = true;
+    newer.item.id = 172463;
+    newer.item.title = "JUJUTSU KAISEN Season 3";
+    newer.item.format = "TV";
+    newer.item.episodes = 2;
+    newer.item.year = 2026;
+    for (int n = 1; n <= 2; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "S3 AniList " + std::to_string(n);
+        newer.episodes.push_back(ep);
+    }
+    std::vector<Episode> cine4;
+    for (int n = 1; n <= 2; ++n) {
+        cine4.push_back(cinemetaEpisode(1, n, "Old S1 " + std::to_string(n), "2020-10-03T00:00:00.000Z"));
+        cine4.push_back(cinemetaEpisode(2, n, "Old S2 " + std::to_string(n), "2023-07-05T00:00:00.000Z"));
+    }
+    opened = 0;
+    full = buildAnimeEpisodeList(newer, cine4, &opened);
+    CHECK_EQ_INT(opened, 3);
+    CHECK_EQ_INT(full.size(), 6);
+    if (full.size() == 6) {
+        CHECK_EQ_INT(full[4].season, 3);
+        CHECK_EQ_INT(full[4].number, 1);
+        CHECK_EQ_STR(full[4].title, "S3 AniList 1");
+    }
+
+    // An episode count from AniList beyond Cinemeta extends the opened season.
+    AnimeDetail longer = d;
+    longer.item.episodes = 26;
+    longer.episodes.clear();
+    for (int n = 1; n <= 26; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "Extra " + std::to_string(n);
+        longer.episodes.push_back(ep);
+    }
+    opened = 0;
+    full = buildAnimeEpisodeList(longer, cine, &opened);
+    CHECK_EQ_INT(opened, 1);
+    CHECK_EQ_INT(full.size(), 49);  // 26 + 23
+    if (full.size() == 49) {
+        CHECK_EQ_INT(full[24].season, 1);
+        CHECK_EQ_INT(full[24].number, 25);
+        CHECK_EQ_STR(full[24].title, "Extra 25");
+        CHECK_EQ_INT(full[26].season, 2);
+    }
+
+    // No Cinemeta episodes: the AniList list is kept as season 1.
+    std::vector<Episode> none;
+    opened = 0;
+    full = buildAnimeEpisodeList(d, none, &opened);
+    CHECK_EQ_INT(opened, 1);
+    CHECK_EQ_INT(full.size(), 24);
+    if (!full.empty()) CHECK_EQ_INT(full[0].season, 1);
+}
+
 static void testAddonManifest() {
     AddonManifest m = anilistAddonManifest();
     CHECK_EQ_STR(m.id, "community.anilist");
@@ -789,6 +992,7 @@ int main() {
     testGenreAndSearch();
     testParseDetail();
     testFetchDetail();
+    testBuildEpisodeList();
     testAddonManifest();
     testDisplayMeta();
     testMatchingHelpers();

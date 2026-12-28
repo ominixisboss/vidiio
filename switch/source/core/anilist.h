@@ -83,10 +83,11 @@ struct AnimeWatchLink {
     std::string url;   // official page on that service
 };
 
-// One episode row: number, title and the official episode page when AniList has one.
+// One episode row: season and number, title and the official episode page when AniList has one.
 struct AnimeEpisode {
     int number = 0;
-    std::string title;     // streamingEpisodes title from AniList, else "Episode N"
+    int season = 1;        // season number (1 for a single AniList entry)
+    std::string title;     // Cinemeta episode name, else streamingEpisodes title, else "Episode N"
     std::string watchUrl;  // official episode page (may be empty)
     std::string site;      // service for watchUrl (may be empty)
 };
@@ -99,6 +100,17 @@ struct AnimeDetail {
     std::vector<AnimeEpisode> episodes;      // 1..N; empty when the episode count is unknown
     std::vector<AnimeWatchLink> watchLinks;  // official streaming services, no duplicates
 };
+
+// Expand an AniList detail with the matched Cinemeta (IMDb) episode list, which holds every
+// season of the show. Each Cinemeta season (season >= 1) becomes one season group; the
+// opened AniList entry fills missing titles and its official episode links on the season
+// its title suffix, year and episode count point at (else season 1), and its episode count
+// extends that season when AniList lists more episodes. With no Cinemeta episodes the
+// AniList episodes are returned as season 1. `openedSeasonOut` (optional) receives the
+// season number of the opened AniList entry.
+std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
+                                                const std::vector<Episode>& cinemeta,
+                                                int* openedSeasonOut = nullptr);
 
 // Parse {"data":{"Media":{...}}}. Adult titles, missing ids, unwatchable formats and
 // GraphQL errors return false. Never throws.

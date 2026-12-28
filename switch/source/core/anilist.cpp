@@ -392,6 +392,22 @@ int leadingYear(const std::string& releaseInfo) {
     return digits == 4 ? year : 0;
 }
 
+// Season number inside an AniList title ("... Season 2", "... 2nd Season"); 0 when none.
+int seasonNumberFromTitle(const std::string& title) {
+    static const std::regex re(R"((season\s*([0-9]+)|([0-9]+)(st|nd|rd|th)\s+season))",
+                               std::regex::ECMAScript | std::regex::icase);
+    std::smatch m;
+    if (!std::regex_search(title, m, re)) return 0;
+    const std::string digits = m[2].matched ? m[2].str() : m[3].str();
+    if (digits.empty() || digits.size() > 2) return 0;
+    int value = 0;
+    for (char c : digits) {
+        if (c < '0' || c > '9') return 0;
+        value = value * 10 + (c - '0');
+    }
+    return value;
+}
+
 const std::regex& seasonSuffixRegex() {
     static const std::regex re(
         R"(\s+(season\s*\d+|\d+(st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+)\s*$)",
@@ -631,11 +647,17 @@ bool parseAnimeDetailResponse(const std::string& json, AnimeDetail& out) {
     int highest = 0;
     for (const auto& kv : byNumber) highest = std::max(highest, kv.first);
     int total = std::max(d.item.episodes, highest);
+    // Airing shows often have no episode count yet: list the episodes that have aired (the
+    // ones before the episode AniList gives as next airing).
+    if (d.item.episodes <= 0 && d.item.nextEpisode > 1) {
+        total = std::max(total, std::min(d.item.nextEpisode - 1, kMaxDetailEpisodes));
+    }
     if (total > kMaxDetailEpisodes) total = kMaxDetailEpisodes;
     d.episodes.reserve(static_cast<size_t>(total));
     for (int n = 1; n <= total; ++n) {
         AnimeEpisode ep;
         ep.number = n;
+        ep.season = 1;
         ep.title = "Episode " + std::to_string(n);
         auto it = byNumber.find(n);
         if (it != byNumber.end()) {
@@ -666,6 +688,115 @@ AnimeDetail fetchAnimeDetail(HttpClient& http, int anilistId) {
     }
     applog::info("anilist", what + ": " + std::to_string(out.episodes.size()) + " episodes, " +
                                 std::to_string(out.watchLinks.size()) + " official links");
+    return out;
+}
+
+std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
+                                                const std::vector<Episode>& cinemeta,
+                                                int* openedSeasonOut) {
+    if (openedSeasonOut) *openedSeasonOut = 1;
+
+    // Cinemeta episodes by season then episode number (season 0 = specials, skipped).
+    std::map<int, std::map<int, const Episode*>> seasonsMap;
+    for (const Episode& e : cinemeta) {
+        if (e.season <= 0 || e.episode <= 0) continue;
+        seasonsMap[e.season][e.episode] = &e;
+    }
+    if (seasonsMap.empty()) {
+        std::vector<AnimeEpisode> eps = detail.episodes;
+        for (AnimeEpisode& ep : eps) ep.season = 1;
+        return eps;
+    }
+
+    const int anilistCount = detail.item.episodes > 0
+                                 ? detail.item.episodes
+                                 : static_cast<int>(detail.episodes.size());
+    std::map<int, const AnimeEpisode*> anilistEps;
+    for (const AnimeEpisode& ep : detail.episodes) anilistEps[ep.number] = &ep;
+
+    int hint = 0;
+    if (detail.item.title != "Untitled") hint = seasonNumberFromTitle(detail.item.title);
+    if (hint == 0) hint = seasonNumberFromTitle(detail.item.romaji);
+
+    // Which Cinemeta season is the opened AniList entry? A season suffix in its title wins;
+    // otherwise its year and episode count pick the season (season 1 when nothing matches).
+    // A suffix for a newer season that Cinemeta does not list yet stays as its own season.
+    int openedSeason = 1;
+    if (hint > 0) {
+        openedSeason = hint;
+    } else {
+        int bestScore = 0;
+        for (const auto& kv : seasonsMap) {
+            int score = 0;
+            bool yearHit = false;
+            for (const auto& ep : kv.second) {
+                if (detail.item.year > 0 && leadingYear(ep.second->released) == detail.item.year) {
+                    yearHit = true;
+                    break;
+                }
+            }
+            if (yearHit) score += 20;
+            if (anilistCount > 0 && static_cast<int>(kv.second.size()) == anilistCount) score += 15;
+            if (score > bestScore) {
+                bestScore = score;
+                openedSeason = kv.first;
+            }
+        }
+    }
+
+    std::map<int, std::vector<AnimeEpisode>> bySeason;
+    for (const auto& kv : seasonsMap) {
+        const int season = kv.first;
+        const std::map<int, const Episode*>& eps = kv.second;
+        int maxEp = 0;
+        for (const auto& e : eps) maxEp = std::max(maxEp, e.first);
+        if (season == openedSeason) maxEp = std::max(maxEp, anilistCount);
+        for (int n = 1; n <= maxEp; ++n) {
+            AnimeEpisode ep;
+            ep.season = season;
+            ep.number = n;
+            ep.title = "Episode " + std::to_string(n);
+            auto cine = eps.find(n);
+            if (cine != eps.end() && !cine->second->name.empty()) ep.title = cine->second->name;
+            if (season == openedSeason) {
+                auto ait = anilistEps.find(n);
+                if (ait != anilistEps.end()) {
+                    if ((cine == eps.end() || cine->second->name.empty()) && !ait->second->title.empty()) {
+                        ep.title = ait->second->title;
+                    }
+                    ep.watchUrl = ait->second->watchUrl;
+                    ep.site = ait->second->site;
+                }
+            }
+            bySeason[season].push_back(std::move(ep));
+        }
+    }
+    if (seasonsMap.find(openedSeason) == seasonsMap.end() && anilistCount > 0) {
+        // The opened AniList season is not on Cinemeta yet: show its episodes from AniList.
+        for (int n = 1; n <= anilistCount; ++n) {
+            AnimeEpisode ep;
+            ep.season = openedSeason;
+            ep.number = n;
+            ep.title = "Episode " + std::to_string(n);
+            auto ait = anilistEps.find(n);
+            if (ait != anilistEps.end()) {
+                if (!ait->second->title.empty()) ep.title = ait->second->title;
+                ep.watchUrl = ait->second->watchUrl;
+                ep.site = ait->second->site;
+            }
+            bySeason[openedSeason].push_back(std::move(ep));
+        }
+    }
+
+    std::vector<AnimeEpisode> out;
+    for (auto& kv : bySeason) {
+        for (AnimeEpisode& ep : kv.second) {
+            if (out.size() >= static_cast<size_t>(kMaxDetailEpisodes)) break;
+            out.push_back(std::move(ep));
+        }
+        if (out.size() >= static_cast<size_t>(kMaxDetailEpisodes)) break;
+    }
+    if (openedSeasonOut) *openedSeasonOut = openedSeason;
     return out;
 }
 

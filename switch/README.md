@@ -33,8 +33,13 @@ What it does:
   open it on another device). In the background the title is matched to its Cinemeta (IMDb)
   entry, so **A** on an episode still asks the stream add-ons for sources, and My List,
   subtitles and Up Next work the same as for other titles. When no match is found, the
-  page says so and the official links stay available. When the matched Cinemeta entry has
-  more than one season, the anime episode list gets the same season selector as TV shows.
+  page says so and the official links stay available. When the match has episodes, the
+  episode list covers every season of the matched Cinemeta entry (AniList has one entry
+  per season, so Jujutsu Kaisen shows Seasons 1-3 with 24, 23 and 12 episodes): each season
+  is one group in the season selector, the season of the AniList title you picked opens
+  first, episode names come from Cinemeta, and AniList titles and "Official" marks fill
+  the episodes of the opened season. The episode count on the tab is the total for all
+  seasons. Airing titles with no episode count yet list the episodes that have aired.
 - **One Pace**: its own section as the first Anime tab. It loads the catalogues of the two
   bundled One Pace addons, Source One (Official) and Source Two (Fan Made): One Pace (both
   sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Each title opens
@@ -222,9 +227,13 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
    ready: "<title>" (AniList <id>) | anilist=ok episodes=N links=M | stream match: series
    tt...` (or `movie tt...`, or `none`), then `sources: request: series tt...:1:1
    "<title> 1x01 - ..." | enabled addons (N): ...`, `addons: streams from PlavioHD: N in X
-   ms` and `sources: done: total=...`. `anime: official watch link: <site> https://...`
-   appears when a link on the Official links tab opens. A title with no match shows "No
-   stream match..." and keeps the official links.
+   ms` and `sources: done: total=...`. When the match has episodes, `anime: seasons for
+   AniList <id>: N seasons, M episodes (Cinemeta tt..., opened season K)` follows the detail
+   line: open Jujutsu Kaisen and check the Details page shows Seasons 1, 2 and 3 with 24,
+   23 and 12 episodes; open the Season 2 card and Season 2 is selected, and playing an
+   episode asks the add-ons for that season. `anime: official watch link: <site>
+   https://...` appears when a link on the Official links tab opens. A title with no match
+   shows "No stream match..." and keeps the official links.
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
    `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
    (Official), One Pace Source Two (Fan Made)`, then `addons: streams from One Pace Source
@@ -430,7 +439,8 @@ the Vidiio Anime NRO). It records:
 - network errors: failed addon manifests, stream requests, catalogues, AniList and curl
   errors
 - anime: each AniList section load, detail load (episode count, official links), title match
-  result and opened official links
+  result, season expansion (season and episode counts, opened season) and opened official
+  links
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
 - Vidiio Anime: One Pace arc progress (finished episode saved, arc finished, next arc chosen)

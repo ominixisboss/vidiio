@@ -351,6 +351,7 @@ struct AnimeDetailState {
     std::mutex m;
     bool loading = true;
     AnimeDetail detail;
+    int pendingSeason = 0;  // season number to open on (set when the full season list is ready)
 };
 
 // A matched Cinemeta entry for an anime, kept for streams and My List (worker -> UI thread).
@@ -669,8 +670,8 @@ std::vector<SeasonGroup> seasonGroupsForEpisodes(const std::vector<Episode>& eps
     return groups;
 }
 
-// The Cinemeta episode an AniList episode plays from (season 1 first, then any season with
-// that episode number, then by position). nullptr when the Cinemeta list has no match.
+// The Cinemeta episode an AniList-only episode (season 1) plays from: season 1 first, then
+// any season with that episode number, then by position. nullptr when nothing matches.
 const Episode* matchAnimeEpisode(const std::vector<Episode>& cine, int number) {
     for (const Episode& c : cine) {
         if (c.season == 1 && c.episode == number) return &c;
@@ -682,53 +683,31 @@ const Episode* matchAnimeEpisode(const std::vector<Episode>& cine, int number) {
     return nullptr;
 }
 
-// Season groups of an AniList episode list: split by the Cinemeta season its episodes map
-// to. One flat group when there is no Cinemeta list or only one season.
-std::vector<SeasonGroup> animeSeasonGroups(const std::vector<AnimeEpisode>& eps, const std::vector<Episode>& cine) {
-    SeasonGroup flat;
-    flat.season = 0;
-    flat.name = "Episodes";
-    bool mapped = !cine.empty() && !eps.empty();
-    std::vector<int> seasons;
-    if (mapped) {
-        for (const AnimeEpisode& ep : eps) {
-            const Episode* hit = matchAnimeEpisode(cine, ep.number);
-            if (!hit) {
-                mapped = false;
-                break;
-            }
-            if (std::find(seasons.begin(), seasons.end(), hit->season) == seasons.end()) {
-                seasons.push_back(hit->season);
-            }
-        }
-    }
+// Season groups of an AniList episode list (each episode carries its season number, after
+// the Cinemeta merge one per season of the show).
+std::vector<SeasonGroup> animeSeasonGroups(const std::vector<AnimeEpisode>& eps) {
     std::vector<SeasonGroup> groups;
-    if (!mapped || seasons.size() <= 1) {
-        if (mapped) {
-            flat.season = seasons[0];
-            flat.name = seasonLabel(flat.season);
-        }
-        for (int i = 0; i < static_cast<int>(eps.size()); ++i) flat.episodeIndexes.push_back(i);
-        if (!flat.episodeIndexes.empty()) groups.push_back(std::move(flat));
-        return groups;
-    }
-    std::sort(seasons.begin(), seasons.end());
-    for (int s : seasons) {
-        SeasonGroup g;
-        g.season = s;
-        g.name = seasonLabel(s);
-        groups.push_back(std::move(g));
-    }
     for (int i = 0; i < static_cast<int>(eps.size()); ++i) {
-        const Episode* hit = matchAnimeEpisode(cine, eps[static_cast<size_t>(i)].number);
-        if (!hit) continue;
-        for (SeasonGroup& g : groups) {
-            if (g.season == hit->season) {
-                g.episodeIndexes.push_back(i);
+        const int s = eps[static_cast<size_t>(i)].season > 0 ? eps[static_cast<size_t>(i)].season : 1;
+        SeasonGroup* g = nullptr;
+        for (SeasonGroup& existing : groups) {
+            if (existing.season == s) {
+                g = &existing;
                 break;
             }
         }
+        if (!g) {
+            SeasonGroup ng;
+            ng.season = s;
+            ng.name = seasonLabel(s);
+            groups.push_back(std::move(ng));
+            g = &groups.back();
+        }
+        g->episodeIndexes.push_back(i);
     }
+    std::sort(groups.begin(), groups.end(), [](const SeasonGroup& a, const SeasonGroup& b) {
+        return a.season < b.season;
+    });
     return groups;
 }
 
@@ -1544,17 +1523,14 @@ std::vector<SeasonGroup> App::Impl::detailSeasonGroups(bool* loadingOut, std::st
     return groups;
 }
 
-// Season groups for the AniList anime detail page, split by the matched Cinemeta seasons.
+// Season groups for the AniList anime detail page (one group per season of the show).
 std::vector<SeasonGroup> App::Impl::animeDetailSeasonGroups(std::vector<AnimeEpisode>* episodesOut) const {
     std::vector<AnimeEpisode> eps;
     if (animeDetailState) {
         std::lock_guard<std::mutex> lk(animeDetailState->m);
         eps = animeDetailState->detail.episodes;
     }
-    MediaItem resolved;
-    std::vector<Episode> cine;
-    animeMatch(resolved, cine);
-    std::vector<SeasonGroup> groups = animeSeasonGroups(eps, cine);
+    std::vector<SeasonGroup> groups = animeSeasonGroups(eps);
     if (episodesOut) *episodesOut = std::move(eps);
     return groups;
 }
@@ -1686,7 +1662,7 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
         AnimeItem media = detail.item;
         {
             std::lock_guard<std::mutex> lk(info->m);
-            info->detail = std::move(detail);
+            info->detail = detail;
             info->loading = false;
         }
         // Match to Cinemeta so the stream add-ons can find sources for the episodes. Both
@@ -1696,6 +1672,34 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
         const bool ok = resolveAnime(http, media, resolved);
         std::vector<Episode> eps;
         if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
+        // AniList has one entry per season (Jujutsu Kaisen Season 2 is its own entry), while
+        // the matched Cinemeta entry lists every season of the show. When the match has
+        // episodes, rebuild the list from all Cinemeta seasons and open the season of the
+        // AniList title that was picked.
+        if (ok && !resolved.id.empty() && resolved.type == "series" && !eps.empty() && !media.isMovie) {
+            int openedSeason = 1;
+            std::vector<AnimeEpisode> full = buildAnimeEpisodeList(detail, eps, &openedSeason);
+            if (!full.empty()) {
+                const size_t fullCount = full.size();
+                int seasonCount = 0;
+                int lastSeason = -1;
+                for (const AnimeEpisode& ep : full) {
+                    if (ep.season != lastSeason) {
+                        ++seasonCount;
+                        lastSeason = ep.season;
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(info->m);
+                    info->detail.episodes = std::move(full);
+                    info->pendingSeason = openedSeason > 1 ? openedSeason : 0;
+                }
+                applog::info("anime", "seasons for AniList " + std::to_string(media.id) + ": " +
+                                          std::to_string(seasonCount) + " seasons, " +
+                                          std::to_string(fullCount) + " episodes (Cinemeta " +
+                                          resolved.id + ", opened season " + std::to_string(openedSeason) + ")");
+            }
+        }
         {
             std::lock_guard<std::mutex> lk(match->m);
             match->ok = ok;
@@ -1809,12 +1813,20 @@ void App::Impl::playAnimeEpisode(int index) {
         hudNoticeTimer = 4.0f;
         return;
     }
-    int season = 1;
+    int season = ep.season > 0 ? ep.season : 1;
     int epNo = ep.number;
     std::string epName = ep.title;
     if (!cine.empty()) {
-        // Use the Cinemeta season/episode numbers so the stream add-ons get the right id.
-        const Episode* hit = matchAnimeEpisode(cine, ep.number);
+        // The merged list already uses Cinemeta season/episode numbers. An AniList-only list
+        // (before the match finishes) falls back to the old season-1 number match.
+        const Episode* hit = nullptr;
+        for (const Episode& c : cine) {
+            if (c.season == season && c.episode == epNo) {
+                hit = &c;
+                break;
+            }
+        }
+        if (!hit && season <= 1) hit = matchAnimeEpisode(cine, epNo);
         if (!hit) {
             hudNotice = "This episode is not in the stream catalogue. See Official links.";
             hudNoticeTimer = 4.0f;
@@ -3113,6 +3125,8 @@ void App::Impl::applySwipe(int sx, int sy) {
                 } else if (dirY != 0 && groupSize > 0) {
                     if (detailSeasonFocus) {
                         if (dirY > 0) detailSeasonFocus = false;
+                    } else if (groups.size() > 1 && dirY < 0 && detailSel == 0) {
+                        detailSeasonFocus = true;
                     } else {
                         moveSel(detailSel, detailScroll, groupSize, dirY, kRowsEpisodes);
                     }
@@ -7356,10 +7370,25 @@ void App::Impl::renderAnimeDetail() {
             drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
             return;
         }
-        // Season selector when the AniList episodes map to 2+ Cinemeta seasons.
+        // Season selector when the title has 2+ seasons (all Cinemeta seasons of the show).
         std::vector<AnimeEpisode> episodes;
         std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&episodes);
         const int groupCount = static_cast<int>(groups.size());
+        // Open on the season of the AniList title that was picked (for example "Season 2").
+        if (animeDetailState) {
+            std::lock_guard<std::mutex> lk(animeDetailState->m);
+            if (animeDetailState->pendingSeason > 0 && groupCount > 0) {
+                for (int i = 0; i < groupCount; ++i) {
+                    if (groups[static_cast<size_t>(i)].season == animeDetailState->pendingSeason) {
+                        detailSeason = i;
+                        detailSel = 0;
+                        detailScroll = 0;
+                        break;
+                    }
+                }
+                animeDetailState->pendingSeason = 0;
+            }
+        }
         const bool hasSelect = groupCount > 1;
         const int seasonIdx = groupCount > 0 ? std::max(0, std::min(groupCount - 1, detailSeason)) : 0;
         int listY = rowY;
