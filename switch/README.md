@@ -97,6 +97,10 @@ What it does:
   new file starts from the beginning. The engine verifies every piece and serves the file
   to mpv through a local HTTP Range server on `127.0.0.1`. The player screen shows phase,
   peers, percent and speed. There is no DHT and no uTP.
+  Magnet metadata is asked from the peers that advertise its size in the extended handshake
+  first; when it is missing, each piece goes to a different peer at once, and a piece that
+  is still missing after about 3 s is also asked from a second peer (up to 3 peers per
+  piece; after 12 s with no answer the piece starts over).
   The app starts the Switch BSD socket service with a bigger buffer pool and more sessions
   than libnx's default (about 14 MB and 16 sessions instead of about 2.3 MB and 3 sessions):
   the default pool runs out with dozens of peer sockets, and `socket()` then fails with
@@ -245,7 +249,9 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
     `main: socketInitialize: ok (pool 13952 KB, sessions 16, sb_efficiency 8)`. While a
     torrent loads it shows `torrent: local server listening on 127.0.0.1:18765`,
     `torrent: starting announcer for N trackers`, `torrent: tracker <host> -> ...`,
-    `torrent: peer ready <ip>:<port> (...)`, `torrent: metadata ok: <name>, ... bytes, N
+    `torrent: peer ready <ip>:<port> (...)`, `torrent: metadata size N bytes (M pieces)`,
+    `torrent: metadata piece N/M from <ip>:<port>` (one per piece, N counts from 1),
+    `torrent: metadata ok: <name>, ... bytes, N
     files`, `torrent: streaming file N: ...` and `torrent: playing
     http://127.0.0.1:18765/stream | <name> | N MB`, then `player: first video frame
     rendered: ...`. The `torrent: phase: ... (peers N, ...)` line (every 15 s) shows

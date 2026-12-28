@@ -57,7 +57,9 @@ constexpr long long kTailPrefetchBytes = 4LL * 1024 * 1024;
 constexpr int kMetaPieceBytes = 16384;
 constexpr size_t kMaxMetadataBytes = 8 * 1024 * 1024;
 constexpr long long kCacheCapBytes = 32LL * 1024 * 1024;
-constexpr long long kMetaRequestTimeoutMs = 12000;
+constexpr long long kMetaRequestTimeoutMs = 12000;  // silent metadata peers: start a piece over after this
+constexpr long long kMetaRetryMs = 3000;            // ask a second peer for a piece after this
+constexpr int kMetaMaxPeersPerPiece = 3;            // most peers asked for one metadata piece at once
 constexpr long long kStallMs = 12000;
 
 long long nowMs() {
@@ -398,6 +400,7 @@ struct TorrentStream::Impl {
         std::string bitfield;        // raw peer bitfield (piece i = bit 0x80 >> (i % 8) of byte i / 8)
         bool bitfieldValid = false;  // a bitfield or have message has been seen
         int theirUtMetadataId = 0;
+        int theirMetaSize = 0;  // metadata_size the peer advertised (0: none)
         int pendingMeta = -1;
         std::set<int> metaRejected;
         std::string inBuf;
@@ -486,14 +489,18 @@ struct TorrentStream::Impl {
     std::vector<HttpClientState> clients;
 
     // Metadata (BEP 9).
+    struct MetaPieceAsk {
+        int asked = 0;            // peers asked for this piece right now (rejects give it back)
+        long long firstAskMs = 0; // first request; silent peers are dropped after the timeout
+        long long lastAskMs = 0;  // last request; a second peer is asked after kMetaRetryMs
+    };
     bool metaDone = false;
     bool metaInitFailed = false;
     int metaSize = 0;
     int metaPieceCount = 0;
     std::vector<unsigned char> metaBuf;
     std::vector<unsigned char> metaHave;
-    std::set<int> metaRequested;
-    std::map<int, long long> metaRequestedAt;
+    std::vector<MetaPieceAsk> metaAsks;  // one per metadata piece
 
     // Selected file and piece cache.
     int preferredFile = -1;  // addon-chosen file (Stremio fileIdx), -1 = auto
@@ -629,8 +636,7 @@ void TorrentStream::Impl::resetSession() {
     metaPieceCount = 0;
     metaBuf.clear();
     metaHave.clear();
-    metaRequested.clear();
-    metaRequestedAt.clear();
+    metaAsks.clear();
     fileIndex = -1;
     fileSize = 0;
     fileOffset = 0;
@@ -1144,8 +1150,13 @@ void TorrentStream::Impl::dropPeer(Peer& p, const std::string& why) {
     }
     closeFd(p.fd);
     if (p.pendingMeta >= 0) {
-        metaRequested.erase(p.pendingMeta);
-        metaRequestedAt.erase(p.pendingMeta);
+        if (!metaDone && p.pendingMeta < static_cast<int>(metaAsks.size()) &&
+            !metaHave[static_cast<size_t>(p.pendingMeta)]) {
+            // Give the piece back so another peer can take it at once.
+            MetaPieceAsk& a = metaAsks[static_cast<size_t>(p.pendingMeta)];
+            if (a.asked > 0) --a.asked;
+            a.lastAskMs = 0;
+        }
         p.pendingMeta = -1;
     }
     releaseCurrentPiece(p);
@@ -1178,42 +1189,65 @@ void TorrentStream::Impl::initMeta(int size) {
     metaPieceCount = (size + kMetaPieceBytes - 1) / kMetaPieceBytes;
     metaBuf.assign(static_cast<size_t>(size), 0);
     metaHave.assign(static_cast<size_t>(metaPieceCount), 0);
-    metaRequested.clear();
-    metaRequestedAt.clear();
+    metaAsks.assign(static_cast<size_t>(metaPieceCount), MetaPieceAsk());
     applog::info("torrent", "metadata size " + std::to_string(size) + " bytes (" +
                                 std::to_string(metaPieceCount) + " pieces)");
 }
 
 void TorrentStream::Impl::scheduleMetadataRequests(long long now) {
     if (metaPieceCount <= 0) return;
-    for (Peer& p : peers) {
-        if (p.fd < 0 || !p.handshaked || p.pendingMeta >= 0 || p.theirUtMetadataId <= 0) continue;
-        if (p.outBuf.size() > 256 * 1024) continue;
-        for (int i = 0; i < metaPieceCount; ++i) {
-            if (metaHave[static_cast<size_t>(i)]) continue;
-            if (metaRequested.count(i)) continue;
-            if (p.metaRejected.count(i)) continue;
-            queuePeer(p, buildExtendedMsg(p.theirUtMetadataId, buildMetadataRequest(kOurUtMetadataId, i)));
-            metaRequested.insert(i);
-            metaRequestedAt[i] = now;
-            p.pendingMeta = i;
-            break;
+    // Peers that advertise metadata_size in their extended handshake are known to have the
+    // metadata: they are asked first. Other peers are only tried after them.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (Peer& p : peers) {
+            if (p.fd < 0 || !p.handshaked || p.pendingMeta >= 0 || p.theirUtMetadataId <= 0) continue;
+            if (p.outBuf.size() > 256 * 1024) continue;
+            const bool advertised = p.theirMetaSize > 0;
+            if (advertised && metaSize > 0 && p.theirMetaSize != metaSize) continue;  // other metadata
+            if ((pass == 0) != advertised) continue;
+            // First a piece that no peer was asked for yet (several peers fetch several
+            // pieces at once), then a piece whose request is about 3 s old (ask a backup
+            // peer for it), up to kMetaMaxPeersPerPiece peers per piece.
+            int pick = -1;
+            for (int i = 0; i < metaPieceCount; ++i) {
+                if (metaHave[static_cast<size_t>(i)]) continue;
+                if (metaAsks[static_cast<size_t>(i)].asked != 0) continue;
+                if (p.metaRejected.count(i)) continue;
+                pick = i;
+                break;
+            }
+            if (pick < 0) {
+                for (int i = 0; i < metaPieceCount; ++i) {
+                    if (metaHave[static_cast<size_t>(i)]) continue;
+                    const MetaPieceAsk& a = metaAsks[static_cast<size_t>(i)];
+                    if (a.asked <= 0 || a.asked >= kMetaMaxPeersPerPiece) continue;
+                    if (now - a.lastAskMs < kMetaRetryMs) continue;
+                    if (p.metaRejected.count(i)) continue;
+                    pick = i;
+                    break;
+                }
+            }
+            if (pick < 0) continue;
+            queuePeer(p, buildExtendedMsg(p.theirUtMetadataId, buildMetadataRequest(kOurUtMetadataId, pick)));
+            MetaPieceAsk& a = metaAsks[static_cast<size_t>(pick)];
+            if (a.asked == 0) a.firstAskMs = now;
+            ++a.asked;
+            a.lastAskMs = now;
+            p.pendingMeta = pick;
         }
     }
 }
 
 void TorrentStream::Impl::expireMetaRequests(long long now) {
-    for (auto it = metaRequestedAt.begin(); it != metaRequestedAt.end();) {
-        if (now - it->second > kMetaRequestTimeoutMs) {
-            const int piece = it->first;
-            it = metaRequestedAt.erase(it);
-            metaRequested.erase(piece);
-            for (Peer& p : peers) {
-                if (p.pendingMeta == piece) p.pendingMeta = -1;
-            }
-        } else {
-            ++it;
+    for (int i = 0; i < metaPieceCount; ++i) {
+        if (metaHave[static_cast<size_t>(i)]) continue;
+        MetaPieceAsk& a = metaAsks[static_cast<size_t>(i)];
+        if (a.asked <= 0 || now - a.firstAskMs <= kMetaRequestTimeoutMs) continue;
+        // No answer from any peer that was asked: free them and start this piece over.
+        for (Peer& p : peers) {
+            if (p.pendingMeta == i) p.pendingMeta = -1;
         }
+        a = MetaPieceAsk();
     }
 }
 
@@ -1233,8 +1267,7 @@ bool TorrentStream::Impl::checkMetadataReady() {
     metaBuf.clear();
     metaBuf.shrink_to_fit();
     metaHave.clear();
-    metaRequested.clear();
-    metaRequestedAt.clear();
+    metaAsks.clear();
     {
         std::lock_guard<std::mutex> lock(mu);
         shared.name = info.name;
@@ -1748,6 +1781,7 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
                 if (parseExtHandshakeBytes(sub, theirId, theirSize, has)) {
                     p.supportsExt = true;
                     p.theirUtMetadataId = has ? theirId : 0;
+                    p.theirMetaSize = has ? theirSize : 0;
                     if (theirSize > 0 && !metaDone && metaSize == 0) initMeta(theirSize);
                 }
             } else if (extId == kOurUtMetadataId && !metaDone) {
@@ -1763,20 +1797,34 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
                                 len = static_cast<size_t>(metaSize) - off;
                             }
                             if (len > 0) memcpy(metaBuf.data() + off, mp.data.data(), len);
-                            metaHave[static_cast<size_t>(mp.piece)] = 1;
-                            lastProgressMs = now;
-                            metaRequested.erase(mp.piece);
-                            metaRequestedAt.erase(mp.piece);
-                            if (p.pendingMeta == mp.piece) p.pendingMeta = -1;
+                            const int piece = mp.piece;
+                            if (!metaHave[static_cast<size_t>(piece)]) {
+                                metaHave[static_cast<size_t>(piece)] = 1;
+                                lastProgressMs = now;
+                                applog::info("torrent", "metadata piece " + std::to_string(piece + 1) + "/" +
+                                                            std::to_string(metaPieceCount) + " from " + p.addr +
+                                                            ":" + std::to_string(p.port));
+                            }
+                            // This peer, and any backup peer that was asked for the same
+                            // piece, can take new pieces now.
+                            metaAsks[static_cast<size_t>(piece)] = MetaPieceAsk();
+                            for (Peer& q : peers) {
+                                if (q.pendingMeta == piece) q.pendingMeta = -1;
+                            }
                         }
                     }
                 } else if (mp.msgType == 2) {
-                    if (p.pendingMeta >= 0) {
-                        const int rejected = p.pendingMeta;
+                    const int rejected =
+                        (mp.piece >= 0 && mp.piece < metaPieceCount) ? mp.piece : p.pendingMeta;
+                    if (rejected >= 0 && rejected < metaPieceCount) {
                         p.metaRejected.insert(rejected);
-                        metaRequested.erase(rejected);
-                        metaRequestedAt.erase(rejected);
-                        p.pendingMeta = -1;
+                        if (!metaHave[static_cast<size_t>(rejected)]) {
+                            // Another peer may take this piece at once.
+                            MetaPieceAsk& a = metaAsks[static_cast<size_t>(rejected)];
+                            if (a.asked > 0) --a.asked;
+                            a.lastAskMs = 0;
+                        }
+                        if (p.pendingMeta == rejected) p.pendingMeta = -1;
                     }
                 }
             } else if (extId == kOurPexId) {
@@ -2019,8 +2067,7 @@ void TorrentStream::Impl::cleanup() {
     candidates.clear();
     metaBuf.clear();
     metaHave.clear();
-    metaRequested.clear();
-    metaRequestedAt.clear();
+    metaAsks.clear();
     {
         std::lock_guard<std::mutex> lock(mu);
         sharedUrl.clear();
