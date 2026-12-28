@@ -408,6 +408,20 @@ int seasonNumberFromTitle(const std::string& title) {
     return value;
 }
 
+// True for an IMDb placeholder season: one unnamed "Episode 1" with no air date.
+bool isPlaceholderSeason(const std::map<int, const Episode*>& eps) {
+    if (eps.size() != 1) return false;
+    const auto& only = *eps.begin();
+    if (only.first != 1) return false;
+    const Episode& e = *only.second;
+    if (!strutil::trim(e.released).empty()) return false;
+    const std::string name = strutil::trim(e.name);
+    if (name.empty()) return true;
+    const std::string lower = lowerAscii(name);
+    if (lower == "tba" || lower == "tbd") return true;
+    return lower.compare(0, 8, "episode ") == 0;
+}
+
 const std::regex& seasonSuffixRegex() {
     static const std::regex re(
         R"(\s+(season\s*\d+|\d+(st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+)\s*$)",
@@ -701,6 +715,14 @@ std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
     for (const Episode& e : cinemeta) {
         if (e.season <= 0 || e.episode <= 0) continue;
         seasonsMap[e.season][e.episode] = &e;
+    }
+    // Drop IMDb placeholder seasons (one unnamed "Episode 1" with no air date, like the empty
+    // Season 4 on Jujutsu Kaisen) when the show has real seasons.
+    if (seasonsMap.size() > 1) {
+        for (auto it = seasonsMap.begin(); it != seasonsMap.end();) {
+            if (isPlaceholderSeason(it->second)) it = seasonsMap.erase(it);
+            else ++it;
+        }
     }
     if (seasonsMap.empty()) {
         std::vector<AnimeEpisode> eps = detail.episodes;

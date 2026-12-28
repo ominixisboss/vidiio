@@ -34,8 +34,9 @@ What it does:
   entry, so **A** on an episode still asks the stream add-ons for sources, and My List,
   subtitles and Up Next work the same as for other titles. When no match is found, the
   page says so and the official links stay available. When the match has episodes, the
-  episode list covers every season of the matched Cinemeta entry (AniList has one entry
-  per season, so Jujutsu Kaisen shows Seasons 1-3 with 24, 23 and 12 episodes): each season
+  episode list covers every season of the matched Cinemeta entry (specials and empty
+  placeholder seasons are skipped; AniList has one entry per season, so Jujutsu Kaisen
+  shows Seasons 1-3 with 24, 23 and 12 episodes): each season
   is one group in the season selector, the season of the AniList title you picked opens
   first, episode names come from Cinemeta, and AniList titles and "Official" marks fill
   the episodes of the opened season. The episode count on the tab is the total for all

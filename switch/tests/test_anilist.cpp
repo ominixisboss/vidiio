@@ -820,6 +820,8 @@ static void testBuildEpisodeList() {
     for (int n = 1; n <= 23; ++n) {
         cine.push_back(cinemetaEpisode(2, n, "S2 title " + std::to_string(n), "2023-07-05T00:00:00.000Z"));
     }
+    // IMDb placeholder season: one unnamed "Episode 1" with no air date, skipped.
+    cine.push_back(cinemetaEpisode(4, 1, "Episode 1", ""));
     int opened = 0;
     std::vector<AnimeEpisode> full = buildAnimeEpisodeList(d, cine, &opened);
     CHECK_EQ_INT(opened, 1);
@@ -958,6 +960,18 @@ static void testBuildEpisodeList() {
         CHECK_EQ_INT(full[24].number, 25);
         CHECK_EQ_STR(full[24].title, "Extra 25");
         CHECK_EQ_INT(full[26].season, 2);
+    }
+
+    // A real one-episode season (with a name and air date) is kept.
+    std::vector<Episode> oneShot = cine;
+    oneShot.pop_back();  // drop the placeholder
+    oneShot.push_back(cinemetaEpisode(4, 1, "Bonus", "2025-01-01T00:00:00.000Z"));
+    opened = 0;
+    full = buildAnimeEpisodeList(d, oneShot, &opened);
+    CHECK_EQ_INT(full.size(), 48);  // 24 + 23 + 1
+    if (full.size() == 48) {
+        CHECK_EQ_INT(full[47].season, 4);
+        CHECK_EQ_STR(full[47].title, "Bonus");
     }
 
     // No Cinemeta episodes: the AniList list is kept as season 1.
