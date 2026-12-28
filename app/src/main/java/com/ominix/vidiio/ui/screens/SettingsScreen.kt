@@ -716,7 +716,8 @@ fun SettingsScreen(
                                 TextButton(onClick = {
                                     updateStatus = "Checking…"
                                     updateScope.launch {
-                                        val update = updater.check()
+                                        // A manual check ignores an earlier "Don't show again".
+                                        val update = updater.check(respectIgnored = false)
                                         updateStatus = if (update == null) "You're on the latest version." else null
                                         updater.offered.value = update
                                     }
