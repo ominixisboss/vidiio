@@ -37,7 +37,13 @@ What it does:
   no match, TMDB search supplies the IMDb id (the Cinemeta episode list and the stream
   add-ons still use the IMDb id); TMDB is not used when Cinemeta already matches. When no
   match is found on Cinemeta or TMDB, the page says so and the official links stay
-  available. When the match has episodes, the
+  available. **X** or the **Change match** button opens a TMDB results card (up to 6
+  results, shows and films, best title match first). Pick one with **A** or a tap to use
+  its IMDb id instead of the automatic match; a pick without an IMDb id shows a notice.
+  The pick replaces the match right away (episode list and streams follow it) and is
+  saved in `sdmc:/switch/vidiio_anime_matches.json`, so the next open of that AniList
+  title uses it without searching Cinemeta or TMDB again. **B** or a tap outside closes
+  the card. When the match has episodes, the
   episode list covers every season of the matched Cinemeta entry (specials and empty
   placeholder seasons are skipped; AniList has one entry per season, so Jujutsu Kaisen
   shows Seasons 1-3 with 24, 23 and 12 episodes): each season
@@ -188,7 +194,9 @@ anime titles play (the app still only browses anime):
   a film's **Find sources** button does the same for the film, and the player, subtitles,
   Up Next and source checks work as in Vidiio. The Official links tab stays: **A** on a link
   shows the full URL. When no stream match is found the Details page says so, episodes show
-  the "No stream match..." notice and the official links remain available. **Minus** saves
+  the "No stream match..." notice and the official links remain available. **X** or the
+  **Change match** button opens the TMDB results card to pick another match; the pick is
+  saved on the SD card and used the next time. **Minus** saves
   the title to My List by its AniList id. Continue Watching in Vidiio Anime still lists One
   Pace progress only.
 - **Themes**: all 10 Vidiio themes plus 4 Switch-only themes: Straw Hat (the default),
@@ -234,7 +242,13 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
    "<title> 1x01 - ..." | enabled addons (N): ...`, `addons: streams from PlavioHD: N in X
    ms` and `sources: done: total=...`. When Cinemeta search found no match and TMDB did,
    the log shows `tmdb: match "<title>" -> tt... (TMDB <id>, score N)` and `anime: stream
-   match via TMDB: series tt...`. When the match has episodes, `anime: seasons for
+   match via TMDB: series tt...`. Press **X** (or tap **Change match**) for the TMDB results
+   card: the log shows `anime: match picker opened for AniList <id>` and `anime: match
+   picker for AniList <id>: N TMDB results`; pick one and it shows `tmdb: chosen match
+   "<title>" -> tt... (TMDB <id>)`, `anime: chosen match ready: series tt... (N Cinemeta
+   episodes)` and `anime: chosen match for AniList <id>: series tt... (saved on the SD
+   card)`. Reopen the title: `anime: stream match from saved choice: series tt...` appears
+   and no Cinemeta or TMDB search runs for it. When the match has episodes, `anime: seasons for
    AniList <id>: N seasons, M episodes (Cinemeta tt..., opened season K)` follows the detail
    line: open Jujutsu Kaisen and check the Details page shows Seasons 1, 2 and 3 with 24,
    23 and 12 episodes; open the Season 2 card and Season 2 is selected, and playing an
@@ -446,8 +460,10 @@ the Vidiio Anime NRO). It records:
 - network errors: failed addon manifests, stream requests, catalogues, AniList and curl
   errors
 - anime: each AniList section load, detail load (episode count, official links), title match
-  result, TMDB fallback match (title, TMDB id, IMDb id, score), season expansion (season
-  and episode counts, opened season) and opened official links
+  result, TMDB fallback match (title, TMDB id, IMDb id, score), "Change match" picker
+  (candidates, chosen match, saved choice), season expansion (season and episode counts,
+  opened season) and opened official links
+- animematch: saved anime stream matches loaded from and written to the SD card
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
 - Vidiio Anime: One Pace arc progress (finished episode saved, arc finished, next arc chosen)
@@ -465,6 +481,7 @@ report a problem.
 
 Files the app writes on the SD card: `sdmc:/switch/vidiio_favorites.json` (My List
 favorites), `sdmc:/switch/vidiio_progress.json` (watch progress),
+`sdmc:/switch/vidiio_anime_matches.json` (chosen anime stream matches from "Change match"),
 `sdmc:/switch/vidiio_posters/*.bin` (poster image cache in a folder next to the NRO), `sdmc:/switch/vidiio_sub_a/b.*`
 (the loaded subtitle file) and `sdmc:/switch/vidiio_downloads/` (downloaded videos and
 `index.json`), and `sdmc:/switch/vidiio_anime_arcs.json` (Vidiio Anime: finished One Pace episodes for the arc progress marks and Next Arc).
@@ -500,8 +517,10 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   filters, its own log/theme files, the 4 extra themes, the One Pace arc progress and Next
   Arc feature and the One Piece watch guide were built and host-tested, but the NRO has not
   been run on real Switch hardware yet. AniList titles are matched to Cinemeta for stream
-  lookups, with TMDB as a fallback when the Cinemeta search finds no match; a title with no
-  match on either, or one whose add-ons return no streams, keeps its Official links tab.
+  lookups, with TMDB as a fallback when the Cinemeta search finds no match. A wrong or
+  missing match can be replaced from the "Change match" TMDB results card; the pick is
+  saved on the SD card. A title with no match on either, or one whose add-ons return no
+  streams, keeps its Official links tab.
 - Torrent streaming uses UDP (BEP 15) and HTTP(S) trackers on separate parallel lanes (up
   to 4 lanes total, UDP 2 s timeout, HTTP 3 s timeout, retried after a failure). There is
   no DHT and no uTP. Outgoing

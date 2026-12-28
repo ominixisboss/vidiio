@@ -1,10 +1,11 @@
-// TMDB anime title fallback. See tmdb.h.
+// TMDB anime title fallback and "Change match" candidates. See tmdb.h.
 #include "tmdb.h"
 
 #include "json.hpp"
 #include "log.h"
 #include "strutil.h"
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <utility>
@@ -63,6 +64,68 @@ bool looksLikeImdbId(const std::string& id) {
     return true;
 }
 
+// One search request ("results" array; empty array on an HTTP or parse error).
+nlohmann::json searchTmdb(HttpClient& http,
+                          const std::string& key,
+                          bool tv,
+                          const std::string& query,
+                          const char* what) {
+    const std::string url = std::string(kApiBase) + (tv ? "/search/tv" : "/search/movie") +
+                            "?api_key=" + strutil::urlEncode(key) + "&query=" + strutil::urlEncode(query);
+    const HttpResponse r = http.get(url, {}, 8000, 2 * 1024 * 1024);
+    if (r.code < 200 || r.code > 299) {
+        applog::warn("tmdb", std::string(what) + " failed: " + describeHttp(r));
+        return nlohmann::json::array();
+    }
+    const nlohmann::json root = nlohmann::json::parse(r.body, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return nlohmann::json::array();
+    auto results = root.find("results");
+    if (results == root.end() || !results->is_array()) return nlohmann::json::array();
+    return *results;
+}
+
+// Details request for one TMDB id: fills the MediaItem with the IMDb id, type, title, year,
+// poster URL and overview. external_ids carries the IMDb id the Cinemeta episode list and
+// the add-ons use. False on an HTTP/parse error or when TMDB has no "tt..." id.
+bool fetchTmdbMedia(HttpClient& http,
+                    const std::string& key,
+                    const std::string& type,
+                    int tmdbId,
+                    MediaItem& out) {
+    const bool wantTv = (type != "movie");
+    const std::string detailUrl = std::string(kApiBase) + (wantTv ? "/tv/" : "/movie/") +
+                                  std::to_string(tmdbId) + "?api_key=" + strutil::urlEncode(key) +
+                                  "&append_to_response=external_ids";
+    const HttpResponse r = http.get(detailUrl, {}, 8000, 2 * 1024 * 1024);
+    if (r.code < 200 || r.code > 299) {
+        applog::warn("tmdb", "details " + std::to_string(tmdbId) + " failed: " + describeHttp(r));
+        return false;
+    }
+    const nlohmann::json root = nlohmann::json::parse(r.body, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return false;
+    std::string imdb = strutil::trim(jsonString(root, "imdb_id"));
+    auto ext = root.find("external_ids");
+    if (ext != root.end() && ext->is_object()) {
+        const std::string extImdb = strutil::trim(jsonString(*ext, "imdb_id"));
+        if (!extImdb.empty()) imdb = extImdb;
+    }
+    if (!looksLikeImdbId(imdb)) {
+        applog::info("tmdb", "TMDB " + std::to_string(tmdbId) + " has no IMDb id");
+        return false;
+    }
+    MediaItem m;
+    m.id = imdb;
+    m.type = wantTv ? "series" : "movie";
+    m.name = strutil::trim(jsonString(root, wantTv ? "name" : "title"));
+    const std::string posterPath = strutil::trim(jsonString(root, "poster_path"));
+    if (!posterPath.empty()) m.poster = std::string(kImageBase) + posterPath;
+    const int year = leadingYear(jsonString(root, wantTv ? "first_air_date" : "release_date"));
+    if (year > 0) m.releaseInfo = std::to_string(year);
+    m.description = jsonString(root, "overview");
+    out = std::move(m);
+    return true;
+}
+
 }  // namespace
 
 std::string tmdbApiKey() {
@@ -83,28 +146,15 @@ bool resolveAnimeViaTmdb(HttpClient& http,
     if (queries.empty()) return false;
 
     const bool wantTv = !item.isMovie;
-    const std::string type = wantTv ? "series" : "movie";
-    const std::string encKey = strutil::urlEncode(key);
-    const std::string searchUrl =
-        std::string(kApiBase) + (wantTv ? "/search/tv" : "/search/movie") + "?api_key=" + encKey + "&query=";
-
     int bestId = 0;
     int bestScore = 0;
     std::string bestTitle;
     int requests = 0;
     for (const std::string& q : queries) {
         if (requests >= 5) break;
-        const HttpResponse r = http.get(searchUrl + strutil::urlEncode(q), {}, 8000, 2 * 1024 * 1024);
+        const nlohmann::json results = searchTmdb(http, key, wantTv, q, "search");
         ++requests;
-        if (r.code < 200 || r.code > 299) {
-            applog::warn("tmdb", "search failed: " + describeHttp(r));
-            continue;
-        }
-        const nlohmann::json root = nlohmann::json::parse(r.body, nullptr, false);
-        if (root.is_discarded() || !root.is_object()) continue;
-        auto results = root.find("results");
-        if (results == root.end() || !results->is_array()) continue;
-        for (const auto& m : *results) {
+        for (const auto& m : results) {
             if (!m.is_object()) continue;
             int id = 0;
             if (!jsonInt(m, "id", id) || id <= 0) continue;
@@ -122,40 +172,65 @@ bool resolveAnimeViaTmdb(HttpClient& http,
     }
     if (bestId <= 0) return false;
 
-    // external_ids carries the IMDb id the Cinemeta episode list and the add-ons use.
-    const std::string detailUrl = std::string(kApiBase) + (wantTv ? "/tv/" : "/movie/") +
-                                  std::to_string(bestId) + "?api_key=" + encKey +
-                                  "&append_to_response=external_ids";
-    const HttpResponse r = http.get(detailUrl, {}, 8000, 2 * 1024 * 1024);
-    if (r.code < 200 || r.code > 299) {
-        applog::warn("tmdb", "details " + std::to_string(bestId) + " failed: " + describeHttp(r));
-        return false;
-    }
-    const nlohmann::json root = nlohmann::json::parse(r.body, nullptr, false);
-    if (root.is_discarded() || !root.is_object()) return false;
-    std::string imdb = strutil::trim(jsonString(root, "imdb_id"));
-    auto ext = root.find("external_ids");
-    if (ext != root.end() && ext->is_object()) {
-        const std::string extImdb = strutil::trim(jsonString(*ext, "imdb_id"));
-        if (!extImdb.empty()) imdb = extImdb;
-    }
-    if (!looksLikeImdbId(imdb)) {
-        applog::info("tmdb", "match " + bestTitle + " (TMDB " + std::to_string(bestId) + ") has no IMDb id");
-        return false;
-    }
-
     MediaItem m;
-    m.id = imdb;
-    m.type = type;
-    m.name = strutil::trim(jsonString(root, wantTv ? "name" : "title"));
+    if (!fetchTmdbMedia(http, key, wantTv ? "series" : "movie", bestId, m)) return false;
     if (m.name.empty()) m.name = bestTitle;
-    const std::string posterPath = strutil::trim(jsonString(root, "poster_path"));
-    if (!posterPath.empty()) m.poster = std::string(kImageBase) + posterPath;
-    const int year = leadingYear(jsonString(root, wantTv ? "first_air_date" : "release_date"));
-    if (year > 0) m.releaseInfo = std::to_string(year);
-    m.description = jsonString(root, "overview");
     out = std::move(m);
     applog::info("tmdb", "match \"" + out.name + "\" -> " + out.id + " (TMDB " + std::to_string(bestId) +
                              ", score " + std::to_string(bestScore) + ")");
+    return true;
+}
+
+std::vector<TmdbCandidate> searchAnimeTmdbCandidates(HttpClient& http,
+                                                     const std::string& apiKey,
+                                                     const AnimeItem& item,
+                                                     size_t max) {
+    std::vector<TmdbCandidate> out;
+    const std::string key = strutil::trim(apiKey);
+    if (key.empty() || max == 0) return out;
+    const std::vector<std::string> queries = animeQueryVariants(item);
+    if (queries.empty()) return out;
+    const std::string query = queries.front();
+
+    // Shows first, then films, so an exact tie keeps the show first.
+    for (int t = 0; t < 2; ++t) {
+        const bool tv = (t == 0);
+        const nlohmann::json results = searchTmdb(http, key, tv, query, "candidate search");
+        for (const auto& m : results) {
+            if (!m.is_object()) continue;
+            int id = 0;
+            if (!jsonInt(m, "id", id) || id <= 0) continue;
+            const std::string name = strutil::trim(jsonString(m, tv ? "name" : "title"));
+            if (name.empty()) continue;
+            TmdbCandidate c;
+            c.id = id;
+            c.type = tv ? "series" : "movie";
+            c.name = name;
+            c.year = leadingYear(jsonString(m, tv ? "first_air_date" : "release_date"));
+            c.posterPath = strutil::trim(jsonString(m, "poster_path"));
+            c.overview = strutil::trim(jsonString(m, "overview"));
+            c.score = animeMatchScore(name, c.year, queries, item.year);
+            out.push_back(std::move(c));
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const TmdbCandidate& a, const TmdbCandidate& b) {
+        return a.score > b.score;
+    });
+    if (out.size() > max) out.resize(max);
+    applog::info("tmdb", "candidates for \"" + query + "\": " + std::to_string(out.size()) + " results");
+    return out;
+}
+
+bool tmdbCandidateToMedia(HttpClient& http,
+                          const std::string& apiKey,
+                          int tmdbId,
+                          const std::string& type,
+                          MediaItem& out) {
+    const std::string key = strutil::trim(apiKey);
+    if (key.empty() || tmdbId <= 0) return false;
+    const std::string kind = (type == "movie") ? "movie" : "series";
+    if (!fetchTmdbMedia(http, key, kind, tmdbId, out)) return false;
+    applog::info("tmdb", "chosen match \"" + out.name + "\" -> " + out.id + " (TMDB " +
+                             std::to_string(tmdbId) + ")");
     return true;
 }

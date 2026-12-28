@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/anime_matches.h"
 #include "core/anilist.h"
 #include "core/cinemeta.h"
 #include "core/json.hpp"
@@ -1081,6 +1082,230 @@ static void testTmdbFallback() {
     }
 }
 
+static void testTmdbCandidates() {
+    AnimeItem item;
+    item.id = 154587;
+    item.title = "Frieren: Beyond Journey's End";
+    item.romaji = "Sousou no Frieren";
+    item.format = "TV";
+    item.isMovie = false;
+    item.year = 2023;
+
+    const std::string tvUrl = std::string(kTmdbBase) + "/search/tv?api_key=test-key&query=";
+    const std::string movieUrl = std::string(kTmdbBase) + "/search/movie?api_key=test-key&query=";
+
+    // Blank key: no requests, empty list.
+    {
+        MockHttpClient http;
+        CHECK(searchAnimeTmdbCandidates(http, "", item, 6).empty());
+        CHECK(searchAnimeTmdbCandidates(http, "  ", item, 0).empty());
+        CHECK_EQ_INT(http.totalRequestsMatching(kTmdbBase), 0);
+    }
+
+    // Show and film hits are merged, best score first, and capped at max.
+    {
+        MockHttpClient http;
+        http.onGet(tvUrl, okResponse(R"JSON({"results": [
+            {"id": 11, "name": "Unrelated Show", "first_air_date": "2001-01-01"},
+            {"id": 209867, "name": "Frieren: Beyond Journey's End", "first_air_date": "2023-09-29", "poster_path": "/f.jpg", "overview": "An elf mage."},
+            {"id": 12, "name": "Frieren: Beyond Journey", "first_air_date": "2023-09-29"},
+            {"id": 13, "name": "Frieren", "first_air_date": "2020-01-01"},
+            {"id": 14, "name": "Totally Different", "first_air_date": "2010-01-01"}
+        ]})JSON"));
+        http.onGet(movieUrl, okResponse(R"JSON({"results": [
+            {"id": 900, "title": "Sousou no Frieren", "release_date": "2023-06-01"}
+        ]})JSON"));
+        const auto found = searchAnimeTmdbCandidates(http, "test-key", item, 3);
+        CHECK_EQ_INT(found.size(), 3);
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/tv"), 1);  // one query
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/movie"), 1);
+        // Exact matches come first; the show wins the tie over the film.
+        CHECK_EQ_INT(found[0].id, 209867);
+        CHECK_EQ_STR(found[0].type, "series");
+        CHECK_EQ_INT(found[0].year, 2023);
+        CHECK_EQ_STR(found[0].posterPath, "/f.jpg");
+        CHECK_EQ_STR(found[0].overview, "An elf mage.");
+        CHECK_EQ_INT(found[0].score, 115);
+        CHECK_EQ_INT(found[1].id, 900);
+        CHECK_EQ_STR(found[1].type, "movie");
+        CHECK_EQ_INT(found[1].score, 115);
+    }
+
+    // The chosen candidate turns into the MediaItem with its IMDb id.
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/tv/209867?api_key=test-key", okResponse(R"JSON({
+            "id": 209867, "name": "Frieren: Beyond Journey's End", "poster_path": "/f.jpg",
+            "first_air_date": "2023-09-29", "overview": "An elf mage.",
+            "external_ids": {"imdb_id": "tt22248376"}})JSON"));
+        MediaItem out;
+        CHECK(tmdbCandidateToMedia(http, "test-key", 209867, "series", out));
+        CHECK_EQ_STR(out.id, "tt22248376");
+        CHECK_EQ_STR(out.type, "series");
+        CHECK_EQ_STR(out.name, "Frieren: Beyond Journey's End");
+        CHECK_EQ_STR(out.releaseInfo, "2023");
+        CHECK_EQ_STR(out.poster, "https://image.tmdb.org/t/p/w500/f.jpg");
+    }
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/movie/900?api_key=test-key", okResponse(R"JSON({
+            "id": 900, "title": "Sousou no Frieren", "release_date": "2023-06-01",
+            "imdb_id": "tt9990001"})JSON"));
+        MediaItem out;
+        CHECK(tmdbCandidateToMedia(http, "test-key", 900, "movie", out));
+        CHECK_EQ_STR(out.id, "tt9990001");
+        CHECK_EQ_STR(out.type, "movie");
+        CHECK_EQ_STR(out.releaseInfo, "2023");
+    }
+
+    // No IMDb id, a failing request and bad input give false.
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/tv/77?api_key=test-key", okResponse(R"JSON({
+            "id": 77, "name": "No IMDb", "external_ids": {"imdb_id": ""}})JSON"));
+        HttpResponse fail;
+        fail.code = 500;
+        http.onGet(std::string(kTmdbBase) + "/tv/78?api_key=test-key", fail);
+        MediaItem out;
+        CHECK(!tmdbCandidateToMedia(http, "test-key", 77, "series", out));
+        CHECK(!tmdbCandidateToMedia(http, "test-key", 78, "series", out));
+        CHECK(!tmdbCandidateToMedia(http, "test-key", 0, "series", out));
+        CHECK(!tmdbCandidateToMedia(http, "", 77, "series", out));
+    }
+}
+
+static void testAnimeMatchStore() {
+    const std::string path = "anime_matches_test.json";
+    std::remove(path.c_str());
+    std::remove((path + ".tmp").c_str());
+
+    MediaItem m;
+    m.id = "tt22248376";
+    m.type = "series";
+    m.name = "Frieren: Beyond Journey's End";
+    m.poster = "https://image.tmdb.org/t/p/w500/f.jpg";
+    m.releaseInfo = "2023";
+    m.description = "An elf mage.";
+
+    AnimeMatchStore store;
+    CHECK_EQ_INT(store.size(), 0);
+    CHECK(store.get(154587) == nullptr);
+    CHECK(!store.set(0, m, 100));  // invalid AniList id
+    CHECK(!store.set(154587, MediaItem(), 100));  // empty IMDb id
+    {
+        MediaItem bad = m;
+        bad.id = "tmdb-123";
+        CHECK(!store.set(154587, bad, 100));  // not a "tt..." id
+    }
+    CHECK_EQ_INT(store.size(), 0);
+    CHECK(store.set(154587, m, 100));
+    if (const AnimeMatchEntry* e = store.get(154587)) {
+        CHECK_EQ_STR(e->imdbId, "tt22248376");
+        CHECK_EQ_STR(e->type, "series");
+        CHECK_EQ_STR(e->name, "Frieren: Beyond Journey's End");
+        CHECK_EQ_STR(e->description, "An elf mage.");
+        CHECK_EQ_INT(e->savedAt, 100);
+    } else {
+        CHECK(false);
+    }
+
+    // A new pick replaces the old match for the same AniList id.
+    MediaItem film;
+    film.id = "tt14331144";
+    film.type = "movie";
+    film.name = "Jujutsu Kaisen 0";
+    CHECK(store.set(154587, film, 200));
+    CHECK_EQ_INT(store.size(), 1);
+    if (const AnimeMatchEntry* e = store.get(154587)) {
+        CHECK_EQ_STR(e->imdbId, "tt14331144");
+        CHECK_EQ_STR(e->type, "movie");
+        CHECK_EQ_INT(e->savedAt, 200);
+    }
+    CHECK(store.set(999, m, 300));
+    CHECK_EQ_INT(store.size(), 2);
+    CHECK(!store.save("no_such_dir/matches.json"));
+
+    // Save, reload, and read the same choices back.
+    CHECK(store.save(path));
+    AnimeMatchStore loaded;
+    CHECK(loaded.load(path));
+    CHECK_EQ_INT(loaded.size(), 2);
+    if (const AnimeMatchEntry* e = loaded.get(154587)) {
+        CHECK_EQ_STR(e->imdbId, "tt14331144");
+        CHECK_EQ_STR(e->type, "movie");
+        CHECK_EQ_STR(e->name, "Jujutsu Kaisen 0");
+        CHECK_EQ_INT(e->savedAt, 200);
+    } else {
+        CHECK(false);
+    }
+    CHECK(loaded.get(12345) == nullptr);
+    CHECK(loaded.remove(154587));
+    CHECK(!loaded.remove(154587));
+    CHECK_EQ_INT(loaded.size(), 1);
+    CHECK(loaded.get(154587) == nullptr);
+
+    // The store keeps the newest kMaxEntries matches.
+    {
+        AnimeMatchStore capped;
+        for (size_t i = 0; i < AnimeMatchStore::kMaxEntries + 5; ++i) {
+            capped.set(1000 + static_cast<int>(i), m, static_cast<long long>(i + 1));
+        }
+        CHECK_EQ_INT(capped.size(), AnimeMatchStore::kMaxEntries);
+        CHECK(capped.get(1000) == nullptr);  // oldest dropped
+        CHECK(capped.get(1004) == nullptr);
+        CHECK(capped.get(1005) != nullptr);
+    }
+
+    // Bad JSON, a missing list and a missing file start empty.
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (f) {
+            std::fputs("{not json", f);
+            std::fclose(f);
+        }
+        AnimeMatchStore bad;
+        CHECK(!bad.load(path));
+        CHECK_EQ_INT(bad.size(), 0);
+    }
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (f) {
+            std::fputs("{\"version\":1}", f);
+            std::fclose(f);
+        }
+        AnimeMatchStore nolist;
+        CHECK(!nolist.load(path));
+        CHECK_EQ_INT(nolist.size(), 0);
+    }
+    {
+        AnimeMatchStore missing;
+        CHECK(!missing.load("anime_matches_missing.json"));
+        CHECK_EQ_INT(missing.size(), 0);
+    }
+    // Entries with a bad id or IMDb id are skipped on load.
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (f) {
+            std::fputs("{\"version\":1,\"matches\":[{\"anilistId\":0,\"imdbId\":\"tt1\"},"
+                       "{\"anilistId\":5,\"imdbId\":\"bad\"},"
+                       "{\"anilistId\":6,\"imdbId\":\"tt0000006\",\"type\":\"movie\"}]}",
+                       f);
+            std::fclose(f);
+        }
+        AnimeMatchStore filtered;
+        CHECK(filtered.load(path));
+        CHECK_EQ_INT(filtered.size(), 1);
+        const AnimeMatchEntry* e = filtered.get(6);
+        CHECK(e != nullptr);
+        if (e) {
+            CHECK_EQ_STR(e->imdbId, "tt0000006");
+            CHECK_EQ_STR(e->type, "movie");
+        }
+    }
+    std::remove(path.c_str());
+    std::remove((path + ".tmp").c_str());
+}
+
 static void testAddonManifest() {
     AddonManifest m = anilistAddonManifest();
     CHECK_EQ_STR(m.id, "community.anilist");
@@ -1106,6 +1331,8 @@ int main() {
     testFetchDetail();
     testBuildEpisodeList();
     testTmdbFallback();
+    testTmdbCandidates();
+    testAnimeMatchStore();
     testAddonManifest();
     testDisplayMeta();
     testMatchingHelpers();

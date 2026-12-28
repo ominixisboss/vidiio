@@ -11,6 +11,7 @@
 #include "ui.h"
 
 #include "core/addons.h"
+#include "core/anime_matches.h"
 #include "core/anilist.h"
 #include "core/arcprogress.h"
 #include "core/cinemeta.h"
@@ -74,6 +75,7 @@ constexpr int kLogoRim = 5;  // accent ring around the boot emblem
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
+constexpr const char* kAnimeMatchesPath = "sdmc:/switch/vidiio_anime_matches.json";  // chosen anime stream matches
 constexpr const char* kArcProgressPath = "sdmc:/switch/vidiio_anime_arcs.json";  // Vidiio Anime: finished One Pace episodes
 // The theme file path comes from core/edition.h: each NRO keeps its own theme file.
 
@@ -137,6 +139,9 @@ enum TouchAction : int {
     TA_DetailArcWatched,
     TA_DetailTab,
     TA_DetailLink,
+    TA_AnimeMatchPick,
+    TA_AnimeMatchPickRow,
+    TA_AnimeMatchClose,
     TA_LibraryRow,
     TA_FavFilter,
     TA_FavCard,
@@ -362,6 +367,27 @@ struct AnimeMatchState {
     bool ok = false;
     MediaItem item;
     std::vector<Episode> cinemetaEpisodes;  // season/episode numbers for the stream add-ons
+};
+
+// "Change match" picker: TMDB candidates for the open AniList title (worker -> UI thread).
+struct AnimeMatchPickerState {
+    std::mutex m;
+    bool loading = true;
+    std::vector<TmdbCandidate> candidates;
+    std::string error;
+};
+
+// Result of a picked candidate: the new match, its Cinemeta episodes and the rebuilt episode
+// list. The UI thread copies it into the detail and match state and saves it on the SD card.
+struct AnimeMatchApplyState {
+    std::mutex m;
+    bool done = false;
+    bool ok = false;
+    MediaItem item;
+    std::vector<Episode> episodes;       // Cinemeta episodes of the new match
+    std::vector<AnimeEpisode> fullList;  // rebuilt episode list; empty keeps the current list
+    int openedSeason = 1;
+    std::string error;
 };
 
 struct DetailState {
@@ -727,6 +753,7 @@ struct App::Impl {
     // Vidiio Anime NRO: finished One Pace episodes and arcs (saved to kArcProgressPath).
     FinishedEpisodesStore finishedEpisodes;
     FavoriteStore favorites;
+    AnimeMatchStore animeMatches;  // chosen anime stream matches ("Change match")
     bool favoritesDirty = false;
     SDL_Texture* videoTex = nullptr;
     int videoTexW = 0;
@@ -809,6 +836,10 @@ struct App::Impl {
     AnimeItem detailAnimeInfo;  // list entry shown until the detail request answers
     std::shared_ptr<AnimeDetailState> animeDetailState;
     std::shared_ptr<AnimeMatchState> animeMatchState;
+    std::shared_ptr<AnimeMatchPickerState> matchPickerState;
+    std::shared_ptr<AnimeMatchApplyState> matchApplyState;
+    bool matchPickerOpen = false;  // "Change match" overlay on the anime detail page
+    int matchPickSel = 0;
     int detailTab = 0;  // anime detail list: 0 episodes (or Find sources), 1 official watch links
     int detailLinkSel = 0;
     int detailLinkScroll = 0;
@@ -1004,6 +1035,10 @@ struct App::Impl {
     int animeMatchStatus() const;  // 0 pending, 1 matched, 2 no match
     bool animeResolvedItem(MediaItem& item) const;
     bool animeMatch(MediaItem& item, std::vector<Episode>& cinemetaEpisodes) const;
+    void openAnimeMatchPicker();
+    void chooseAnimeMatchPickerIndex(int index);
+    void chooseAnimeMatchCandidate(const TmdbCandidate& candidate);
+    void applyAnimeMatchResult();
     void activateAnimeTab(int tab);
     void playAnimeEpisode(int index);
     void startAnimeMovieSources();
@@ -1158,6 +1193,7 @@ bool App::Impl::init() {
 
     progress.load(kProgressPath);
     favorites.load(kFavoritesPath);
+    animeMatches.load(kAnimeMatchesPath);
     if (kAnimeEdition) finishedEpisodes.load(kArcProgressPath);
     vidiio::downloads::init();
     openPad();
@@ -1467,6 +1503,9 @@ void App::Impl::openOnePace(const OnePaceTitle& title, int startArc) {
     animeDetailState.reset();
     animeMatchState.reset();
     linkViewOpen = false;
+    matchPickerOpen = false;
+    matchPickerState.reset();
+    matchApplyState.reset();
     detailItem = title.item;
     detailItem.type = "series";
     // Drop the " - Source One (Official)" suffix the catalogue card carries; the details
@@ -1634,6 +1673,10 @@ void App::Impl::openAnime(const AnimeItem& item) {
     detailLinkSel = 0;
     detailLinkScroll = 0;
     linkViewOpen = false;
+    matchPickerOpen = false;
+    matchPickSel = 0;
+    matchPickerState.reset();
+    matchApplyState.reset();
     animeDetailState = std::make_shared<AnimeDetailState>();
     animeMatchState = std::make_shared<AnimeMatchState>();
     screen = Screen::Detail;
@@ -1653,7 +1696,19 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
     std::shared_ptr<AnimeDetailState> info = animeDetailState;
     std::shared_ptr<AnimeMatchState> match = animeMatchState;
     if (!info || !match) return;
-    launch([this, item, info, match]() {
+    // A match picked earlier in "Change match" is used as is; no search runs for it.
+    MediaItem savedMatch;
+    bool hasSavedMatch = false;
+    if (const AnimeMatchEntry* saved = animeMatches.get(item.id)) {
+        savedMatch.id = saved->imdbId;
+        savedMatch.type = saved->type;
+        savedMatch.name = saved->name;
+        savedMatch.poster = saved->poster;
+        savedMatch.releaseInfo = saved->releaseInfo;
+        savedMatch.description = saved->description;
+        hasSavedMatch = !savedMatch.id.empty();
+    }
+    launch([this, item, info, match, savedMatch, hasSavedMatch]() {
         // The add-on's "meta" resource: episode list and official watch links from AniList.
         AnimeDetail detail = fetchAnimeDetail(http, item.id);
         const bool valid = detail.valid;
@@ -1670,16 +1725,24 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
         // NROs do this: Vidiio Anime streams AniList titles through the bundled stream add-ons
         // (PlavioHD, PenguPlay, Torrentio, ...); the AniList episodes and official links stay.
         // A title Cinemeta search misses gets one more try through TMDB for its IMDb id.
+        // A match chosen in "Change match" is used first and is not searched again.
         MediaItem resolved;
-        bool ok = resolveAnime(http, media, resolved);
-        if (!ok || resolved.id.empty() || resolved.type.empty()) {
-            // Cinemeta search found no match: ask TMDB for the IMDb id, which the Cinemeta
-            // episode list and the stream add-ons still use.
-            MediaItem viaTmdb;
-            if (resolveAnimeViaTmdb(http, tmdbApiKey(), media, viaTmdb)) {
-                resolved = std::move(viaTmdb);
-                ok = true;
-                applog::info("anime", "stream match via TMDB: " + resolved.type + " " + resolved.id);
+        bool ok = false;
+        if (hasSavedMatch) {
+            resolved = savedMatch;
+            ok = true;
+            applog::info("anime", "stream match from saved choice: " + resolved.type + " " + resolved.id);
+        } else {
+            ok = resolveAnime(http, media, resolved);
+            if (!ok || resolved.id.empty() || resolved.type.empty()) {
+                // Cinemeta search found no match: ask TMDB for the IMDb id, which the Cinemeta
+                // episode list and the stream add-ons still use.
+                MediaItem viaTmdb;
+                if (resolveAnimeViaTmdb(http, tmdbApiKey(), media, viaTmdb)) {
+                    resolved = std::move(viaTmdb);
+                    ok = true;
+                    applog::info("anime", "stream match via TMDB: " + resolved.type + " " + resolved.id);
+                }
             }
         }
         std::vector<Episode> eps;
@@ -1725,6 +1788,150 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
                                   std::to_string(linkCount) + " | stream match: " +
                                   (ok ? resolved.type + " " + resolved.id : std::string("none")));
     });
+}
+
+void App::Impl::openAnimeMatchPicker() {
+    if (!detailAnime || detailOnePace || !animeDetailState) return;
+    {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        if (animeDetailState->loading || !animeDetailState->detail.valid) {
+            hudNotice = "Wait for the anime details to load.";
+            hudNoticeTimer = 2.5f;
+            return;
+        }
+    }
+    const AnimeItem media = animeDetailItem();
+    std::shared_ptr<AnimeMatchPickerState> st = std::make_shared<AnimeMatchPickerState>();
+    matchPickerState = st;
+    matchPickerOpen = true;
+    matchPickSel = 0;
+    applog::info("anime", "match picker opened for AniList " + std::to_string(media.id));
+    launch([this, media, st]() {
+        std::vector<TmdbCandidate> found = searchAnimeTmdbCandidates(http, tmdbApiKey(), media, 6);
+        const size_t count = found.size();
+        std::string error;
+        if (found.empty()) {
+            error = tmdbApiKey().empty() ? "This build has no TMDB key, so there are no TMDB results."
+                                         : "No TMDB results. Check the connection and try again.";
+        }
+        {
+            std::lock_guard<std::mutex> lk(st->m);
+            st->candidates = std::move(found);
+            st->error = error;
+            st->loading = false;
+        }
+        applog::info("anime", "match picker for AniList " + std::to_string(media.id) + ": " +
+                                  std::to_string(count) + " TMDB results");
+    });
+}
+
+void App::Impl::chooseAnimeMatchPickerIndex(int index) {
+    if (!matchPickerState) return;
+    TmdbCandidate chosen;
+    {
+        std::lock_guard<std::mutex> lk(matchPickerState->m);
+        if (index < 0 || index >= static_cast<int>(matchPickerState->candidates.size())) return;
+        chosen = matchPickerState->candidates[static_cast<size_t>(index)];
+    }
+    chooseAnimeMatchCandidate(chosen);
+}
+
+void App::Impl::chooseAnimeMatchCandidate(const TmdbCandidate& candidate) {
+    matchPickerOpen = false;
+    if (matchApplyState) return;
+    std::shared_ptr<AnimeMatchApplyState> result = std::make_shared<AnimeMatchApplyState>();
+    matchApplyState = result;
+    std::shared_ptr<AnimeDetailState> info = animeDetailState;
+    hudNotice = "Loading the chosen match...";
+    hudNoticeTimer = 2.0f;
+    applog::info("anime", "chosen TMDB result: \"" + candidate.name + "\" (" +
+                              (candidate.type == "movie" ? std::string("movie") : std::string("series")) +
+                              " TMDB " + std::to_string(candidate.id) + ")");
+    launch([this, candidate, result, info]() {
+        MediaItem item;
+        const bool ok = tmdbCandidateToMedia(http, tmdbApiKey(), candidate.id, candidate.type, item);
+        std::vector<Episode> eps;
+        std::vector<AnimeEpisode> full;
+        int openedSeason = 1;
+        if (ok) {
+            AnimeDetail detail;
+            if (info) {
+                std::lock_guard<std::mutex> lk(info->m);
+                detail = info->detail;
+            }
+            if (item.type == "series") eps = fetchEpisodes(http, item.id);
+            // Same merge as startAnimeDetail: the new Cinemeta entry lists every season.
+            if (item.type == "series" && !eps.empty() && detail.valid && !detail.item.isMovie) {
+                full = buildAnimeEpisodeList(detail, eps, &openedSeason);
+            }
+            applog::info("anime", "chosen match ready: " + item.type + " " + item.id + " (" +
+                                      std::to_string(eps.size()) + " Cinemeta episodes)");
+        }
+        {
+            std::lock_guard<std::mutex> lk(result->m);
+            result->ok = ok;
+            result->item = item;
+            result->episodes = std::move(eps);
+            result->fullList = std::move(full);
+            result->openedSeason = openedSeason;
+            result->error = ok ? std::string() : std::string("That TMDB entry has no IMDb id. Pick another result.");
+            result->done = true;
+        }
+    });
+}
+
+void App::Impl::applyAnimeMatchResult() {
+    std::shared_ptr<AnimeMatchApplyState> st = matchApplyState;
+    if (!st) return;
+    bool done = false, ok = false;
+    MediaItem item;
+    std::vector<Episode> eps;
+    std::vector<AnimeEpisode> full;
+    int openedSeason = 1;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lk(st->m);
+        done = st->done;
+        if (!done) return;
+        ok = st->ok;
+        item = st->item;
+        eps = std::move(st->episodes);
+        full = std::move(st->fullList);
+        openedSeason = st->openedSeason;
+        error = st->error;
+    }
+    matchApplyState.reset();
+    if (!detailAnime) return;
+    if (!ok) {
+        hudNotice = error.empty() ? "Could not use that match." : error;
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    const AnimeItem info = animeDetailItem();
+    if (animeDetailState && !full.empty()) {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        animeDetailState->detail.episodes = std::move(full);
+        animeDetailState->pendingSeason = openedSeason > 1 ? openedSeason : 0;
+    }
+    if (animeMatchState) {
+        std::lock_guard<std::mutex> lk(animeMatchState->m);
+        animeMatchState->ok = true;
+        animeMatchState->item = item;
+        animeMatchState->cinemetaEpisodes = std::move(eps);
+        animeMatchState->done = true;
+    }
+    detailTab = 0;
+    detailSel = 0;
+    detailScroll = 0;
+    detailSeason = 0;
+    detailSeasonFocus = false;
+    // Save on the SD card so this AniList title opens with the same match next time.
+    const bool stored = animeMatches.set(info.id, item, nowEpoch());
+    const bool saved = stored && animeMatches.save(kAnimeMatchesPath);
+    applog::info("anime", "chosen match for AniList " + std::to_string(info.id) + ": " + item.type + " " +
+                              item.id + (saved ? " (saved on the SD card)" : " (not saved)"));
+    hudNotice = saved ? ("Match saved: " + item.name) : "Match changed, but could not save it";
+    hudNoticeTimer = 3.5f;
 }
 
 AnimeItem App::Impl::animeDetailItem() const {
@@ -1806,7 +2013,8 @@ void App::Impl::startAnimeMovieSources() {
     }
     sourcesReturn = Screen::Detail;
     screen = Screen::Sources;
-    startSources("movie", resolved.id, animeTitle(animeDetailItem()));
+    // A picked series match for an AniList film keeps the series type of the match.
+    startSources(resolved.type == "series" ? "series" : "movie", resolved.id, animeTitle(animeDetailItem()));
 }
 
 void App::Impl::playAnimeEpisode(int index) {
@@ -1823,6 +2031,11 @@ void App::Impl::playAnimeEpisode(int index) {
     if (!animeMatch(resolved, cine)) {
         hudNotice = "No stream match yet. The Official links tab has legal watch pages.";
         hudNoticeTimer = 4.0f;
+        return;
+    }
+    // A picked film match for a series opens the film's Find sources page.
+    if (resolved.type == "movie") {
+        startAnimeMovieSources();
         return;
     }
     int season = ep.season > 0 ? ep.season : 1;
@@ -2139,6 +2352,9 @@ void App::Impl::openItem(const MediaItem& item) {
     animeDetailState.reset();
     animeMatchState.reset();
     linkViewOpen = false;
+    matchPickerOpen = false;
+    matchPickerState.reset();
+    matchApplyState.reset();
     detailItem = item;
     detailSel = 0;
     detailScroll = 0;
@@ -2217,6 +2433,9 @@ void App::Impl::openProgressEntry(const ProgressEntry& e) {
     animeDetailState.reset();
     animeMatchState.reset();
     linkViewOpen = false;
+    matchPickerOpen = false;
+    matchPickerState.reset();
+    matchApplyState.reset();
     std::string seriesId;
     int season = 0, episode = 0;
     if (parseEpisodeKey(e.key, seriesId, season, episode)) {
@@ -2520,6 +2739,19 @@ void App::Impl::handleTap(float tx, float ty) {
         linkViewOpen = false;  // tap anywhere closes the official link card
         return;
     }
+    if (matchPickerOpen) {
+        // "Change match" card: taps on its rows pick, the Close button or anywhere else closes.
+        for (int i = static_cast<int>(touchTargets.size()) - 1; i >= 0; --i) {
+            const TouchTarget& t = touchTargets[static_cast<size_t>(i)];
+            if (t.action != TA_AnimeMatchPickRow && t.action != TA_AnimeMatchClose) continue;
+            if (x < t.x || y < t.y || x >= t.x + t.w || y >= t.y + t.h) continue;
+            if (t.action == TA_AnimeMatchPickRow) chooseAnimeMatchPickerIndex(t.a);
+            else matchPickerOpen = false;
+            return;
+        }
+        matchPickerOpen = false;
+        return;
+    }
     for (int i = static_cast<int>(touchTargets.size()) - 1; i >= 0; --i) {
         const TouchTarget& t = touchTargets[static_cast<size_t>(i)];
         if (x < t.x || y < t.y || x >= t.x + t.w || y >= t.y + t.h) continue;
@@ -2658,6 +2890,9 @@ void App::Impl::handleTap(float tx, float ty) {
                 toggleDetailFavorite();
                 return;
             }
+            case TA_AnimeMatchPick:
+                openAnimeMatchPicker();
+                return;
             case TA_DetailPlay: {
                 if (detailAnime) {
                     startAnimeMovieSources();
@@ -4079,6 +4314,7 @@ void App::Impl::update(float dt) {
     frameDt = std::max(0.0f, std::min(0.1f, dt));
     reapTasks();
     syncSourceEpisodes();
+    applyAnimeMatchResult();
 
     // Touch: run the pending tap on the targets drawn last frame, then any drag steps.
     if (tapPending) {
@@ -4778,6 +5014,22 @@ void App::Impl::update(float dt) {
                 if (b || a || x) linkViewOpen = false;
                 break;
             }
+            if (detailAnime && matchPickerOpen) {
+                // "Change match" card: Up/Down move, A picks, B or X closes.
+                int count = 0;
+                if (matchPickerState) {
+                    std::lock_guard<std::mutex> lk(matchPickerState->m);
+                    count = static_cast<int>(matchPickerState->candidates.size());
+                }
+                if (b || x) {
+                    matchPickerOpen = false;
+                } else if (count > 0) {
+                    matchPickSel = std::max(0, std::min(count - 1, matchPickSel));
+                    if (stepY != 0) matchPickSel = (matchPickSel + (stepY > 0 ? 1 : count - 1)) % count;
+                    if (a) chooseAnimeMatchPickerIndex(matchPickSel);
+                }
+                break;
+            }
             if (b) {
                 screen = detailReturn;
                 break;
@@ -4791,6 +5043,10 @@ void App::Impl::update(float dt) {
                         animeMatchState = std::make_shared<AnimeMatchState>();
                         startAnimeDetail(detailAnimeInfo);
                     }
+                    break;
+                }
+                if (x) {
+                    openAnimeMatchPicker();
                     break;
                 }
                 const AnimeItem info = animeDetailItem();
@@ -7060,7 +7316,60 @@ void App::Impl::renderSearch() {
 void App::Impl::renderDetail() {
     if (detailAnime) {
         renderAnimeDetail();
-        if (linkViewOpen) {
+        if (matchPickerOpen) {
+            // "Change match" card: TMDB results to pick from (the pick becomes the stream match).
+            ui.rect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 190});
+            const int bx = 150, byy = 84, bw = kScreenW - 300, bh = 548;
+            ui.roundRect(bx, byy, bw, bh, 18, colors::menu);
+            ui.roundRect(bx, byy, 6, bh, 3, colors::accent);
+            ui.text("Change stream match", bx + 32, byy + 20, colors::text, 26, true);
+            const std::string pickerSub =
+                "TMDB results for \"" + animeTitle(animeDetailItem()) +
+                "\". Pick the show or film the stream add-ons should use.";
+            ui.text(fit(pickerSub, bw - 64 - 150, 15, false), bx + 32, byy + 56, colors::textDim, 15);
+            bool loading = true;
+            std::string error;
+            std::vector<TmdbCandidate> candidates;
+            if (matchPickerState) {
+                std::lock_guard<std::mutex> lk(matchPickerState->m);
+                loading = matchPickerState->loading;
+                error = matchPickerState->error;
+                candidates = matchPickerState->candidates;
+            }
+            if (loading) {
+                ui.textCenter("Searching TMDB...", kScreenW / 2, byy + bh / 2 - 10, colors::textDim, 22);
+            } else if (candidates.empty()) {
+                ui.textCenter(fit(error.empty() ? std::string("No TMDB results.") : error, bw - 80, 20, false),
+                              kScreenW / 2, byy + bh / 2 - 10, colors::warn, 20);
+            } else {
+                const int total = static_cast<int>(candidates.size());
+                matchPickSel = std::max(0, std::min(total - 1, matchPickSel));
+                for (int i = 0; i < total && i < 6; ++i) {
+                    const TmdbCandidate& c = candidates[static_cast<size_t>(i)];
+                    const bool selected = (i == matchPickSel);
+                    const int y = byy + 96 + i * 66;
+                    ui.roundRect(bx + 24, y, bw - 48, 58, 12, selected ? colors::panelHi : colors::row);
+                    if (selected) ui.roundRect(bx + 24, y, 5, 58, 2, colors::accent);
+                    ui.text(fit(c.name, bw - 48 - 40, 19, selected), bx + 52, y + 7, colors::text, 19, selected);
+                    std::string meta = (c.type == "movie") ? std::string("Film") : std::string("TV series");
+                    if (c.year > 0) meta += "  \u00b7  " + std::to_string(c.year);
+                    meta += "  \u00b7  TMDB " + std::to_string(c.id);
+                    ui.text(fit(meta, bw - 48 - 40, 14, false), bx + 52, y + 33, colors::textDim, 14);
+                    registerTouch(bx + 24, y, bw - 48, 58, TA_AnimeMatchPickRow, i);
+                }
+            }
+            const int cx = bx + bw - 32 - 120, cy = byy + 18;
+            ui.roundRect(cx, cy, 120, 34, 17, colors::panelHi);
+            ui.textCenter("Close", cx + 60, cy + 8, colors::text, 15, true);
+            registerTouch(cx, cy, 120, 34, TA_AnimeMatchClose);
+            // Replace the page hint with the card hint (the dimmed page hint is still there).
+            if (kAnimeEdition) {
+                ui.rect(0, kScreenH - 56, kScreenW, 56, colors::bg);
+            } else {
+                ui.rect(0, kContentBottom, kScreenW, 26, colors::bg);
+            }
+            drawHint(loading ? "B Close   Plus Quit" : "A Pick   Up/Down Move   B Close   Plus Quit");
+        } else if (linkViewOpen) {
             // Official watch link card: the full URL, because the Switch has no browser here.
             ui.rect(0, 0, kScreenW, kScreenH, SDL_Color{0, 0, 0, 180});
             const int bx = 140, byy = 170, bw = kScreenW - 280, bh = 320;
@@ -7324,7 +7633,12 @@ void App::Impl::renderAnimeDetail() {
         matchText = "No stream match. Use the official links.";
         matchColor = colors::warn;
     }
-    ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
+    const int changeW = 156, changeH = 36;
+    const int changeX = kScreenW - 28 - changeW, changeY = by + 4;
+    ui.text(fit(matchText, changeX - 12 - (rx + 238), 16, false), rx + 238, by + 13, matchColor, 16);
+    ui.roundRect(changeX, changeY, changeW, changeH, 18, colors::panelHi);
+    ui.textCenter("Change match", changeX + changeW / 2, changeY + 9, colors::text, 15, true);
+    registerTouch(changeX, changeY, changeW, changeH, TA_AnimeMatchPick);
 
     // Loading and failure states of the AniList detail request.
     bool loading = true, valid = false;
@@ -7371,7 +7685,7 @@ void App::Impl::renderAnimeDetail() {
                             : "No stream match yet. The official links are on the next tab.",
                     rw - 320, 16, false),
                 rx + 320, rowY + 16, colors::textDim, 16);
-        drawHint("A Find sources   Left/Right Links   Minus Favorite   B Back   Plus Quit");
+        drawHint("A Find sources   X Change match   Left/Right Links   Minus Favorite   B Back   Plus Quit");
         return;
     }
     if (tab == 0) {
@@ -7379,7 +7693,7 @@ void App::Impl::renderAnimeDetail() {
         if (epCount == 0) {
             ui.textCenter("No episode list on AniList for this title. Check Official links.", kScreenW / 2, 430,
                           colors::textDim, 22);
-            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
+            drawHint("X Change match   Left/Right Links   Minus Favorite   B Back   Plus Quit");
             return;
         }
         // Season selector when the title has 2+ seasons (all Cinemeta seasons of the show).
@@ -7411,7 +7725,7 @@ void App::Impl::renderAnimeDetail() {
         if (groupCount == 0) {
             ui.textCenter("No episode list on AniList for this title. Check Official links.", kScreenW / 2, 430,
                           colors::textDim, 22);
-            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
+            drawHint("X Change match   Left/Right Links   Minus Favorite   B Back   Plus Quit");
             return;
         }
         const SeasonGroup& group = groups[static_cast<size_t>(seasonIdx)];
@@ -7436,8 +7750,8 @@ void App::Impl::renderAnimeDetail() {
             registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
         }
         drawHint(hasSelect
-                     ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
-                     : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+                     ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   X Change match   B Back"
+                     : "A Play episode   X Change match   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
         return;
     }
 
@@ -7445,7 +7759,7 @@ void App::Impl::renderAnimeDetail() {
     if (linkCount == 0) {
         ui.textCenter("No official watch links are listed on AniList for this title.", kScreenW / 2, 430,
                       colors::textDim, 22);
-        drawHint("Left/Right Episodes   Minus Favorite   B Back   Plus Quit");
+        drawHint("Left/Right Episodes   X Change match   Minus Favorite   B Back   Plus Quit");
         return;
     }
     const int total = static_cast<int>(linkCount);
@@ -7473,7 +7787,7 @@ void App::Impl::renderAnimeDetail() {
         ui.text(fit(link.url, rw - 32, 14, false), rx + 16, y + 23, colors::textDim, 14);
         registerTouch(rx, y, rw, 42, TA_DetailLink, i);
     }
-    drawHint("A Show link   Left/Right Episodes   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+    drawHint("A Show link   X Change match   Left/Right Episodes   Minus Favorite   Up/Down Move   B Back   Plus Quit");
 }
 
 void App::Impl::renderAddons() {
