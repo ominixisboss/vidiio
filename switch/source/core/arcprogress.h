@@ -35,6 +35,14 @@ public:
     // keys are dropped past kMaxKeys.
     bool mark(const std::string& episodeKey);
 
+    // Remove one key. Returns true when it was stored and is now removed.
+    bool unmark(const std::string& episodeKey);
+
+    // Remove every key of one arc (keys "<seriesId>:<season>:<episode>"). Other seasons
+    // (season 1 does not touch season 10) and other series keep their keys. Returns the
+    // number of keys removed.
+    size_t unmarkSeason(const std::string& seriesId, int season);
+
     size_t size() const { return keys_.size(); }
     const std::vector<std::string>& keys() const { return keys_; }
 

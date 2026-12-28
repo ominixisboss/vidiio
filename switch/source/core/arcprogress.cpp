@@ -127,6 +127,23 @@ bool FinishedEpisodesStore::mark(const std::string& episodeKey) {
     return true;
 }
 
+bool FinishedEpisodesStore::unmark(const std::string& episodeKey) {
+    auto it = std::find(keys_.begin(), keys_.end(), episodeKey);
+    if (it == keys_.end()) return false;
+    keys_.erase(it);
+    return true;
+}
+
+size_t FinishedEpisodesStore::unmarkSeason(const std::string& seriesId, int season) {
+    if (seriesId.empty()) return 0;
+    const std::string prefix = seriesId + ":" + std::to_string(season) + ":";
+    const size_t before = keys_.size();
+    keys_.erase(std::remove_if(keys_.begin(), keys_.end(),
+                               [&prefix](const std::string& k) { return k.compare(0, prefix.size(), prefix) == 0; }),
+                keys_.end());
+    return before - keys_.size();
+}
+
 std::string arcSeasonLabel(int season) {
     return season <= 0 ? std::string("Specials") : ("Season " + std::to_string(season));
 }

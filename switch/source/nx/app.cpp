@@ -132,6 +132,8 @@ enum TouchAction : int {
     TA_DetailPlay,
     TA_DetailEpisode,
     TA_DetailSeason,
+    TA_DetailWatched,
+    TA_DetailArcWatched,
     TA_DetailTab,
     TA_DetailLink,
     TA_LibraryRow,
@@ -947,6 +949,8 @@ struct App::Impl {
     void openOnePace(const OnePaceTitle& title, int startArc = -1);
     void startOnePaceDetail(const OnePaceTitle& title);
     void retryOnePaceDetail();
+    void toggleOnePaceEpisode();
+    void toggleOnePaceArc();
     std::vector<SeasonGroup> detailSeasonGroups(bool* loadingOut = nullptr, std::string* errorOut = nullptr,
                                                 std::vector<Episode>* episodesOut = nullptr) const;
     std::vector<SeasonGroup> animeDetailSeasonGroups(std::vector<AnimeEpisode>* episodesOut = nullptr) const;
@@ -2630,6 +2634,12 @@ void App::Impl::handleTap(float tx, float ty) {
                 detailSeasonFocus = true;
                 return;
             }
+            case TA_DetailWatched:
+                if (kAnimeEdition && detailOnePace) toggleOnePaceEpisode();
+                return;
+            case TA_DetailArcWatched:
+                if (kAnimeEdition && detailOnePace) toggleOnePaceArc();
+                return;
             case TA_DetailTab:
                 activateAnimeTab(t.a);
                 return;
@@ -3717,6 +3727,97 @@ void App::Impl::markOnePaceFinished(const std::string& key) {
     }
 }
 
+// Vidiio Anime: X (or the episode button) on the One Pace Details page marks the selected
+// episode watched when it is not marked, or unwatched when it is (fixing a wrong mark).
+// A saved resume point for the episode goes away, so it replays from the start.
+void App::Impl::toggleOnePaceEpisode() {
+    if (!kAnimeEdition || !detailOnePace || detailItem.id.empty()) return;
+    std::vector<Episode> episodes;
+    std::vector<SeasonGroup> groups = detailSeasonGroups(nullptr, nullptr, &episodes);
+    if (groups.empty() || episodes.empty()) return;
+    const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+    const SeasonGroup& g = groups[static_cast<size_t>(gi)];
+    if (g.episodeIndexes.empty()) return;
+    const int ei = std::max(0, std::min(static_cast<int>(g.episodeIndexes.size()) - 1, detailSel));
+    const int idx = g.episodeIndexes[static_cast<size_t>(ei)];
+    if (idx < 0 || idx >= static_cast<int>(episodes.size())) return;
+    const Episode& ep = episodes[static_cast<size_t>(idx)];
+    const std::string key = ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode);
+    const bool watched = !finishedEpisodes.contains(key);
+    if (watched) {
+        finishedEpisodes.mark(key);
+    } else {
+        finishedEpisodes.unmark(key);
+    }
+    // A finished episode is not in Continue Watching; an unwatched one starts clean.
+    if (progress.get(key) != nullptr) {
+        progress.remove(key);
+        progressDirty = true;
+    }
+    if (progressDirty && progress.save(kProgressPath)) progressDirty = false;
+    guideStatesDirty = true;
+    char code[24];
+    std::snprintf(code, sizeof(code), "E%02d", ep.episode);
+    if (finishedEpisodes.save(kArcProgressPath)) {
+        applog::info("onepace", "arc progress: " + key + (watched ? " marked watched (" : " marked unwatched (") +
+                                    std::to_string(finishedEpisodes.size()) + " finished episodes)");
+        hudNotice = std::string("Episode ") + code + (watched ? " marked watched" : " marked unwatched");
+    } else {
+        applog::warn("onepace", std::string("arc progress: could not save ") + kArcProgressPath);
+        hudNotice = "Could not save arc progress";
+    }
+    hudNoticeTimer = 2.5f;
+}
+
+// Vidiio Anime: Y (or the arc button) marks the selected One Pace arc watched when it is
+// not finished (every episode marked), or unwatched when it is finished (every finished
+// mark and saved resume point of the arc removed, so the arc replays from a clean state).
+void App::Impl::toggleOnePaceArc() {
+    if (!kAnimeEdition || !detailOnePace || detailItem.id.empty()) return;
+    std::vector<Episode> episodes;
+    std::vector<SeasonGroup> groups = detailSeasonGroups(nullptr, nullptr, &episodes);
+    if (groups.empty() || episodes.empty()) return;
+    const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+    const SeasonGroup& g = groups[static_cast<size_t>(gi)];
+    if (g.episodeIndexes.empty()) return;
+    int total = 0, done = 0;
+    for (int idx : g.episodeIndexes) {
+        if (idx < 0 || idx >= static_cast<int>(episodes.size())) continue;
+        ++total;
+        const Episode& ep = episodes[static_cast<size_t>(idx)];
+        if (finishedEpisodes.contains(ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode))) ++done;
+    }
+    if (total <= 0) return;
+    const bool watched = done < total;  // finished arc: unwatch all; else: mark every episode watched
+    int changed = 0;
+    for (int idx : g.episodeIndexes) {
+        if (idx < 0 || idx >= static_cast<int>(episodes.size())) continue;
+        const Episode& ep = episodes[static_cast<size_t>(idx)];
+        const std::string key = ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode);
+        if (watched) {
+            if (finishedEpisodes.mark(key)) ++changed;
+        } else {
+            if (finishedEpisodes.unmark(key)) ++changed;
+        }
+        if (progress.get(key) != nullptr) {
+            progress.remove(key);
+            progressDirty = true;
+        }
+    }
+    if (progressDirty && progress.save(kProgressPath)) progressDirty = false;
+    guideStatesDirty = true;
+    if (finishedEpisodes.save(kArcProgressPath)) {
+        applog::info("onepace", "arc progress: arc " + g.name + (watched ? " marked watched (" : " marked unwatched (") +
+                                    std::to_string(changed) + " of " + std::to_string(total) +
+                                    " episodes changed)");
+        hudNotice = g.name + (watched ? " marked watched" : " marked unwatched");
+    } else {
+        applog::warn("onepace", std::string("arc progress: could not save ") + kArcProgressPath);
+        hudNotice = "Could not save arc progress";
+    }
+    hudNoticeTimer = 2.5f;
+}
+
 bool App::Impl::computeNextEpisode(int& season, int& episode, std::string& name) const {
     if (sourceType != "series" || sourceEpisodes.empty()) return false;
     const Episode* next = upnext::nextEpisode(sourceEpisodes, sourceSeason, sourceEpisode);
@@ -4746,6 +4847,12 @@ void App::Impl::update(float dt) {
                     startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
                                  detailItem.name, ep.season, ep.episode, ep.name, ep.id);
                 }
+            }
+            // Vidiio Anime: X marks the selected One Pace episode watched / unwatched; Y
+            // marks the whole arc watched, or unwatched when it is finished.
+            if (kAnimeEdition && detailOnePace) {
+                if (x) toggleOnePaceEpisode();
+                if (y) toggleOnePaceArc();
             }
             if (minus) toggleDetailFavorite();
             break;
@@ -6756,6 +6863,29 @@ void App::Impl::renderDetail() {
         std::lock_guard<std::mutex> lk(st->m);
         episodes = st->episodes;
     }
+    // Vidiio Anime: One Pace watched marks. X (or the episode button) toggles the selected
+    // episode; Y (or the arc button) marks the whole arc watched, or unwatches it when it
+    // is finished (clean replay).
+    const bool paceMarks = detailOnePace && kAnimeEdition && !arcs.empty();
+    const bool arcFinished =
+        paceMarks && seasonIdx < static_cast<int>(arcs.size()) && arcs[static_cast<size_t>(seasonIdx)].finished;
+    bool selWatched = false;
+    if (paceMarks && total > 0) {
+        const Episode& sep = episodes[static_cast<size_t>(group.episodeIndexes[static_cast<size_t>(sel)])];
+        selWatched = finishedEpisodes.contains(ProgressStore::episodeKey(detailItem.id, sep.season, sep.episode));
+    }
+    if (paceMarks) {
+        const int ebX = rx + 236, ebY = by, ebW = 300, ebH = 46;
+        ui.roundRect(ebX, ebY, ebW, ebH, ebH / 2, colors::panelHi);
+        ui.text(selWatched ? "Mark episode unwatched" : "Mark episode watched", ebX + 22, ebY + 12, colors::text, 18,
+                true);
+        registerTouch(ebX, ebY, ebW, ebH, TA_DetailWatched);
+        const int abW = 280, abH = 34, abX = kScreenW - 28 - abW, abY = hasSelect ? 314 : 318;
+        ui.roundRect(abX, abY, abW, abH, abH / 2, colors::panelHi);
+        ui.textCenter(arcFinished ? "Mark arc unwatched" : "Mark arc watched", abX + abW / 2, abY + (abH - 20) / 2,
+                      colors::text, 16, true);
+        registerTouch(abX, abY, abW, abH, TA_DetailArcWatched);
+    }
     for (int r = 0; r < kRowsEpisodes; ++r) {
         const int i = scroll + r;
         if (i >= total) break;
@@ -6776,8 +6906,17 @@ void App::Impl::renderDetail() {
         if (watched) ui.textRight("Watched", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
         registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
     }
-    drawHint(hasSelect ? "A Play   Up/Down Episode   Left/Right Season   Minus Favorite   B Back   X Search"
-                       : "A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
+    if (paceMarks) {
+        const std::string epHint = selWatched ? "X Unwatch" : "X Mark watched";
+        const std::string arcHint = arcFinished ? "Y Unwatch arc" : "Y Mark arc watched";
+        drawHint(hasSelect ? "A Play   Up/Down Episode   Left/Right Season   " + epHint + "   " + arcHint +
+                                 "   Minus Favorite   B Back"
+                           : "A Play episode   Up/Down Episode   " + epHint + "   " + arcHint +
+                                 "   Minus Favorite   B Back   Plus Quit");
+    } else {
+        drawHint(hasSelect ? "A Play   Up/Down Episode   Left/Right Season   Minus Favorite   B Back   X Search"
+                           : "A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
+    }
 }
 
 void App::Impl::renderAnimeDetail() {

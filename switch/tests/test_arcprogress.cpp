@@ -315,6 +315,81 @@ static void testArcEndAndNext() {
     CHECK(nextArcFirstEpisode(sp, 1) == nullptr);
 }
 
+static void testUnwatch() {
+    std::printf("[test] unwatch marks and arcs\n");
+    FinishedEpisodesStore s;
+    s.mark("pp_onepace:1:1");
+    s.mark("pp_onepace:1:2");
+    s.mark("pp_onepace:2:1");
+    s.mark("pp_onepace:10:1");
+    s.mark("pp_onepacee:1:1");
+
+    // Unmark one key: only an existing key is removed, once.
+    CHECK(s.unmark("pp_onepace:1:1"));
+    CHECK(!s.unmark("pp_onepace:1:1"));
+    CHECK(!s.unmark("pp_onepace:9:9"));
+    CHECK(!s.unmark(""));
+    CHECK(!s.contains("pp_onepace:1:1"));
+    CHECK(s.contains("pp_onepace:1:2"));
+    CHECK_EQ_INT(s.size(), 4);
+
+    // A key can be marked again after unmarking (watched again), then unmarked again.
+    CHECK(s.mark("pp_onepace:1:1"));
+    CHECK(s.contains("pp_onepace:1:1"));
+    CHECK(s.unmark("pp_onepace:1:1"));
+    CHECK_EQ_INT(s.size(), 4);
+
+    // Unmark a whole arc: only that series and season lose keys (season 1 does not touch
+    // season 10, and another One Pace title keeps its keys).
+    CHECK_EQ_INT(s.unmarkSeason("pp_onepace", 1), 1);  // pp_onepace:1:2
+    CHECK(!s.contains("pp_onepace:1:2"));
+    CHECK(s.contains("pp_onepace:2:1"));
+    CHECK(s.contains("pp_onepace:10:1"));
+    CHECK(s.contains("pp_onepacee:1:1"));
+    CHECK_EQ_INT(s.unmarkSeason("pp_onepace", 1), 0);
+    CHECK_EQ_INT(s.unmarkSeason("pp_onepace", 10), 1);
+    CHECK(!s.contains("pp_onepace:10:1"));
+    CHECK(s.contains("pp_onepace:2:1"));
+    CHECK_EQ_INT(s.unmarkSeason("", 1), 0);
+    CHECK_EQ_INT(s.unmarkSeason("pp_onepace", 2), 1);
+    CHECK_EQ_INT(s.size(), 1);
+    CHECK(s.contains("pp_onepacee:1:1"));
+    CHECK_EQ_INT(s.unmarkSeason("pp_onepacee", 1), 1);
+    CHECK_EQ_INT(s.size(), 0);
+
+    // Arc progress after unwatching: the arc is no longer finished; marking every episode
+    // of the arc again makes it finished again.
+    const std::vector<Episode> eps = {ep(1, 1, "s1e1"), ep(1, 2, "s1e2"), ep(2, 1, "s2e1")};
+    const std::vector<std::pair<int, std::string>> names = {{1, "Romance Dawn"}, {2, "Orange Town"}};
+    FinishedEpisodesStore st;
+    st.mark("pp_onepace:1:1");
+    st.mark("pp_onepace:1:2");
+    auto arcs = arcProgressFor("pp_onepace", eps, names, st);
+    CHECK(arcs.size() == 2 && arcs[0].finished);
+    CHECK_EQ_INT(st.unmarkSeason("pp_onepace", 1), 2);
+    arcs = arcProgressFor("pp_onepace", eps, names, st);
+    if (arcs.size() == 2) {
+        CHECK(!arcs[0].finished);
+        CHECK_EQ_INT(arcs[0].finishedCount, 0);
+    }
+    for (int i = 1; i <= 2; ++i) st.mark("pp_onepace:1:" + std::to_string(i));
+    arcs = arcProgressFor("pp_onepace", eps, names, st);
+    if (arcs.size() == 2) {
+        CHECK(arcs[0].finished);
+        CHECK_EQ_INT(arcs[0].finishedCount, 2);
+    }
+
+    // Unwatching survives the JSON round trip.
+    cleanFiles();
+    CHECK(st.save(kPath));
+    FinishedEpisodesStore reloaded;
+    CHECK(reloaded.load(kPath));
+    CHECK_EQ_INT(reloaded.size(), 2);
+    CHECK_EQ_INT(reloaded.unmarkSeason("pp_onepace", 1), 2);
+    CHECK_EQ_INT(reloaded.size(), 0);
+    cleanFiles();
+}
+
 static void testArcNames() {
     std::printf("[test] arc names\n");
     CHECK_EQ_STR(arcSeasonLabel(0), "Specials");
@@ -362,6 +437,7 @@ int main() {
     testStoreFile();
     testArcProgress();
     testArcEndAndNext();
+    testUnwatch();
     testArcNames();
     testLogging();
     cleanFiles();
