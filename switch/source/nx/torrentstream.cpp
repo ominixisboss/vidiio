@@ -118,9 +118,10 @@ long long readU32(const std::string& s, size_t off) {
 }
 
 // ---------------------------------------------------------------------------
-// Tracker announcer. Runs on its own thread (joined at stop): a slow or dead tracker must
+// Tracker announcer. Runs on lane threads (joined at stop): a slow or dead tracker must
 // never block peer traffic or the local HTTP server. Peers found go into a queue that the
-// worker loop drains. Every tracker is tried in turn, so a dead one cannot starve the rest.
+// worker loop drains. UDP (BEP 15) trackers are queued first, and the trackers are spread
+// over parallel lanes, so a dead HTTP tracker does not hold up the other trackers.
 // ---------------------------------------------------------------------------
 
 struct AnnounceQueue {
@@ -128,6 +129,7 @@ struct AnnounceQueue {
     std::vector<std::pair<std::string, int>> peers;
     std::atomic<bool> stop{false};
     std::atomic<bool> finished{false};
+    std::atomic<int> lanesRunning{1};  // announcer threads still in runAnnouncer
 };
 
 // One tracker to ask for peers: an HTTP(S) URL (with the two prebuilt announce URLs) or a
@@ -273,12 +275,14 @@ AnnounceResult udpTrackerAnnounce(const UdpTrackerAddress& addr,
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
                   std::vector<TrackerTarget> targets,
                   AnnouncerConfig cfg) {
-    // Mark the queue finished on every exit path so the owner can join this thread at once.
+    // Mark the queue finished when its last lane exits (every exit path goes through here).
     struct FinishGuard {
         const std::shared_ptr<AnnounceQueue>& q;
-        ~FinishGuard() { q->finished.store(true); }
+        ~FinishGuard() {
+            if (q->lanesRunning.fetch_sub(1) <= 1) q->finished.store(true);
+        }
     } finishGuard{q};
-    applog::info("torrent", "announcer thread running (" + std::to_string(targets.size()) + " trackers)");
+    applog::info("torrent", "announcer lane running (" + std::to_string(targets.size()) + " trackers)");
     CurlHttpClient http;
 
     struct State {
@@ -289,9 +293,9 @@ void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
     };
     std::vector<State> states(targets.size());
 
-    constexpr long long kHttpTimeoutMs = 6000;
+    constexpr long long kHttpTimeoutMs = 3000;  // short: a dead HTTP tracker gives up fast
     constexpr size_t kHttpMaxBytes = 2 * 1024 * 1024;
-    constexpr long long kUdpTimeoutMs = 2500;
+    constexpr long long kUdpTimeoutMs = 2000;
     constexpr long long kOkRefreshMs = 60000;   // ask a working tracker again after a minute
     constexpr long long kFailRetryMs = 40000;   // give a failing tracker another chance sooner
     constexpr long long kLoopBudgetMs = 12000;  // per pass, so dead trackers do not block the rest
@@ -768,14 +772,9 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
     }
 
     // Built-in public trackers that still answer. They are always added before the link's
-    // own trackers because many magnets only list dead trackers. Both HTTP (announce over
-    // the libcurl client) and UDP (BEP 15) trackers are used; there is still no DHT.
+    // own trackers because many magnets only list dead trackers. UDP (BEP 15) trackers come
+    // first, then HTTP ones (announced over the libcurl client); there is still no DHT.
     static const char* const kBuiltinTrackers[] = {
-        "http://tracker.opentrackr.org:1337/announce",
-        "http://tracker.dler.org:6969/announce",
-        "http://tracker2.dler.org:80/announce",
-        "http://tracker.qu.ax:6969/announce",
-        "http://open.tracker.cl:1337/announce",
         "udp://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
@@ -783,6 +782,11 @@ bool TorrentStream::Impl::loadSource(const std::string& raw, std::string& err) {
         "udp://open.tracker.cl:1337/announce",
         "udp://tracker.qu.ax:6969/announce",
         "udp://tracker.dler.org:6969/announce",
+        "http://tracker.opentrackr.org:1337/announce",
+        "http://tracker.dler.org:6969/announce",
+        "http://tracker2.dler.org:80/announce",
+        "http://tracker.qu.ax:6969/announce",
+        "http://open.tracker.cl:1337/announce",
     };
     for (const char* bt : kBuiltinTrackers) {
         trackers.push_back(bt);
@@ -831,7 +835,10 @@ void TorrentStream::Impl::startAnnouncer() {
     reapAnnouncers(true);
     auto q = std::make_shared<AnnounceQueue>();
     announceQ = q;
-    std::vector<TrackerTarget> targets;
+    // UDP (BEP 15) trackers first: they answer with a few datagrams and need no TCP or TLS
+    // connect. HTTP(S) trackers are queued after them.
+    std::vector<TrackerTarget> udpTargets;
+    std::vector<TrackerTarget> httpTargets;
     for (const std::string& tr : trackers) {
         const std::string lower = strutil::toLower(strutil::trim(tr));
         if (strutil::startsWith(lower, "udp://")) {
@@ -841,7 +848,7 @@ void TorrentStream::Impl::startAnnouncer() {
             t.url = strutil::trim(tr);
             t.udp = addr;
             t.isUdp = true;
-            targets.push_back(t);
+            udpTargets.push_back(t);
             continue;
         }
         // left=16384 is a small placeholder; trackers only use it for statistics.
@@ -854,16 +861,33 @@ void TorrentStream::Impl::startAnnouncer() {
         t.url = strutil::trim(tr);
         t.firstUrl = first;
         t.againUrl = again;
-        targets.push_back(t);
+        httpTargets.push_back(t);
     }
-    applog::info("torrent", "starting announcer for " + std::to_string(targets.size()) + " trackers");
-    if (targets.empty()) return;
+    const size_t total = udpTargets.size() + httpTargets.size();
+    applog::info("torrent", "starting announcer for " + std::to_string(total) + " trackers (" +
+                                std::to_string(udpTargets.size()) + " UDP first, parallel lanes)");
+    if (total == 0) return;
+    // Spread the trackers over a few lanes (round robin, UDP first) so several announces run
+    // at the same time: dead HTTP trackers no longer hold up the rest one after the other.
+    constexpr int kAnnounceLanes = 4;
+    const int laneCount = static_cast<int>(std::min<size_t>(total, kAnnounceLanes));
+    std::vector<std::vector<TrackerTarget>> lanes(static_cast<size_t>(laneCount));
+    size_t next = 0;
+    for (TrackerTarget& t : udpTargets) {
+        lanes[next++ % static_cast<size_t>(laneCount)].push_back(std::move(t));
+    }
+    for (TrackerTarget& t : httpTargets) {
+        lanes[next++ % static_cast<size_t>(laneCount)].push_back(std::move(t));
+    }
     AnnouncerConfig cfg;
     cfg.infoHashHex = info.infoHash;
     cfg.peerId = peerId;
     cfg.port = localPort > 0 ? localPort : 6881;
     cfg.key = static_cast<unsigned int>(nowMs() * 2654435761u) | 1u;
-    announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(targets), cfg));
+    q->lanesRunning.store(laneCount);
+    for (auto& lane : lanes) {
+        announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(lane), cfg));
+    }
 }
 
 void TorrentStream::Impl::drainAnnouncedPeers() {
