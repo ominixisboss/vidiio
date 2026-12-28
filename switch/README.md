@@ -80,9 +80,14 @@ What it does:
 - **Check every source** before you pick it: each direct link is probed for a media
   response, and results are sorted like the Android app: working direct links first, then
   torrents, then unverified, then dead. Direct links that report a size over 4 GB are left
-  out: the Switch player cannot play them.
+  out: the Switch player cannot play them. A link that turns out to be a web page or a
+  broken playlist (for example Moviezz HubCloud pages, which lead to ZIP downloads) is
+  marked dead, and pressing A on it shows a notice instead of opening the player.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
+  Proxy headers from add-ons (User-Agent, Referer, ...) reach mpv with commas escaped, so
+  browser User-Agent and Accept values that contain commas stay intact (Moviezz HLS links
+  need this).
   The player uses FFmpeg's demuxers and decoders, so MKV, MP4, AVI, MOV, MPEG-TS, FLV,
   WMV and other FFmpeg formats load and play. If a stream loads but shows no picture
   (15 seconds for a direct link, 45 seconds for a torrent stream), the player logs it and

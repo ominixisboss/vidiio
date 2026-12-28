@@ -852,10 +852,79 @@ static void testFrameStats() {
                  "frames: 5.0 s, 501 frames, avg 10.0 ms (100 fps), worst 1000.0 ms, 1 slow (over 33 ms), screen Player");
 }
 
+static void testMpvHeaders() {
+    std::printf("[test] mpv headers\n");
+    CHECK_EQ_STR(mpvHeaderFields({}), "");
+    CHECK_EQ_STR(mpvHeaderFields({Header{"", "x"}, Header{"Referer", ""}}), "");
+    CHECK_EQ_STR(mpvHeaderFields({Header{"Referer", "https://example.org/"}}),
+                 "Referer: https://example.org/");
+
+    // Moviezz CastleTV HLS headers: the browser User-Agent and Accept contain commas.
+    // mpv splits http-header-fields on commas, so each comma must be escaped.
+    const std::string ua =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/137.0.0.0 Safari/537.36";
+    const std::string accept =
+        "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5";
+    const std::string fields =
+        mpvHeaderFields({{"User-Agent", ua}, {"Accept", accept}, {"DNT", "1"}});
+    // Read it the way mpv does: split on unescaped commas, then unescape.
+    std::vector<std::string> items;
+    std::string item;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const char c = fields[i];
+        if (c == '\\' && i + 1 < fields.size()) {
+            item.push_back(fields[++i]);
+        } else if (c == ',') {
+            items.push_back(item);
+            item.clear();
+        } else {
+            item.push_back(c);
+        }
+    }
+    items.push_back(item);
+    CHECK_EQ_INT(static_cast<int>(items.size()), 3);
+    if (items.size() == 3) {
+        CHECK_EQ_STR(items[0], "User-Agent: " + ua);
+        CHECK_EQ_STR(items[1], "Accept: " + accept);
+        CHECK_EQ_STR(items[2], "DNT: 1");
+    }
+
+    // A backslash is escaped, and CR/LF are dropped.
+    CHECK_EQ_STR(mpvHeaderFields({{"X-Test", "a\\b"}}), "X-Test: a\\\\b");
+    CHECK_EQ_STR(mpvHeaderFields({{"X-Test", "one\r\ntwo"}}), "X-Test: onetwo");
+    CHECK_EQ_STR(mpvHeaderField("X-A", "a,b"), "X-A: a\\,b");
+}
+
+static void testNonVideoSource() {
+    std::printf("[test] non-video sources\n");
+    StreamSource page;
+    page.url = "https://hubcloud.mov/drive/zd/example";
+    page.health = SourceHealth::dead("Not a video");
+    CHECK(isNonVideoSource(page));
+    StreamSource playlist = page;
+    playlist.health = SourceHealth::dead("Bad playlist");
+    CHECK(isNonVideoSource(playlist));
+    StreamSource http404 = page;
+    http404.health = SourceHealth::dead("HTTP 404");
+    CHECK(!isNonVideoSource(http404));
+    StreamSource working = page;
+    working.health = SourceHealth::working(120, "m3u8");
+    CHECK(!isNonVideoSource(working));
+    StreamSource unknown = page;
+    unknown.health = SourceHealth::unknown("HTTP 403");
+    CHECK(!isNonVideoSource(unknown));
+    StreamSource torrent = page;
+    torrent.isTorrent = true;
+    CHECK(!isNonVideoSource(torrent));
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
     testStreamsResponse();
+    testMpvHeaders();
+    testNonVideoSource();
     testCinemeta();
     testOnePace();
     testVerifierRules();

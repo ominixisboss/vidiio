@@ -478,19 +478,16 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     impl->outWidth = impl->width;
     impl->outHeight = impl->height;
 
-    std::string fields;
+    // mpv reads http-header-fields as a comma-separated list. mpvHeaderFields escapes commas
+    // and backslashes inside values, so a browser User-Agent or Accept header (they contain
+    // commas) reaches the server as one header and not as broken lines (HTTP 400).
     std::string headerNames;
     for (const Header& h : headers) {
         if (h.name.empty() || h.value.empty()) continue;
-        if (!fields.empty()) {
-            fields += ",";
-            headerNames += ",";
-        }
-        fields += h.name;
-        fields += ": ";
-        fields += h.value;
+        if (!headerNames.empty()) headerNames += ",";
         headerNames += h.name;
     }
+    const std::string fields = mpvHeaderFields(headers);
     mpv_set_property_string(impl->mpv, "http-header-fields", fields.empty() ? "" : fields.c_str());
     mpv_set_property_string(impl->mpv, "pause", "no");
     // Give a local torrent stream twice the read timeout of a normal web stream.

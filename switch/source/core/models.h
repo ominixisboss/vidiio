@@ -93,3 +93,39 @@ struct StreamSource {
     std::vector<Header> headers;
     SourceHealth health;
 };
+
+// One "Name: value" header, escaped for mpv's http-header-fields string list option.
+// mpv splits that list on commas, so a comma inside a value (browser User-Agent and
+// Accept headers have many) must be written as "\," or mpv breaks the header into
+// bogus lines and the server rejects the request. A backslash is written as "\\".
+inline std::string mpvHeaderField(const std::string& name, const std::string& value) {
+    std::string raw = name + ": " + value;
+    std::string out;
+    out.reserve(raw.size() + 8);
+    for (char c : raw) {
+        if (c == '\r' || c == '\n') continue;  // a header value cannot span lines
+        if (c == '\\' || c == ',') out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+// Value for mpv's http-header-fields option: escaped "Name: value" fields joined by commas.
+inline std::string mpvHeaderFields(const std::vector<Header>& headers) {
+    std::string out;
+    for (const Header& h : headers) {
+        if (h.name.empty() || h.value.empty()) continue;
+        if (!out.empty()) out.push_back(',');
+        out += mpvHeaderField(h.name, h.value);
+    }
+    return out;
+}
+
+// True when a verified source is a web page or a broken playlist, not a video file.
+// mpv would stop with "Unrecognized file format" on it, so the Sources screen shows a
+// notice instead (for example Moviezz HubCloud links that lead to ZIP downloads).
+inline bool isNonVideoSource(const StreamSource& source) {
+    if (source.isTorrent) return false;
+    if (source.health.status != SourceStatus::DEAD) return false;
+    return source.health.note == "Not a video" || source.health.note == "Bad playlist";
+}

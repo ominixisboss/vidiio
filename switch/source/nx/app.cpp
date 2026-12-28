@@ -3443,6 +3443,16 @@ void App::Impl::applySwipe(int sx, int sy) {
 }
 
 void App::Impl::beginPlay(const StreamSource& src) {
+    // A web page or broken playlist never loads in mpv ("Unrecognized file format"); say so
+    // on the Sources screen instead of opening the player.
+    if (isNonVideoSource(src)) {
+        hudNotice = src.health.note == "Bad playlist"
+                        ? "This playlist is broken. Pick another source."
+                        : "This link is a web page, not a video. Pick another source.";
+        hudNoticeTimer = 3.5f;
+        applog::info("play", "blocked " + src.serverName + ": " + src.health.note);
+        return;
+    }
     applog::info("play", "start: " + src.serverName + " | addon=" + src.sourceName + " | quality=" +
                              src.quality + " | host=" + applog::urlHost(src.url) +
                              (src.isM3u8 ? " | HLS" : "") + " | headers=" +
@@ -5274,7 +5284,8 @@ void App::Impl::update(float dt) {
                     std::lock_guard<std::mutex> lk(st->m);
                     // Prefer a direct link; fall back to a torrent when nothing else is left.
                     for (const StreamSource& s : st->sources) {
-                        if (!s.url.empty() && !s.isTorrent && s.url.compare(0, 7, "magnet:") != 0) {
+                        if (!s.url.empty() && !s.isTorrent && !isNonVideoSource(s) &&
+                            s.url.compare(0, 7, "magnet:") != 0) {
                             src = s;
                             found = true;
                             break;
