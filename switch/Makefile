@@ -44,6 +44,14 @@ CFLAGS  :=  -g -Wall -O2 -ffunction-sections -fdata-sections \
 # Recursive (=) so $(INCLUDE) is expanded when the compile rules run, after it is exported.
 CFLAGS  +=  -D__SWITCH__ $(INCLUDE) -I$(PORTLIBS)/include -I$(PORTLIBS)/include/SDL2 $(PKG_CFLAGS)
 
+# TMDB v3 key for the anime title fallback (used only when Cinemeta search finds no match).
+# It is the same key as the Android build (app/build.gradle.kts); set TMDB_API_KEY to build
+# with another key. An empty value turns the fallback off.
+TMDB_API_KEY ?=  $(shell sed -n 's/^.*"\([0-9a-f]\{32\}\)"[[:space:]]*$$/\1/p' $(TOPDIR)/../app/build.gradle.kts 2>/dev/null | head -n 1)
+ifneq ($(strip $(TMDB_API_KEY)),)
+CFLAGS  +=  -DVIDIIO_TMDB_API_KEY=\"$(TMDB_API_KEY)\"
+endif
+
 CXXFLAGS =  $(CFLAGS) -std=gnu++17
 
 ASFLAGS :=  -g $(ARCH)

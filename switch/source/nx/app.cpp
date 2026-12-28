@@ -24,6 +24,7 @@
 #include "core/strutil.h"
 #include "core/subtitles.h"
 #include "core/theme.h"
+#include "core/tmdb.h"
 #include "core/upnext.h"
 #include "core/verifier.h"
 #include "core/watchguide.h"
@@ -1668,8 +1669,19 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
         // Match to Cinemeta so the stream add-ons can find sources for the episodes. Both
         // NROs do this: Vidiio Anime streams AniList titles through the bundled stream add-ons
         // (PlavioHD, PenguPlay, Torrentio, ...); the AniList episodes and official links stay.
+        // A title Cinemeta search misses gets one more try through TMDB for its IMDb id.
         MediaItem resolved;
-        const bool ok = resolveAnime(http, media, resolved);
+        bool ok = resolveAnime(http, media, resolved);
+        if (!ok || resolved.id.empty() || resolved.type.empty()) {
+            // Cinemeta search found no match: ask TMDB for the IMDb id, which the Cinemeta
+            // episode list and the stream add-ons still use.
+            MediaItem viaTmdb;
+            if (resolveAnimeViaTmdb(http, tmdbApiKey(), media, viaTmdb)) {
+                resolved = std::move(viaTmdb);
+                ok = true;
+                applog::info("anime", "stream match via TMDB: " + resolved.type + " " + resolved.id);
+            }
+        }
         std::vector<Episode> eps;
         if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
         // AniList has one entry per season (Jujutsu Kaisen Season 2 is its own entry), while

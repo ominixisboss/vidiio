@@ -1,8 +1,9 @@
 # Vidiio for Nintendo Switch
 
 A homebrew NRO port of the Vidiio Android app. It keeps the same source pipeline as the
-phone app but uses Stremio's open catalogues and addons plus AniList, so no TMDB API key
-is needed.
+phone app but uses Stremio's open catalogues and addons plus AniList. Cinemeta and AniList
+cover anime titles; when the Cinemeta search finds no match, TMDB (same key as the Android
+app) supplies the IMDb id.
 
 Two NROs are built from this folder:
 
@@ -32,8 +33,11 @@ What it does:
   between the two tabs; **A** on a link shows the full URL (the Switch has no browser, so
   open it on another device). In the background the title is matched to its Cinemeta (IMDb)
   entry, so **A** on an episode still asks the stream add-ons for sources, and My List,
-  subtitles and Up Next work the same as for other titles. When no match is found, the
-  page says so and the official links stay available. When the match has episodes, the
+  subtitles and Up Next work the same as for other titles. When the Cinemeta search finds
+  no match, TMDB search supplies the IMDb id (the Cinemeta episode list and the stream
+  add-ons still use the IMDb id); TMDB is not used when Cinemeta already matches. When no
+  match is found on Cinemeta or TMDB, the page says so and the official links stay
+  available. When the match has episodes, the
   episode list covers every season of the matched Cinemeta entry (specials and empty
   placeholder seasons are skipped; AniList has one entry per season, so Jujutsu Kaisen
   shows Seasons 1-3 with 24, 23 and 12 episodes): each season
@@ -228,7 +232,9 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
    ready: "<title>" (AniList <id>) | anilist=ok episodes=N links=M | stream match: series
    tt...` (or `movie tt...`, or `none`), then `sources: request: series tt...:1:1
    "<title> 1x01 - ..." | enabled addons (N): ...`, `addons: streams from PlavioHD: N in X
-   ms` and `sources: done: total=...`. When the match has episodes, `anime: seasons for
+   ms` and `sources: done: total=...`. When Cinemeta search found no match and TMDB did,
+   the log shows `tmdb: match "<title>" -> tt... (TMDB <id>, score N)` and `anime: stream
+   match via TMDB: series tt...`. When the match has episodes, `anime: seasons for
    AniList <id>: N seasons, M episodes (Cinemeta tt..., opened season K)` follows the detail
    line: open Jujutsu Kaisen and check the Details page shows Seasons 1, 2 and 3 with 24,
    23 and 12 episodes; open the Season 2 card and Season 2 is selected, and playing an
@@ -440,8 +446,8 @@ the Vidiio Anime NRO). It records:
 - network errors: failed addon manifests, stream requests, catalogues, AniList and curl
   errors
 - anime: each AniList section load, detail load (episode count, official links), title match
-  result, season expansion (season and episode counts, opened season) and opened official
-  links
+  result, TMDB fallback match (title, TMDB id, IMDb id, score), season expansion (season
+  and episode counts, opened season) and opened official links
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
 - Vidiio Anime: One Pace arc progress (finished episode saved, arc finished, next arc chosen)
@@ -494,8 +500,8 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   filters, its own log/theme files, the 4 extra themes, the One Pace arc progress and Next
   Arc feature and the One Piece watch guide were built and host-tested, but the NRO has not
   been run on real Switch hardware yet. AniList titles are matched to Cinemeta for stream
-  lookups; a title with no match, or one whose add-ons return no streams, keeps its
-  Official links tab.
+  lookups, with TMDB as a fallback when the Cinemeta search finds no match; a title with no
+  match on either, or one whose add-ons return no streams, keeps its Official links tab.
 - Torrent streaming uses UDP (BEP 15) and HTTP(S) trackers on separate parallel lanes (up
   to 4 lanes total, UDP 2 s timeout, HTTP 3 s timeout, retried after a failure). There is
   no DHT and no uTP. Outgoing

@@ -11,6 +11,7 @@
 #include "core/json.hpp"
 #include "core/log.h"
 #include "core/strutil.h"
+#include "core/tmdb.h"
 #include "mock_http.h"
 
 static int g_checks = 0;
@@ -51,6 +52,7 @@ static int g_failures = 0;
 
 static const char* const kEndpoint = "https://graphql.anilist.co";
 static const char* const kCinemetaBase = "https://v3-cinemeta.strem.io";
+static const char* const kTmdbBase = "https://api.themoviedb.org/3";
 
 static HttpResponse okResponse(const std::string& body) {
     HttpResponse r;
@@ -983,6 +985,102 @@ static void testBuildEpisodeList() {
     if (!full.empty()) CHECK_EQ_INT(full[0].season, 1);
 }
 
+static void testTmdbFallback() {
+    AnimeItem item;
+    item.id = 154587;
+    item.title = "Frieren: Beyond Journey's End";
+    item.romaji = "Sousou no Frieren";
+    item.format = "TV";
+    item.isMovie = false;
+    item.year = 2023;
+
+    // Blank key: no request, no match.
+    {
+        MockHttpClient http;
+        MediaItem out;
+        CHECK(!resolveAnimeViaTmdb(http, "", item, out));
+        CHECK(!resolveAnimeViaTmdb(http, "   ", item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(kTmdbBase), 0);
+    }
+
+    // Search hit + details with an IMDb id: fills the MediaItem the stream pipeline uses.
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/search/tv?api_key=test-key&query=", okResponse(R"JSON({
+            "results": [
+              {"id": 1, "name": "Unrelated Show", "first_air_date": "2001-01-01"},
+              {"id": 209867, "name": "Frieren: Beyond Journey's End", "first_air_date": "2023-09-29", "poster_path": "/f.jpg"}
+            ]})JSON"));
+        http.onGet(std::string(kTmdbBase) + "/tv/209867?api_key=test-key", okResponse(R"JSON({
+            "id": 209867, "name": "Frieren: Beyond Journey's End", "poster_path": "/f.jpg",
+            "first_air_date": "2023-09-29", "overview": "An elf mage.",
+            "external_ids": {"imdb_id": "tt22248376"}})JSON"));
+        MediaItem out;
+        CHECK(resolveAnimeViaTmdb(http, "test-key", item, out));
+        CHECK_EQ_STR(out.id, "tt22248376");
+        CHECK_EQ_STR(out.type, "series");
+        CHECK_EQ_STR(out.name, "Frieren: Beyond Journey's End");
+        CHECK_EQ_STR(out.releaseInfo, "2023");
+        CHECK_EQ_STR(out.poster, "https://image.tmdb.org/t/p/w500/f.jpg");
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/tv"), 1);  // exact hit stops
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/tv/209867"), 1);
+    }
+
+    // Anime film: /search/movie and /movie/{id}, with the top-level imdb_id.
+    {
+        AnimeItem film;
+        film.id = 131573;
+        film.title = "JUJUTSU KAISEN 0";
+        film.romaji = "Jujutsu Kaisen 0 Movie";
+        film.format = "MOVIE";
+        film.isMovie = true;
+        film.year = 2021;
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/search/movie?api_key=test-key&query=", okResponse(R"JSON({
+            "results": [{"id": 810693, "title": "Jujutsu Kaisen 0", "release_date": "2021-12-24"}]})JSON"));
+        http.onGet(std::string(kTmdbBase) + "/movie/810693?api_key=test-key", okResponse(R"JSON({
+            "id": 810693, "title": "Jujutsu Kaisen 0", "release_date": "2021-12-24",
+            "imdb_id": "tt14331144"})JSON"));
+        MediaItem out;
+        CHECK(resolveAnimeViaTmdb(http, "test-key", film, out));
+        CHECK_EQ_STR(out.id, "tt14331144");
+        CHECK_EQ_STR(out.type, "movie");
+        CHECK_EQ_STR(out.name, "Jujutsu Kaisen 0");
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/movie"), 1);
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/tv"), 0);
+    }
+
+    // No IMDb id on the TMDB entry: no match (the add-ons cannot use a TMDB-only id).
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/search/tv?api_key=test-key&query=", okResponse(R"JSON({
+            "results": [{"id": 5, "name": "Frieren: Beyond Journey's End", "first_air_date": "2023-09-29"}]})JSON"));
+        http.onGet(std::string(kTmdbBase) + "/tv/5?api_key=test-key", okResponse(R"JSON({
+            "id": 5, "name": "Frieren: Beyond Journey's End", "external_ids": {"imdb_id": null}})JSON"));
+        MediaItem out;
+        CHECK(!resolveAnimeViaTmdb(http, "test-key", item, out));
+    }
+
+    // No result: every query variant is tried, then no match.
+    {
+        MockHttpClient http;
+        http.onGet(std::string(kTmdbBase) + "/search/tv?api_key=test-key&query=", okResponse(R"({"results":[]})"));
+        MediaItem out;
+        CHECK(!resolveAnimeViaTmdb(http, "test-key", item, out));
+        CHECK_EQ_INT(http.totalRequestsMatching(std::string(kTmdbBase) + "/search/tv"), 2);
+    }
+
+    // HTTP error: no match.
+    {
+        MockHttpClient http;
+        HttpResponse fail;
+        fail.code = 401;
+        http.onGet(kTmdbBase, fail);
+        MediaItem out;
+        CHECK(!resolveAnimeViaTmdb(http, "test-key", item, out));
+    }
+}
+
 static void testAddonManifest() {
     AddonManifest m = anilistAddonManifest();
     CHECK_EQ_STR(m.id, "community.anilist");
@@ -1007,6 +1105,7 @@ int main() {
     testParseDetail();
     testFetchDetail();
     testBuildEpisodeList();
+    testTmdbFallback();
     testAddonManifest();
     testDisplayMeta();
     testMatchingHelpers();
