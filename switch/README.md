@@ -86,11 +86,11 @@ What it does:
 - **Torrents**: magnet links from Torrentio (and other addons, including the two bundled
   One Pace addons: Source One (Official) and Source Two (Fan Made)) stream inside the NRO.
   The magnet keeps the addon's own trackers as well as the public ones.
-  The torrent engine connects to HTTP(S) and UDP (BEP 15) trackers (MSE/PE protocol
-  encryption with plaintext fallback, BEP 9 metadata), asks UDP trackers first and runs
-  HTTP(S) announces on up to 4 parallel lanes with a 3 s timeout, so dead HTTP trackers do
-  not delay the first peers, uses the addon's file index (`fileIdx`) when it sends one and
-  otherwise picks the best video file.
+  The torrent engine connects to UDP (BEP 15) and HTTP(S) trackers (MSE/PE protocol
+  encryption with plaintext fallback, BEP 9 metadata) and runs them on separate parallel
+  lanes (up to 4 lanes total, 3 s HTTP timeout): dead UDP trackers do not hold up HTTP
+  announces and dead HTTP trackers do not hold up UDP announces. It uses the addon's file
+  index (`fileIdx`) when it sends one and otherwise picks the best video file.
   Files over 4 GB are skipped; when every file is that big the player says so.
   Before playback starts, a file picker appears for multi-file torrents: choose any video
   file with Up/Down and A (the addon's file or the best video is selected first), or press
@@ -250,8 +250,9 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
 12. **Torrents** (both NROs): play a torrent source. At start the log shows
     `main: socketInitialize: ok (pool 13952 KB, sessions 16, sb_efficiency 8)`. While a
     torrent loads it shows `torrent: local server listening on 127.0.0.1:18765`,
-    `torrent: starting announcer for N trackers (U UDP first, parallel lanes)`,
-    `torrent: announcer lane running (N trackers)`, `torrent: tracker <host> -> ...`,
+    `torrent: starting announcer for N trackers (U UDP, H HTTP, separate lanes)`,
+    `torrent: announcer lane running (N UDP trackers)` / `(N HTTP trackers)`,
+    `torrent: tracker <host> -> ...`,
     `torrent: peer ready <ip>:<port> (...)`, `torrent: metadata size N bytes (M pieces)`,
     `torrent: metadata piece N/M from <ip>:<port>` (one per piece, N counts from 1),
     `torrent: metadata ok: <name>, ... bytes, N
@@ -484,9 +485,9 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   been run on real Switch hardware yet. AniList titles are matched to Cinemeta for stream
   lookups; a title with no match, or one whose add-ons return no streams, keeps its
   Official links tab.
-- Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers: UDP trackers are asked first,
-  then HTTP(S) trackers on up to 4 parallel lanes (3 s timeout each, retried after a
-  failure). There is no DHT and no uTP. Outgoing
+- Torrent streaming uses UDP (BEP 15) and HTTP(S) trackers on separate parallel lanes (up
+  to 4 lanes total, UDP 2 s timeout, HTTP 3 s timeout, retried after a failure). There is
+  no DHT and no uTP. Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
   not accept it; incoming encrypted connections are not accepted. The cache is in
   RAM (32 MB, or three pieces when pieces are larger); seeking far outside the downloaded

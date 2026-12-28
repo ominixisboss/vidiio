@@ -120,8 +120,8 @@ long long readU32(const std::string& s, size_t off) {
 // ---------------------------------------------------------------------------
 // Tracker announcer. Runs on lane threads (joined at stop): a slow or dead tracker must
 // never block peer traffic or the local HTTP server. Peers found go into a queue that the
-// worker loop drains. UDP (BEP 15) trackers are queued first, and the trackers are spread
-// over parallel lanes, so a dead HTTP tracker does not hold up the other trackers.
+// worker loop drains. UDP (BEP 15) and HTTP(S) trackers run on separate parallel lanes, so
+// dead UDP trackers cannot hold up HTTP announces (and the other way round).
 // ---------------------------------------------------------------------------
 
 struct AnnounceQueue {
@@ -274,7 +274,8 @@ AnnounceResult udpTrackerAnnounce(const UdpTrackerAddress& addr,
 
 void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
                   std::vector<TrackerTarget> targets,
-                  AnnouncerConfig cfg) {
+                  AnnouncerConfig cfg,
+                  std::string kind) {
     // Mark the queue finished when its last lane exits (every exit path goes through here).
     struct FinishGuard {
         const std::shared_ptr<AnnounceQueue>& q;
@@ -282,7 +283,8 @@ void runAnnouncer(std::shared_ptr<AnnounceQueue> q,
             if (q->lanesRunning.fetch_sub(1) <= 1) q->finished.store(true);
         }
     } finishGuard{q};
-    applog::info("torrent", "announcer lane running (" + std::to_string(targets.size()) + " trackers)");
+    applog::info("torrent", "announcer lane running (" + std::to_string(targets.size()) + " " +
+                                kind + " trackers)");
     CurlHttpClient http;
 
     struct State {
@@ -835,8 +837,7 @@ void TorrentStream::Impl::startAnnouncer() {
     reapAnnouncers(true);
     auto q = std::make_shared<AnnounceQueue>();
     announceQ = q;
-    // UDP (BEP 15) trackers first: they answer with a few datagrams and need no TCP or TLS
-    // connect. HTTP(S) trackers are queued after them.
+    // Split by kind so UDP (BEP 15) and HTTP(S) trackers never share a lane.
     std::vector<TrackerTarget> udpTargets;
     std::vector<TrackerTarget> httpTargets;
     for (const std::string& tr : trackers) {
@@ -863,31 +864,52 @@ void TorrentStream::Impl::startAnnouncer() {
         t.againUrl = again;
         httpTargets.push_back(t);
     }
+    const int udpCount = static_cast<int>(udpTargets.size());
+    const int httpCount = static_cast<int>(httpTargets.size());
     const size_t total = udpTargets.size() + httpTargets.size();
     applog::info("torrent", "starting announcer for " + std::to_string(total) + " trackers (" +
-                                std::to_string(udpTargets.size()) + " UDP first, parallel lanes)");
+                                std::to_string(udpTargets.size()) + " UDP, " +
+                                std::to_string(httpTargets.size()) + " HTTP, separate lanes)");
     if (total == 0) return;
-    // Spread the trackers over a few lanes (round robin, UDP first) so several announces run
-    // at the same time: dead HTTP trackers no longer hold up the rest one after the other.
+    // UDP and HTTP(S) trackers never share a lane, so dead UDP trackers cannot hold up
+    // HTTP announces (and the other way round). Both kinds start at once; the 4-lane
+    // budget is split by tracker count, with at least one lane for each kind present.
     constexpr int kAnnounceLanes = 4;
-    const int laneCount = static_cast<int>(std::min<size_t>(total, kAnnounceLanes));
-    std::vector<std::vector<TrackerTarget>> lanes(static_cast<size_t>(laneCount));
-    size_t next = 0;
-    for (TrackerTarget& t : udpTargets) {
-        lanes[next++ % static_cast<size_t>(laneCount)].push_back(std::move(t));
-    }
-    for (TrackerTarget& t : httpTargets) {
-        lanes[next++ % static_cast<size_t>(laneCount)].push_back(std::move(t));
+    int udpLanes = 0;
+    int httpLanes = 0;
+    if (udpCount > 0 && httpCount > 0) {
+        const int all = udpCount + httpCount;
+        udpLanes = std::max(1, kAnnounceLanes * udpCount / all);
+        if (udpLanes > udpCount) udpLanes = udpCount;
+        httpLanes = kAnnounceLanes - udpLanes;
+        if (httpLanes > httpCount) {
+            httpLanes = httpCount;
+            udpLanes = std::min(udpCount, kAnnounceLanes - httpLanes);
+        }
+    } else if (udpCount > 0) {
+        udpLanes = std::min(udpCount, kAnnounceLanes);
+    } else {
+        httpLanes = std::min(httpCount, kAnnounceLanes);
     }
     AnnouncerConfig cfg;
     cfg.infoHashHex = info.infoHash;
     cfg.peerId = peerId;
     cfg.port = localPort > 0 ? localPort : 6881;
     cfg.key = static_cast<unsigned int>(nowMs() * 2654435761u) | 1u;
+    const int laneCount = udpLanes + httpLanes;
     q->lanesRunning.store(laneCount);
-    for (auto& lane : lanes) {
-        announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(lane), cfg));
-    }
+    auto launchLanes = [&](std::vector<TrackerTarget>& list, int lanes, const char* kind) {
+        for (int i = 0; i < lanes; ++i) {
+            std::vector<TrackerTarget> lane;
+            for (size_t j = static_cast<size_t>(i); j < list.size(); j += static_cast<size_t>(lanes)) {
+                lane.push_back(std::move(list[j]));
+            }
+            announcers.emplace_back(q, std::thread(runAnnouncer, q, std::move(lane), cfg,
+                                                   std::string(kind)));
+        }
+    };
+    launchLanes(udpTargets, udpLanes, "UDP");
+    launchLanes(httpTargets, httpLanes, "HTTP");
 }
 
 void TorrentStream::Impl::drainAnnouncedPeers() {
