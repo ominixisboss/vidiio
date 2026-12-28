@@ -192,10 +192,27 @@ FavoriteEntry favoriteFromItem(const MediaItem& item) {
     return e;
 }
 
+#ifdef VIDIIO_ANIME_EDITION
+// True when the id is only digits: AniList ids look like this ("12345"), while IMDb
+// (Cinemeta) ids start with "tt" and One Pace ids start with "pp_".
+bool allDigitsId(const std::string& id) {
+    if (id.empty()) return false;
+    for (char c : id) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+#endif
+
 MediaItem mediaFromFavorite(const FavoriteEntry& f) {
     MediaItem it;
     it.id = f.id;
     it.type = f.type.empty() ? "movie" : f.type;
+#ifdef VIDIIO_ANIME_EDITION
+    // AniList favorites saved by older Vidiio Anime builds (type "series" or "movie", id
+    // only digits) open the AniList Details page again.
+    if (allDigitsId(f.id)) it.type = "anime";
+#endif
     it.name = f.name;
     it.poster = f.poster;
     it.releaseInfo = f.releaseInfo;
@@ -397,10 +414,11 @@ bool favoriteMatchesFilter(int filter, const FavoriteEntry& f) {
 
 // Vidiio Anime: the favorites file is shared with Vidiio, so movie and TV favorites saved
 // by the main app are in it. My List and the Home My List shelf show One Pace titles
-// (pp_ ids) and AniList titles (type "anime") only.
+// (pp_ ids) and AniList titles (type "anime", or an older save with only a numeric id)
+// only; IMDb ids ("tt...") are skipped there.
 bool favoriteInAnimeEdition(const FavoriteEntry& f) {
 #ifdef VIDIIO_ANIME_EDITION
-    return isOnePaceId(f.id) || f.type == "anime";
+    return isOnePaceId(f.id) || f.type == "anime" || allDigitsId(f.id);
 #else
     (void)f;
     return true;

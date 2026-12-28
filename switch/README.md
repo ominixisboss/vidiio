@@ -150,6 +150,8 @@ and anime sources only (AniList and the two One Pace add-ons; no movie / TV stre
   AniList Details page. My List and the Home My List shelf show One Pace and AniList titles
   only: movie and TV favorites that Vidiio saved in the same favorites file are skipped in
   Vidiio Anime, and the My List count on the Library screen counts only these titles.
+  AniList titles saved by an older Vidiio Anime build (numeric id, before they got the
+  "anime" type) are still shown and open the AniList Details page.
 - **Sources (anime only)**: the bundled add-ons are AniList Anime (catalogue, episode
   lists and official watch links, built in), One Pace Source One, One Pace Source Two (the
   only stream sources: One Pace episodes) and the subtitle add-ons (OpenSubtitles v3,
