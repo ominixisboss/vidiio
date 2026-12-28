@@ -122,9 +122,18 @@ static void testBuiltinUrls() {
     if (urls.empty()) return;
     CHECK(urls[0].find("hdhub.thevolecitor.qzz.io") != std::string::npos);
     CHECK(urls[0].find("manifest.json") != std::string::npos);
+    CHECK_EQ_INT(urls.size(), 16);
     bool hasTorrentio = false;
     bool hasPlavio = false;
     bool hasPengu = false;
+    bool hasKnightcrawler = false;
+    bool hasCyberflix = false;
+    bool hasComet = false;
+    bool hasMediaFusion = false;
+    bool hasNoTorrent = false;
+    bool hasSubV3 = false;
+    bool hasSubPro = false;
+    bool hasSubSource = false;
     bool hasFreeClaw = false;
     bool hasMoviezz = false;
     bool hasOnePaceOne = false;
@@ -136,6 +145,14 @@ static void testBuiltinUrls() {
         if (u.find("torrentio.strem.fun") != std::string::npos) hasTorrentio = true;
         if (u.find("hd.plavio.site") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPlavio = true;
         if (u.find("pengu.uk") != std::string::npos && u.find("manifest.json") != std::string::npos) hasPengu = true;
+        if (u.find("knightcrawler.elfhosted.com") != std::string::npos) hasKnightcrawler = true;
+        if (u.find("cyberflix.elfhosted.com") != std::string::npos) hasCyberflix = true;
+        if (u.find("comet.elfhosted.com") != std::string::npos) hasComet = true;
+        if (u.find("mediafusion.elfhosted.com") != std::string::npos) hasMediaFusion = true;
+        if (u.find("addon.notorrent2.workers.dev") != std::string::npos) hasNoTorrent = true;
+        if (u.find("opensubtitles-v3.strem.io") != std::string::npos) hasSubV3 = true;
+        if (u.find("opensubtitlesv3-pro.dexter21767.com") != std::string::npos) hasSubPro = true;
+        if (u.find("subsource.strem.top") != std::string::npos) hasSubSource = true;
         if (u == freeClawUrl) hasFreeClaw = true;
         if (u == moviezzUrl) hasMoviezz = true;
         if (u == onepaceOneUrl) hasOnePaceOne = true;
@@ -144,6 +161,14 @@ static void testBuiltinUrls() {
     CHECK(hasTorrentio);
     CHECK(hasPlavio);
     CHECK(hasPengu);
+    CHECK(hasKnightcrawler);
+    CHECK(hasCyberflix);
+    CHECK(hasComet);
+    CHECK(hasMediaFusion);
+    CHECK(hasNoTorrent);
+    CHECK(hasSubV3);
+    CHECK(hasSubPro);
+    CHECK(hasSubSource);
     CHECK(hasFreeClaw);
     CHECK(hasMoviezz);
     CHECK(hasOnePaceOne);
@@ -776,44 +801,9 @@ static void testLog() {
     applog::info("test", "dropped when no log is open");
 }
 
-static void testAnimeBuiltinUrls() {
-    std::printf("[test] anime builtin addon urls\n");
-    // Vidiio Anime: anime sources only: the two One Pace add-ons and the subtitle add-ons.
-    const auto& urls = animeBuiltinAddonUrls();
-    CHECK_EQ_INT(urls.size(), 5);
-    if (urls.empty()) return;
-    bool hasOnePaceOne = false, hasOnePaceTwo = false, hasSubtitle = false, hasOther = false;
-    const std::string onepaceOneUrl = "https://fedew04.github.io/OnePaceStremio/manifest.json";
-    for (const auto& u : urls) {
-        if (u == onepaceOneUrl) {
-            hasOnePaceOne = true;
-        } else if (u.find("onepace.e6ip.com") != std::string::npos) {
-            hasOnePaceTwo = true;
-        } else if (u.find("opensubtitles") != std::string::npos || u.find("subsource") != std::string::npos) {
-            hasSubtitle = true;
-        } else {
-            hasOther = true;
-        }
-    }
-    CHECK(hasOnePaceOne);
-    CHECK(hasOnePaceTwo);
-    CHECK(hasSubtitle);
-    CHECK(!hasOther);
-    // No movie / TV stream add-on in the anime list.
-    for (const auto& u : urls) {
-        CHECK(u.find("hdhub") == std::string::npos && u.find("plavio") == std::string::npos &&
-              u.find("pengu.uk") == std::string::npos && u.find("torrentio") == std::string::npos &&
-              u.find("knightcrawler") == std::string::npos && u.find("cyberflix") == std::string::npos &&
-              u.find("comet") == std::string::npos && u.find("mediafusion") == std::string::npos &&
-              u.find("notorrent2") == std::string::npos && u.find("freeclaw") == std::string::npos &&
-              u.find("moviezz") == std::string::npos);
-    }
-}
-
 int main() {
     testManifest();
     testBuiltinUrls();
-    testAnimeBuiltinUrls();
     testStreamsResponse();
     testCinemeta();
     testOnePace();

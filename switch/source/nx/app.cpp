@@ -1689,16 +1689,13 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
             info->detail = std::move(detail);
             info->loading = false;
         }
-        // Match to Cinemeta so the stream add-ons can still find sources for episodes.
-        // Vidiio Anime has anime sources only (One Pace), so AniList titles are not matched
-        // to a movie / TV catalogue: their episodes and official links come from AniList.
+        // Match to Cinemeta so the stream add-ons can find sources for the episodes. Both
+        // NROs do this: Vidiio Anime streams AniList titles through the bundled stream add-ons
+        // (PlavioHD, PenguPlay, Torrentio, ...); the AniList episodes and official links stay.
         MediaItem resolved;
-        bool ok = false;
+        const bool ok = resolveAnime(http, media, resolved);
         std::vector<Episode> eps;
-        if (!kAnimeEdition) {
-            ok = resolveAnime(http, media, resolved);
-            if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
-        }
+        if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
         {
             std::lock_guard<std::mutex> lk(match->m);
             match->ok = ok;
@@ -1710,8 +1707,7 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
                                   std::to_string(media.id) + ") | anilist=" + (valid ? "ok" : "failed") +
                                   " episodes=" + std::to_string(epCount) + " links=" +
                                   std::to_string(linkCount) + " | stream match: " +
-                                  (kAnimeEdition ? std::string("off (anime sources only)")
-                                                 : (ok ? resolved.type + " " + resolved.id : std::string("none"))));
+                                  (ok ? resolved.type + " " + resolved.id : std::string("none")));
     });
 }
 
@@ -1764,8 +1760,8 @@ void App::Impl::toggleDetailFavorite() {
     MediaItem favItem = detailItem;
     if (detailAnime) {
         if (kAnimeEdition) {
-            // Vidiio Anime: AniList titles go into My List by their AniList id (there is no
-            // movie / TV stream match in this NRO).
+            // Vidiio Anime: AniList titles go into My List by their AniList id (so they keep
+            // opening the AniList Details page, not a movie / TV one).
             const AnimeItem info = animeDetailItem();
             favItem.id = std::to_string(info.id);
             favItem.type = "anime";
@@ -1785,12 +1781,6 @@ void App::Impl::toggleDetailFavorite() {
 }
 
 void App::Impl::startAnimeMovieSources() {
-    if (kAnimeEdition) {
-        // Vidiio Anime streams One Pace titles only: films use their official links.
-        hudNotice = "Vidiio Anime streams One Pace titles. See the Official links tab.";
-        hudNoticeTimer = 3.5f;
-        return;
-    }
     MediaItem resolved;
     std::vector<Episode> cine;
     if (!animeMatch(resolved, cine)) {
@@ -1812,20 +1802,6 @@ void App::Impl::playAnimeEpisode(int index) {
         }
     }
     if (ep.number <= 0) return;
-    if (kAnimeEdition) {
-        // Vidiio Anime streams One Pace titles only: an AniList episode opens its official
-        // watch page when AniList lists one for that episode.
-        if (ep.watchUrl.empty()) {
-            hudNotice = "No official link for this episode. See the Official links tab.";
-            hudNoticeTimer = 3.5f;
-            return;
-        }
-        linkViewOpen = true;
-        linkViewSite = ep.site;
-        linkViewUrl = ep.watchUrl;
-        applog::info("anime", "official watch link: " + linkViewSite + " " + linkViewUrl);
-        return;
-    }
     MediaItem resolved;
     std::vector<Episode> cine;
     if (!animeMatch(resolved, cine)) {
@@ -4804,13 +4780,7 @@ void App::Impl::update(float dt) {
                 }
                 if (detailTab == 0) {
                     if (isMovie) {
-                        if (a) {
-                            if (kAnimeEdition) {
-                                activateAnimeTab(1);  // Vidiio Anime: films use official links
-                            } else {
-                                startAnimeMovieSources();
-                            }
-                        }
+                        if (a) startAnimeMovieSources();
                     } else {
                         std::vector<AnimeEpisode> animeEps;
                         std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&animeEps);
@@ -7317,24 +7287,18 @@ void App::Impl::renderAnimeDetail() {
     ui.text(fav ? "In My List" : "Add to My List", rx + 56, by + 11, favFg, 19, true);
     registerTouch(rx, by, 222, 44, TA_DetailFavorite);
     const int ms = animeMatchStatus();
-    if (kAnimeEdition) {
-        // Vidiio Anime streams One Pace titles only; other anime use the official pages.
-        ui.text(fit("Official watch pages: see the Official links tab.", rw - 240, 16, false), rx + 238, by + 13,
-                colors::textDim, 16);
+    std::string matchText;
+    SDL_Color matchColor = colors::textDim;
+    if (ms == 0) {
+        matchText = "Looking for a stream match...";
+    } else if (ms == 1) {
+        matchText = "Stream add-ons ready: " + favItem.name;
+        matchColor = colors::good;
     } else {
-        std::string matchText;
-        SDL_Color matchColor = colors::textDim;
-        if (ms == 0) {
-            matchText = "Looking for a stream match...";
-        } else if (ms == 1) {
-            matchText = "Stream add-ons ready: " + favItem.name;
-            matchColor = colors::good;
-        } else {
-            matchText = "No stream match. Use the official links.";
-            matchColor = colors::warn;
-        }
-        ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
+        matchText = "No stream match. Use the official links.";
+        matchColor = colors::warn;
     }
+    ui.text(fit(matchText, rw - 240, 16, false), rx + 238, by + 13, matchColor, 16);
 
     // Loading and failure states of the AniList detail request.
     bool loading = true, valid = false;
@@ -7370,17 +7334,6 @@ void App::Impl::renderAnimeDetail() {
 
     const int rowY = 346;
     if (tab == 0 && isMovie) {
-        if (kAnimeEdition) {
-            // Vidiio Anime streams One Pace titles only: films show their official pages.
-            ui.roundRect(rx, rowY, rw, 96, 16, colors::row);
-            ui.roundRect(rx, rowY, 6, 96, 3, colors::accent);
-            ui.text("AniList films are not streamed in Vidiio Anime.", rx + 26, rowY + 18, colors::text, 20, true);
-            ui.text(fit("Vidiio Anime streams One Pace titles only. The official watch pages are on the Official links tab.",
-                        rw - 52, 16, false),
-                    rx + 26, rowY + 52, colors::textDim, 16);
-            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
-            return;
-        }
         // Film: send the matched Cinemeta id to the stream add-ons.
         const bool canFind = (ms == 1);
         ui.roundRect(rx, rowY, 300, 48, 24, canFind ? colors::accent : SDL_Color{60, 60, 64, 255});
@@ -7441,15 +7394,9 @@ void App::Impl::renderAnimeDetail() {
             if (!ep.watchUrl.empty()) ui.textRight("Official", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
             registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
         }
-        if (kAnimeEdition) {
-            drawHint(hasSelect
-                         ? "A Open link   Up/Down Episode   Left/Right Links   Up to Season   B Back"
-                         : "A Open link   Up/Down Episode   Left/Right Links   Minus Favorite   B Back   Plus Quit");
-        } else {
-            drawHint(hasSelect
-                         ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
-                         : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
-        }
+        drawHint(hasSelect
+                     ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
+                     : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
         return;
     }
 
@@ -7490,8 +7437,7 @@ void App::Impl::renderAnimeDetail() {
 
 void App::Impl::renderAddons() {
     drawHeader("Add-ons", false);
-    ui.text(kAnimeEdition ? "Anime sources: AniList, the One Pace add-ons and subtitles"
-                          : "Enable or disable add-ons: streams, subtitles and the AniList anime catalogue",
+    ui.text("Enable or disable add-ons: streams, subtitles and the AniList anime catalogue",
             28, 74, colors::textDim, 17);
     if (addons.empty()) {
         ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 330, colors::warn, 24);

@@ -22,13 +22,11 @@ struct AddonManifest {
     bool hasType(const std::string& type) const;
 };
 
-// Built-in addon manifest URLs: the Android app's bundled addons plus the HDHub direct-stream addon.
-// Vidiio Anime returns the anime-only list instead (see animeBuiltinAddonUrls).
+// Built-in addon manifest URLs: the Android app's bundled addons plus the HDHub direct-stream
+// addon. Both NROs bundle the same add-ons: Vidiio Anime streams anime through the same
+// stream add-ons (PlavioHD, PenguPlay, Torrentio, ...) plus the two One Pace add-ons; it
+// differs from Vidiio in its catalogues and layout, not in its sources.
 const std::vector<std::string>& builtinAddonUrls();
-
-// Vidiio Anime: the built-in anime-only addon URLs: the two bundled One Pace add-ons (the
-// only stream sources) and the subtitle add-ons. No movie / TV add-ons.
-const std::vector<std::string>& animeBuiltinAddonUrls();
 
 // Parse one manifest.json body. Returns false when id/name are missing or JSON is invalid.
 bool parseManifest(const std::string& json, const std::string& manifestUrl, AddonManifest& out);
