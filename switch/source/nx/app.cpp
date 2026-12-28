@@ -296,15 +296,22 @@ struct OnePaceCatalogState {
     std::vector<OnePaceTitle> items;
 };
 
-// One Pace meta for the One Piece Watch Guide (Vidiio Anime): the arc episode lists behind
-// the finished / in progress marks and the arc season opened from the guide.
+// One Pace meta of one title for the One Piece Watch Guide (Vidiio Anime).
+struct GuidePaceTitle {
+    std::string seriesId;  // "pp_onepace", "pp_onepacee", "pp_muhnpace", ...
+    std::string name;      // add-on title ("One Pace", "Muhn Pace", ...)
+    std::vector<Episode> episodes;
+    std::vector<std::pair<int, std::string>> seasonNames;
+};
+
+// One Pace metas for the One Piece Watch Guide: one per One Pace title the viewer has
+// finished episodes in, behind the merged finished / in progress marks and the title the
+// guide opens for an arc.
 struct GuidePaceState {
     std::mutex m;
     bool done = false;
-    std::string error;
-    std::string seriesId;  // One Pace title the meta came from ("pp_onepace" or "pp_onepacee")
-    std::vector<Episode> episodes;
-    std::vector<std::pair<int, std::string>> seasonNames;
+    std::vector<std::string> ids;        // title ids the fetch covers
+    std::vector<GuidePaceTitle> titles;  // metas that loaded
 };
 
 struct SearchResult {
@@ -766,9 +773,9 @@ struct App::Impl {
     // One Piece watch guide (Vidiio Anime NRO): selected story arc and list scroll in pixels.
     int guideSel = 0;
     int guideScroll = 0;
-    std::shared_ptr<GuidePaceState> guidePace;    // One Pace meta for the guide's arc states
-    std::vector<WatchGuideArcState> guideStates;  // finished / in progress per guide arc
-    bool guideStatesDirty = true;                 // recompute from the finished store on next draw
+    std::shared_ptr<GuidePaceState> guidePace;  // One Pace metas for the guide's arc states
+    std::vector<WatchGuideArcMark> guideMarks;  // merged mark + title per guide arc
+    bool guideStatesDirty = true;               // recompute from the finished store on next draw
 
     // Anime detail page: AniList info + a Cinemeta match in the background.
     bool detailAnime = false;
@@ -6175,78 +6182,138 @@ void App::Impl::renderAnime() {
     drawHint(guideHint + "A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
-// Vidiio Anime: fetch the main One Pace meta for the Watch Guide (the episode counts of
-// every arc behind the finished / in progress marks). One fetch per run; opening the
-// guide again retries after a failed fetch.
+// Vidiio Anime: fetch the One Pace metas for the Watch Guide: one for every One Pace title
+// that has finished episodes in the store (the main One Pace title first). Their arc lists
+// give the merged finished / in progress marks and the title the guide opens for an arc.
+// Titles whose meta is already loaded are not fetched again; a missing or failed title is
+// retried the next time the guide opens.
 void App::Impl::startGuidePace() {
+    // Title ids with finished episodes, main One Pace first (ties in the merged marks go
+    // to the earlier title).
+    auto rank = [](const std::string& id) {
+        if (id == "pp_onepace") return 0;
+        if (id == "pp_onepacee") return 1;
+        return 2;
+    };
+    std::vector<std::string> ids;
+    for (const std::string& key : finishedEpisodes.keys()) {
+        if (!isOnePaceEpisodeKey(key)) continue;
+        const std::string id = key.substr(0, key.find(':'));
+        if (id.empty() || std::find(ids.begin(), ids.end(), id) != ids.end()) continue;
+        ids.push_back(id);
+    }
+    if (ids.empty()) {
+        guidePace.reset();  // nothing finished in any One Pace title: no marks to show
+        return;
+    }
+    std::stable_sort(ids.begin(), ids.end(),
+                     [&rank](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
+    if (ids.size() > 16) ids.resize(16);  // there are only a few bundled One Pace titles
     if (guidePace) {
-        bool retry = false;
+        bool wait = false;
         {
             std::lock_guard<std::mutex> lk(guidePace->m);
-            retry = guidePace->done && !guidePace->error.empty();
+            bool covers = true;
+            for (const std::string& id : ids) {
+                if (std::find(guidePace->ids.begin(), guidePace->ids.end(), id) == guidePace->ids.end()) {
+                    covers = false;
+                    break;
+                }
+            }
+            if (covers && !guidePace->done) {
+                wait = true;  // a fetch that covers every wanted title is still running
+            } else if (guidePace->done) {
+                wait = true;
+                for (const std::string& id : ids) {
+                    bool loaded = false;
+                    for (const GuidePaceTitle& t : guidePace->titles) {
+                        if (t.seriesId == id) {
+                            loaded = true;
+                            break;
+                        }
+                    }
+                    if (!loaded) {
+                        wait = false;  // retry the missing (or failed) title
+                        break;
+                    }
+                }
+            }
         }
-        if (!retry) return;
+        if (wait) return;
     }
     std::shared_ptr<GuidePaceState> state = std::make_shared<GuidePaceState>();
+    state->ids = ids;
     guidePace = state;
-    launch([this, state]() {
-        const std::vector<OnePaceSource>& sources = onePaceSources();
-        OnePaceMeta meta;
-        std::string id;
-        if (!sources.empty()) {
-            id = "pp_onepace";
-            meta = fetchOnePaceMeta(http, sources[0].baseUrl, id);
-        }
-        if ((!meta.valid || meta.episodes.empty()) && sources.size() > 1) {
-            id = "pp_onepacee";  // Source Two's One Pace when Source One has no meta
-            meta = fetchOnePaceMeta(http, sources[1].baseUrl, id);
+    launch([this, state, ids]() {
+        std::vector<GuidePaceTitle> titles;
+        for (const std::string& id : ids) {
+            const std::string base = onePaceBaseUrlFor(id);
+            OnePaceMeta meta = fetchOnePaceMeta(http, base, id);
+            if ((!meta.valid || meta.episodes.empty()) && !base.empty()) {
+                // The other bundled One Pace source may serve this title.
+                for (const OnePaceSource& s : onePaceSources()) {
+                    if (s.baseUrl.empty() || s.baseUrl == base) continue;
+                    OnePaceMeta other = fetchOnePaceMeta(http, s.baseUrl, id);
+                    if (other.valid && !other.episodes.empty()) {
+                        meta = std::move(other);
+                        break;
+                    }
+                }
+            }
+            if (!meta.valid || meta.episodes.empty()) {
+                applog::warn("guide", "arc progress: could not load the One Pace meta (" + id + ")");
+                continue;
+            }
+            GuidePaceTitle t;
+            t.seriesId = id;
+            t.name = meta.name;
+            t.episodes = std::move(meta.episodes);
+            t.seasonNames = std::move(meta.seasonNames);
+            applog::info("guide", "arc progress: One Pace meta " + id + ": " +
+                                      std::to_string(t.episodes.size()) + " episodes, " +
+                                      std::to_string(t.seasonNames.size()) + " arcs");
+            titles.push_back(std::move(t));
         }
         std::lock_guard<std::mutex> lk(state->m);
-        if (meta.valid && !meta.episodes.empty()) {
-            state->seriesId = id;
-            state->episodes = std::move(meta.episodes);
-            state->seasonNames = std::move(meta.seasonNames);
-            applog::info("guide", "arc progress: One Pace meta " + id + ", " +
-                                      std::to_string(state->episodes.size()) + " episodes, " +
-                                      std::to_string(state->seasonNames.size()) + " arcs");
-        } else {
-            state->error = "no One Pace meta";
-            applog::warn("guide", "arc progress: could not load the One Pace meta");
-        }
+        state->titles = std::move(titles);
         state->done = true;
     });
 }
 
-// Vidiio Anime: finished / in progress state of every guide arc, from the finished episode
-// store and the One Pace meta fetched by startGuidePace.
+// Vidiio Anime: merged finished / in progress mark of every guide arc, from the finished
+// episode store and the metas fetched by startGuidePace. Each arc keeps the One Pace title
+// that has its progress, so the guide opens that title for the arc.
 void App::Impl::refreshGuideStates() {
-    guideStates.clear();
+    guideMarks.clear();
     std::shared_ptr<GuidePaceState> gs = guidePace;
     if (!gs) {
-        guideStatesDirty = true;
+        guideStatesDirty = false;
         return;
     }
-    std::string seriesId;
-    std::vector<Episode> episodes;
-    std::vector<std::pair<int, std::string>> seasonNames;
+    std::vector<GuidePaceTitle> titles;
     bool done = false;
     {
         std::lock_guard<std::mutex> lk(gs->m);
         done = gs->done;
-        if (done) {
-            seriesId = gs->seriesId;
-            episodes = gs->episodes;
-            seasonNames = gs->seasonNames;
-        }
+        if (done) titles = gs->titles;
     }
-    if (done && !episodes.empty() && !seriesId.empty()) {
-        guideStates = watchGuideStates(arcProgressFor(seriesId, episodes, seasonNames, finishedEpisodes));
+    if (done && !titles.empty()) {
+        std::vector<WatchGuideTitle> list;
+        list.reserve(titles.size());
+        for (const GuidePaceTitle& t : titles) {
+            WatchGuideTitle wt;
+            wt.id = t.seriesId;
+            wt.arcs = arcProgressFor(t.seriesId, t.episodes, t.seasonNames, finishedEpisodes);
+            list.push_back(std::move(wt));
+        }
+        guideMarks = watchGuideMarks(list);
     }
     guideStatesDirty = !done;  // still loading: compute again on the next draw
 }
 
 // Vidiio Anime: A on a guide arc. Arcs One Pace covers (One Pace, or One Pace in progress)
-// open the One Pace title's Details page with the arc as the selected season; arcs One
+// open the One Pace title that has the viewer's progress for the arc (the main One Pace
+// title when no title has progress there), with the arc as the selected season. Arcs One
 // Pace has not covered yet only show a short notice.
 void App::Impl::guideOpenArc(int index) {
     if (!kAnimeEdition) return;
@@ -6258,20 +6325,40 @@ void App::Impl::guideOpenArc(int index) {
         hudNoticeTimer = 3.5f;
         return;
     }
-    // Open the title the guide progress was read from ("One Pace" from Source One, or
-    // Source Two's "One Pace" when Source One has no meta), else the main One Pace title.
-    std::string id = "pp_onepace";
-    {
-        std::shared_ptr<GuidePaceState> gs = guidePace;
-        if (gs) {
-            std::lock_guard<std::mutex> lk(gs->m);
-            if (!gs->seriesId.empty()) id = gs->seriesId;
-        }
-    }
+    if (guideStatesDirty) refreshGuideStates();
+    // The title with progress for this arc (merged marks), else the main One Pace title.
+    std::string id;
+    if (index < static_cast<int>(guideMarks.size())) id = guideMarks[static_cast<size_t>(index)].titleId;
     OnePaceTitle title;
     bool found = false;
     std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
-    if (pc) {
+    if (id.empty()) {
+        // No title has progress for the arc: use the main One Pace title ("One Pace" from
+        // Source One, or Source Two's when Source One is off or not in the catalogue).
+        if (pc) {
+            std::lock_guard<std::mutex> lk(pc->m);
+            const OnePaceTitle* sourceOne = nullptr;
+            const OnePaceTitle* sourceTwo = nullptr;
+            for (const OnePaceTitle& t : pc->items) {
+                if (t.item.id == "pp_onepace" && !sourceOne) sourceOne = &t;
+                else if (t.item.id == "pp_onepacee" && !sourceTwo) sourceTwo = &t;
+            }
+            if (sourceOne && onePaceSourceEnabled(sourceOne->baseUrl)) {
+                title = *sourceOne;
+                found = true;
+            } else if (sourceTwo && onePaceSourceEnabled(sourceTwo->baseUrl)) {
+                title = *sourceTwo;
+                found = true;
+            } else if (sourceOne) {
+                title = *sourceOne;
+                found = true;
+            } else if (sourceTwo) {
+                title = *sourceTwo;
+                found = true;
+            }
+        }
+        id = found ? title.item.id : std::string("pp_onepace");
+    } else if (pc) {
         std::lock_guard<std::mutex> lk(pc->m);
         for (const OnePaceTitle& t : pc->items) {
             if (t.item.id == id) {
@@ -6285,12 +6372,27 @@ void App::Impl::guideOpenArc(int index) {
         title.item.id = id;
         title.item.type = "series";
         title.baseUrl = onePaceBaseUrlFor(id);
+        std::string sourceShort;
         for (const OnePaceSource& s : onePaceSources()) {
             if (s.baseUrl == title.baseUrl) {
                 title.addonName = s.label;
-                title.item.name = "One Pace - " + s.shortLabel;
+                sourceShort = s.shortLabel;
             }
         }
+        // Prefer the title name from its loaded meta (fan edits are not all called "One
+        // Pace"); "One Pace" is the fallback when no meta is loaded.
+        std::string shown = "One Pace";
+        std::shared_ptr<GuidePaceState> gs = guidePace;
+        if (gs) {
+            std::lock_guard<std::mutex> lk(gs->m);
+            for (const GuidePaceTitle& t : gs->titles) {
+                if (t.seriesId == id && !t.name.empty()) {
+                    shown = t.name;
+                    break;
+                }
+            }
+        }
+        title.item.name = sourceShort.empty() ? shown : (shown + " - " + sourceShort);
         if (title.addonName.empty()) title.addonName = "One Pace";
     }
     applog::info("guide", "open arc: " + arc.name + " (arc " + std::to_string(arc.number) + ") in " + id);
@@ -6316,7 +6418,7 @@ void App::Impl::renderGuide() {
     if (guideStatesDirty) refreshGuideStates();
     const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
     const int total = static_cast<int>(arcs.size());
-    const bool haveStates = guideStates.size() == arcs.size();
+    const bool haveStates = guideMarks.size() == arcs.size();
     const WatchGuideArc* start = watchGuideStartArc();
     const WatchGuideArc* cont = watchGuideContinueArc();
 
@@ -6429,7 +6531,7 @@ void App::Impl::renderGuide() {
         // Arc progress store: finished arcs get a green tick and tag, arcs with some
         // finished episodes an amber "In progress X/Y" tag.
         if (haveStates) {
-            const WatchGuideArcState& st = guideStates[idx];
+            const WatchGuideArcState& st = guideMarks[idx].state;
             if (st.state == WatchGuideState::Finished) {
                 const std::string tag = "Finished";
                 const int tw = 12 + 16 + 4 + ui.textWidth(tag, 14, true) + 12;

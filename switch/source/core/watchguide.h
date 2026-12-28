@@ -77,3 +77,23 @@ struct WatchGuideArcState {
 // from a One Pace title's arc list (arcProgressFor). One Pace seasons that are not story
 // arcs ("Specials", ...) are ignored. An empty list gives every arc state None.
 std::vector<WatchGuideArcState> watchGuideStates(const std::vector<ArcProgress>& onePaceArcs);
+
+// One One Pace title with its arc list (arcProgressFor), for merging guide marks.
+struct WatchGuideTitle {
+    std::string id;                 // One Pace title id ("pp_onepace", "pp_muhnpace", ...)
+    std::vector<ArcProgress> arcs;  // its arcs (seasons) with finished state
+};
+
+// Per guide arc (same order as watchGuideArcs()): the best mark across one or more One Pace
+// titles, and the title that has it (the title to open for the arc; "" when no title has
+// progress for the arc).
+struct WatchGuideArcMark {
+    WatchGuideArcState state;
+    std::string titleId;
+};
+
+// Merge the arc lists of one or more One Pace titles into per-guide-arc marks. For an arc
+// with marks in several titles: Finished beats InProgress; between two InProgress marks the
+// higher finished share wins, then more finished episodes, then the earlier title in
+// `titles`. No titles gives every arc state None and an empty titleId.
+std::vector<WatchGuideArcMark> watchGuideMarks(const std::vector<WatchGuideTitle>& titles);

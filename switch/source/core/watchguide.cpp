@@ -139,3 +139,29 @@ std::vector<WatchGuideArcState> watchGuideStates(const std::vector<ArcProgress>&
     }
     return out;
 }
+
+std::vector<WatchGuideArcMark> watchGuideMarks(const std::vector<WatchGuideTitle>& titles) {
+    std::vector<WatchGuideArcMark> out(watchGuideArcs().size());
+    // True when mark `a` beats the current best mark `b` of an arc.
+    auto better = [](const WatchGuideArcState& a, const WatchGuideArcState& b) {
+        if (a.state == WatchGuideState::None) return false;
+        if (b.state == WatchGuideState::None) return true;
+        if (a.state != b.state) return a.state == WatchGuideState::Finished;
+        if (a.state == WatchGuideState::Finished) return false;  // keep the earlier title
+        // Both in progress: higher finished share (no floating point), then more finished.
+        const long long lhs = static_cast<long long>(a.finishedEpisodes) * b.episodeCount;
+        const long long rhs = static_cast<long long>(b.finishedEpisodes) * a.episodeCount;
+        if (lhs != rhs) return lhs > rhs;
+        return a.finishedEpisodes > b.finishedEpisodes;
+    };
+    for (const WatchGuideTitle& t : titles) {
+        const std::vector<WatchGuideArcState> states = watchGuideStates(t.arcs);
+        for (size_t i = 0; i < states.size() && i < out.size(); ++i) {
+            if (better(states[i], out[i].state)) {
+                out[i].state = states[i];
+                out[i].titleId = t.id;
+            }
+        }
+    }
+    return out;
+}

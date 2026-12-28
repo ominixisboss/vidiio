@@ -287,6 +287,124 @@ static void testArcStates() {
     }
 }
 
+static WatchGuideTitle paceTitle(const std::string& id, const std::vector<ArcProgress>& arcs) {
+    WatchGuideTitle t;
+    t.id = id;
+    t.arcs = arcs;
+    return t;
+}
+
+static void testMergedMarks() {
+    std::printf("[test] merged marks across One Pace titles\n");
+    const size_t n = watchGuideArcs().size();
+    // No titles: every guide arc is None and has no title to open.
+    std::vector<WatchGuideArcMark> marks = watchGuideMarks({});
+    CHECK_EQ_INT(marks.size(), n);
+    bool none = true;
+    for (const WatchGuideArcMark& m : marks) {
+        if (m.state.state != WatchGuideState::None || m.state.episodeCount != 0 || !m.titleId.empty()) none = false;
+    }
+    CHECK(none);
+    if (marks.size() != n) return;
+
+    // One title: marks and title id as watchGuideStates gives them.
+    marks = watchGuideMarks(
+        {paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 3, 3), paceArc(2, "Orange Town", 2, 1)})});
+    CHECK(marks[0].state.state == WatchGuideState::Finished);
+    CHECK_EQ_INT(marks[0].state.finishedEpisodes, 3);
+    CHECK_EQ_INT(marks[0].state.episodeCount, 3);
+    CHECK_EQ_STR(marks[0].titleId, "pp_onepace");
+    CHECK(marks[1].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_INT(marks[1].state.finishedEpisodes, 1);
+    CHECK_EQ_INT(marks[1].state.episodeCount, 2);
+    CHECK_EQ_STR(marks[1].titleId, "pp_onepace");
+    CHECK(marks[2].state.state == WatchGuideState::None);  // Syrup Village: no progress
+    CHECK(marks[2].titleId.empty());
+
+    // Marks from every watched title: the main title has partial progress in Romance Dawn
+    // and Orange Town; Muhn Pace finished Orange Town and has partial Syrup Village.
+    const std::vector<WatchGuideTitle> two = {
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 3, 1), paceArc(2, "Orange Town", 2, 1)}),
+        paceTitle("pp_muhnpace", {paceArc(2, "Orange Town", 2, 2), paceArc(4, "Syrup Village", 3, 2)}),
+    };
+    marks = watchGuideMarks(two);
+    // Romance Dawn: only the main title has progress -> In progress 1/3, opens pp_onepace.
+    CHECK(marks[0].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_INT(marks[0].state.finishedEpisodes, 1);
+    CHECK_EQ_INT(marks[0].state.episodeCount, 3);
+    CHECK_EQ_STR(marks[0].titleId, "pp_onepace");
+    // Orange Town: main 1/2 (50 %) vs Muhn Pace 2/2 -> finished in Muhn Pace wins.
+    CHECK(marks[1].state.state == WatchGuideState::Finished);
+    CHECK_EQ_INT(marks[1].state.finishedEpisodes, 2);
+    CHECK_EQ_INT(marks[1].state.episodeCount, 2);
+    CHECK_EQ_STR(marks[1].titleId, "pp_muhnpace");
+    // Syrup Village: only Muhn Pace has progress -> In progress 2/3, opens pp_muhnpace.
+    CHECK(marks[2].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_INT(marks[2].state.finishedEpisodes, 2);
+    CHECK_EQ_INT(marks[2].state.episodeCount, 3);
+    CHECK_EQ_STR(marks[2].titleId, "pp_muhnpace");
+    // Baratie: nothing finished anywhere -> no mark, no title.
+    CHECK(marks[3].state.state == WatchGuideState::None);
+    CHECK(marks[3].titleId.empty());
+
+    // Two finished titles: the earlier title (main One Pace) is opened.
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 3, 3)}),
+        paceTitle("pp_muhnpace", {paceArc(1, "Romance Dawn", 4, 4)}),
+    });
+    CHECK(marks[0].state.state == WatchGuideState::Finished);
+    CHECK_EQ_STR(marks[0].titleId, "pp_onepace");
+    CHECK_EQ_INT(marks[0].state.episodeCount, 3);
+
+    // A finished title beats an in-progress title with a higher share.
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 3, 3)}),
+        paceTitle("pp_muhnpace", {paceArc(1, "Romance Dawn", 4, 3)}),
+    });
+    CHECK(marks[0].state.state == WatchGuideState::Finished);
+    CHECK_EQ_STR(marks[0].titleId, "pp_onepace");
+
+    // Two in-progress titles: the higher finished share wins (1/3 vs 2/4 = 50 %).
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 3, 1)}),
+        paceTitle("pp_muhnpace", {paceArc(1, "Romance Dawn", 4, 2)}),
+    });
+    CHECK(marks[0].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_STR(marks[0].titleId, "pp_muhnpace");
+    CHECK_EQ_INT(marks[0].state.finishedEpisodes, 2);
+    CHECK_EQ_INT(marks[0].state.episodeCount, 4);
+
+    // Same finished share (1/2 and 2/4): more finished episodes wins.
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 2, 1)}),
+        paceTitle("pp_muhnpace", {paceArc(1, "Romance Dawn", 4, 2)}),
+    });
+    CHECK(marks[0].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_STR(marks[0].titleId, "pp_muhnpace");
+    CHECK_EQ_INT(marks[0].state.finishedEpisodes, 2);
+    CHECK_EQ_INT(marks[0].state.episodeCount, 4);
+
+    // Same share and same count: the earlier title wins.
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {paceArc(1, "Romance Dawn", 4, 1)}),
+        paceTitle("pp_muhnpace", {paceArc(1, "Romance Dawn", 4, 1)}),
+    });
+    CHECK(marks[0].state.state == WatchGuideState::InProgress);
+    CHECK_EQ_STR(marks[0].titleId, "pp_onepace");
+    CHECK_EQ_INT(marks[0].state.finishedEpisodes, 1);
+
+    // Non-story seasons (Specials, Gaimon) in a second title do not mark a guide arc.
+    marks = watchGuideMarks({
+        paceTitle("pp_onepace", {}),
+        paceTitle("pp_onepacee", {paceArc(0, "Specials", 2, 2), paceArc(3, "Gaimon", 1, 1)}),
+    });
+    none = true;
+    for (const WatchGuideArcMark& m : marks) {
+        if (m.state.state != WatchGuideState::None || !m.titleId.empty()) none = false;
+    }
+    CHECK(none);
+}
+
 int main() {
     testTable();
     testSagas();
@@ -295,6 +413,7 @@ int main() {
     testStartAndContinue();
     testNameMatching();
     testArcStates();
+    testMergedMarks();
     std::printf("test_watchguide: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
