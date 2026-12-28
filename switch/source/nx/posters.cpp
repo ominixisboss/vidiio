@@ -146,6 +146,48 @@ void writeCacheFile(const std::string& path, int w, int h, const std::vector<uin
 
 }  // namespace
 
+SDL_Texture* makeImageTexture(SDL_Renderer* renderer, const unsigned char* data, size_t size, int w, int h,
+                              int cornerRadius) {
+    if (!renderer || !data || size == 0 || w <= 0 || h <= 0) return nullptr;
+    int sw = 0;
+    int sh = 0;
+    std::vector<uint8_t> rgba;
+    const std::string body(reinterpret_cast<const char*>(data), size);
+    if (!decodePosterImage(body, sw, sh, rgba)) return nullptr;
+    std::vector<uint8_t> scaled = posterutil::resizeRgba(rgba, sw, sh, w, h);
+    if (scaled.empty()) return nullptr;
+    if (cornerRadius > 0) {
+        // Rounded corners: 4x4 sub-samples per pixel give a soft alpha edge.
+        const int r = std::min(std::min(cornerRadius, w / 2), h / 2);
+        const float rf = static_cast<float>(r);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int inside = 0;
+                for (int sy = 0; sy < 4; ++sy) {
+                    for (int sx = 0; sx < 4; ++sx) {
+                        const float px = static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.25f;
+                        const float py = static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.25f;
+                        float dx = 0.0f;
+                        float dy = 0.0f;
+                        if (px < rf) dx = rf - px;
+                        else if (px > static_cast<float>(w) - rf) dx = px - (static_cast<float>(w) - rf);
+                        if (py < rf) dy = rf - py;
+                        else if (py > static_cast<float>(h) - rf) dy = py - (static_cast<float>(h) - rf);
+                        if (dx * dx + dy * dy <= rf * rf) ++inside;
+                    }
+                }
+                uint8_t* p = &scaled[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u];
+                p[3] = static_cast<uint8_t>((p[3] * inside + 8) / 16);
+            }
+        }
+    }
+    SDL_Texture* tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!tex) return nullptr;
+    SDL_UpdateTexture(tex, nullptr, scaled.data(), w * 4);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+
 struct PosterCache::Impl {
     struct Image {
         int w = 0;

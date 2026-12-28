@@ -165,6 +165,15 @@ inline std::vector<uint8_t> resizeRgba(const std::vector<uint8_t>& src, int sw, 
 
 }  // namespace posterutil
 
+// Decode an image from memory (JPEG or PNG, the same decoders the poster cache uses),
+// scale it to w x h and make a static SDL texture with alpha blending. cornerRadius > 0
+// rounds the corners with an alpha mask (pixels outside the rounded rect become
+// transparent), so the image sits cleanly on any background. The caller owns the texture
+// (SDL_DestroyTexture). Returns nullptr when the image cannot be decoded or the texture
+// cannot be created.
+SDL_Texture* makeImageTexture(SDL_Renderer* renderer, const unsigned char* data, size_t size, int w, int h,
+                              int cornerRadius = 0);
+
 // Non-blocking poster cache. One worker thread downloads and decodes images; the UI
 // thread asks texture() for a ready w x h texture and never waits on the network.
 // All methods must be called from the UI (main) thread.

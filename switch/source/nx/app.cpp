@@ -4,6 +4,7 @@
 
 #include "download_engine.h"
 #include "keyboard.h"
+#include "logo_anime.h"
 #include "player.h"
 #include "posters.h"
 #include "torrentstream.h"
@@ -64,6 +65,11 @@ constexpr int kRowsSources = 6;
 constexpr int kRowsSettings = 6;
 constexpr int kRowsTorrentFiles = 6;
 constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
+
+// Vidiio Anime: the embedded One Piece emblem on the boot screen and the Home header.
+constexpr int kBootLogoSize = 200;
+constexpr int kHomeLogoSize = 48;
+constexpr int kLogoRim = 5;  // accent ring around the boot emblem
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
@@ -678,6 +684,9 @@ struct App::Impl {
     SDL_Texture* videoTex = nullptr;
     int videoTexW = 0;
     int videoTexH = 0;
+    // Vidiio Anime: the embedded One Piece emblem for the boot screen and the Home header.
+    SDL_Texture* animeLogoBoot = nullptr;
+    SDL_Texture* animeLogoHome = nullptr;
     bool playerReady = false;
     bool shutDown = false;
     bool appletMode = false;  // launched from the Album (applet mode): no audio, less RAM
@@ -1034,6 +1043,7 @@ struct App::Impl {
     void drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
                             int h, const std::vector<ArcProgress>* arcs = nullptr);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
+    void loadAnimeLogo();
 
     void renderBoot();
     void renderHome();
@@ -1076,6 +1086,7 @@ bool App::Impl::init() {
     applyTheme(themeIndex);
     applog::info("ui", std::string("theme: ") + themeAt(themeIndex).id);
     posters.init(renderer);
+    if (kAnimeEdition) loadAnimeLogo();
 
     // Applet mode (Album icon) has no audio service and much less memory than application
     // mode. Playback needs application mode: hold R on a game in the Home Menu.
@@ -1176,6 +1187,14 @@ void App::Impl::shutdown() {
     joinAll();
     vidiio::downloads::shutdown();
     posters.shutdown();
+    if (animeLogoBoot) {
+        SDL_DestroyTexture(animeLogoBoot);
+        animeLogoBoot = nullptr;
+    }
+    if (animeLogoHome) {
+        SDL_DestroyTexture(animeLogoHome);
+        animeLogoHome = nullptr;
+    }
     if (videoTex) {
         SDL_DestroyTexture(videoTex);
         videoTex = nullptr;
@@ -5321,7 +5340,16 @@ void App::Impl::drawNavBar() {
 
 void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
     if (homeLogo) {
-        ui.text(kAppName, 28, 14, colors::accent, 30, true);
+        if (kAnimeEdition && animeLogoHome) {
+            // Vidiio Anime: the One Piece emblem replaces the plain text logo.
+            const int lx = 28, ly = (kHeaderH - kHomeLogoSize) / 2;
+            const int radius = static_cast<int>(kHomeLogoSize * vidiio::kAnimeLogoCorner + 0.5f);
+            ui.roundRect(lx - 2, ly - 2, kHomeLogoSize + 4, kHomeLogoSize + 4, radius + 2, colors::accent);
+            SDL_Rect dst{lx, ly, kHomeLogoSize, kHomeLogoSize};
+            SDL_RenderCopy(renderer, animeLogoHome, nullptr, &dst);
+        } else {
+            ui.text(kAppName, 28, 14, colors::accent, 30, true);
+        }
     } else {
         ui.text(fit(title, 900, 27, true), 28, 16, colors::text, 27, true);
     }
@@ -5566,9 +5594,43 @@ void App::Impl::render() {
     }
 }
 
+// Vidiio Anime: decode the embedded One Piece emblem once for the boot screen and the Home
+// header. The main NRO has no anime emblem bytes and returns at once.
+void App::Impl::loadAnimeLogo() {
+    if (!kAnimeEdition || !renderer) return;
+    size_t size = 0;
+    const unsigned char* jpeg = vidiio::animeLogoJpeg(size);
+    if (!jpeg || size == 0) {
+        applog::warn("ui", "anime logo: no embedded emblem bytes");
+        return;
+    }
+    const int bootRadius = static_cast<int>(kBootLogoSize * vidiio::kAnimeLogoCorner + 0.5f);
+    const int homeRadius = static_cast<int>(kHomeLogoSize * vidiio::kAnimeLogoCorner + 0.5f);
+    animeLogoBoot = makeImageTexture(renderer, jpeg, size, kBootLogoSize, kBootLogoSize, bootRadius);
+    animeLogoHome = makeImageTexture(renderer, jpeg, size, kHomeLogoSize, kHomeLogoSize, homeRadius);
+    if (animeLogoBoot && animeLogoHome) {
+        applog::info("ui", "anime logo ready: " + std::to_string(size) + " bytes, boot " +
+                               std::to_string(kBootLogoSize) + " px, header " + std::to_string(kHomeLogoSize) +
+                               " px");
+    } else {
+        applog::warn("ui", std::string("anime logo texture failed: ") + SDL_GetError());
+    }
+}
+
 void App::Impl::renderBoot() {
-    ui.textCenter(kAppName, kScreenW / 2, 250, colors::accent, 64, true);
-    ui.textCenter(kBootTagline, kScreenW / 2, 356, colors::textDim, 24);
+    if (kAnimeEdition && animeLogoBoot) {
+        // Vidiio Anime: the One Piece emblem replaces the plain text logo.
+        const int lx = (kScreenW - kBootLogoSize) / 2, ly = 124;
+        const int radius = static_cast<int>(kBootLogoSize * vidiio::kAnimeLogoCorner + 0.5f);
+        ui.roundRect(lx - kLogoRim, ly - kLogoRim, kBootLogoSize + 2 * kLogoRim, kBootLogoSize + 2 * kLogoRim,
+                     radius + kLogoRim, colors::accent);
+        SDL_Rect dst{lx, ly, kBootLogoSize, kBootLogoSize};
+        SDL_RenderCopy(renderer, animeLogoBoot, nullptr, &dst);
+        ui.textCenter(kBootTagline, kScreenW / 2, 366, colors::textDim, 24);
+    } else {
+        ui.textCenter(kAppName, kScreenW / 2, 250, colors::accent, 64, true);
+        ui.textCenter(kBootTagline, kScreenW / 2, 356, colors::textDim, 24);
+    }
     if (appletMode) {
         ui.textCenter("Applet mode: no sound and slow video.", kScreenW / 2, 418, colors::warn, 22, true);
         ui.textCenter("Quit, then hold R on a game to open Home Menu in full mode.", kScreenW / 2, 450,
