@@ -142,7 +142,8 @@ What it does:
   `sdmc:/switch/vidiio_anime_theme.txt` and loaded at the next start.
 - **Arc progress**: on a One Pace title every arc (the add-on's seasons: Specials, Romance Dawn, ...) shows its state. A finished episode gets a green "Watched" mark in the episode list. The season / arc selector shows a green tick and "Finished" for an arc when every episode of that arc is finished, and the meta line shows "X of Y arcs finished" (for example "3 of 33 arcs finished"). An episode counts as finished once it passes 92 % of its length (the same finish line as watch progress), at the end of file, or when the Next Arc / Up Next countdown starts. The finished episodes are saved in `sdmc:/switch/vidiio_anime_arcs.json` (up to 4000 entries, newest kept) and survive restarts.
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
-- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file).
+- **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **B** goes back, touch scrolls and selects rows, and tapping the top card jumps back to the first arc. The guide is offline data (it needs no network) and is only in `vidiio-anime.nro`.
+- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); the watch guide logs `guide: open One Piece watch guide` when it opens.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`.
 
@@ -178,6 +179,11 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Detail (series, One Pace, anime) | Up at the first episode | Move focus to the season selector (2+ seasons only) |
 | Detail season selector | Left / Right (or tap the arrows) | Switch season |
 | Detail season selector | Down or A | Move back into the episode list |
+| Anime (Vidiio Anime) | Y, or tap Watch Guide | Open the One Piece Watch Guide (top right, next to the category chips) |
+| Watch Guide | Up / Down | Move through the One Piece arcs (hold to repeat) |
+| Watch Guide | Left / Right | Jump to the first arc of the previous / next saga |
+| Watch Guide | B or Y | Back to the Anime section |
+| Watch Guide | Touch | Tap a row to select it; drag up / down to scroll; tap the top card to jump back to the first arc |
 | Detail (anime) | Left / Right | Switch between Episodes (or Find sources for an anime film) and Official links (while the season selector is focused: switch season) |
 | Detail (anime) | A | Play the episode through the stream add-ons / Find sources / Show the full official link |
 | Detail | Minus | Add or remove the title in My List (also the heart button by touch) |
@@ -344,7 +350,7 @@ AniList anime client (catalogues, search, detail with episode lists and official
 links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, search,
 add-on labels, arc names from season names and from video id prefixes, episode meta, stream
 video ids) and its bundle, the colour themes (table, standard count, lookup, settings file
-and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, arc completion, arc ends, next arc, JSON round trip), and the torrent
+and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc), and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
@@ -352,7 +358,7 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 - The Switch-only Vidiio Anime NRO (`vidiio-anime.nro`) is built for the Switch only; there
   is no Android version. Its Home shelves, Search and My List filters, its own log/theme
-  files, the 4 extra themes and the One Pace arc progress and Next Arc feature were built and host-tested, but the NRO has not been run on
+  files, the 4 extra themes, the One Pace arc progress and Next Arc feature and the One Piece watch guide were built and host-tested, but the NRO has not been run on
   real Switch hardware yet.
 - Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers (no DHT, no uTP). Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does

@@ -1,0 +1,212 @@
+// Host unit tests for the One Piece watch guide table (switch/source/core/watchguide.*).
+// Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
+#include <cstddef>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "core/watchguide.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_STR(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const std::string a_ = (actual);                                         \
+        const std::string e_ = (expected);                                       \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got:      [%s]\n    expected: [%s]\n", \
+                        __FILE__, __LINE__, #actual, a_.c_str(), e_.c_str());    \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ_INT(actual, expected)                                           \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        const long long a_ = (long long)(actual);                                \
+        const long long e_ = (long long)(expected);                              \
+        if (a_ != e_) {                                                          \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n    got: %lld, expected: %lld\n",       \
+                        __FILE__, __LINE__, #actual, a_, e_);                    \
+        }                                                                        \
+    } while (0)
+
+static void testTable() {
+    std::printf("[test] arc table\n");
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    CHECK_EQ_INT(watchGuideArcCount(), 33);
+    CHECK_EQ_INT(arcs.size(), 33);
+    if (arcs.size() != 33) return;
+
+    // Story order: numbers 1..33, every arc has a name and a saga, every range is valid
+    // and the ranges move forward through the anime.
+    bool numbering = true, names = true, ranges = true, forward = true;
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        if (arcs[i].number != static_cast<int>(i) + 1) numbering = false;
+        if (arcs[i].name.empty() || arcs[i].saga.empty()) names = false;
+        if (arcs[i].animeFrom <= 0) ranges = false;
+        if (arcs[i].animeTo != 0 && arcs[i].animeTo < arcs[i].animeFrom) ranges = false;
+        if (i > 0 && arcs[i].animeFrom < arcs[i - 1].animeFrom) forward = false;
+    }
+    CHECK(numbering);
+    CHECK(names);
+    CHECK(ranges);
+    CHECK(forward);
+
+    // Only the last arc (Elbaph) is still airing.
+    for (size_t i = 0; i + 1 < arcs.size(); ++i) {
+        ++g_checks;
+        if (arcs[i].animeTo == 0) {
+            ++g_failures;
+            std::printf("FAIL arcs[%zu] %s has no end episode\n", i, arcs[i].name.c_str());
+        }
+    }
+    CHECK_EQ_INT(arcs.back().animeTo, 0);
+
+    // Known arcs at known places.
+    CHECK_EQ_STR(arcs[0].name, "Romance Dawn");
+    CHECK_EQ_STR(arcs[5].name, "Loguetown");
+    CHECK_EQ_STR(arcs[10].name, "Arabasta");
+    CHECK_EQ_STR(arcs[13].name, "Long Ring Long Land");
+    CHECK_EQ_STR(arcs[17].name, "Thriller Bark");
+    CHECK_EQ_STR(arcs[18].name, "Sabaody Archipelago");
+    CHECK_EQ_STR(arcs[24].name, "Fish-Man Island");
+    CHECK_EQ_STR(arcs[27].name, "Zou");
+    CHECK_EQ_STR(arcs[29].name, "Reverie");
+    CHECK_EQ_STR(arcs[30].name, "Wano");
+    CHECK_EQ_STR(arcs[31].name, "Egghead");
+    CHECK_EQ_STR(arcs[32].name, "Elbaph");
+}
+
+static void testSagas() {
+    std::printf("[test] sagas\n");
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    CHECK_EQ_STR(arcs[0].saga, "East Blue");
+    CHECK_EQ_STR(arcs[6].saga, "Arabasta");
+    CHECK_EQ_STR(arcs[11].saga, "Sky Island");
+    CHECK_EQ_STR(arcs[13].saga, "Water 7");
+    CHECK_EQ_STR(arcs[17].saga, "Thriller Bark");
+    CHECK_EQ_STR(arcs[18].saga, "Summit War");
+    CHECK_EQ_STR(arcs[23].saga, "Fish-Man Island");
+    CHECK_EQ_STR(arcs[25].saga, "Dressrosa");
+    CHECK_EQ_STR(arcs[27].saga, "Whole Cake Island");
+    CHECK_EQ_STR(arcs[30].saga, "Wano Country");
+    CHECK_EQ_STR(arcs[31].saga, "Final Saga");
+    CHECK_EQ_STR(arcs[32].saga, "Final Saga");
+
+    // A saga starts exactly where the saga name changes, and at the first arc.
+    std::vector<int> starts;
+    bool matches = true;
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        const bool expected = (i == 0) || arcs[i].saga != arcs[i - 1].saga;
+        if (watchGuideIsSagaStart(i) != expected) matches = false;
+        if (expected) starts.push_back(static_cast<int>(i));
+    }
+    CHECK(matches);
+    const std::vector<int> expectedStarts = {0, 6, 11, 13, 17, 18, 23, 25, 27, 30, 31};
+    CHECK(starts == expectedStarts);
+    CHECK(watchGuideIsSagaStart(0));
+    CHECK(!watchGuideIsSagaStart(5));
+    CHECK(!watchGuideIsSagaStart(12));
+    CHECK(!watchGuideIsSagaStart(32));
+    CHECK(!watchGuideIsSagaStart(arcs.size()));
+    CHECK(!watchGuideIsSagaStart(9999));
+}
+
+static void testEpisodes() {
+    std::printf("[test] anime episode ranges\n");
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[0]), "1-4");       // Romance Dawn
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[5]), "45-53");     // Loguetown
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[10]), "92-130");   // Arabasta
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[11]), "144-152");  // Jaya
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[25]), "579-625");  // Punk Hazard
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[27]), "751-779");  // Zou
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[30]), "892-1088"); // Wano
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[31]), "1089-1155");
+    CHECK_EQ_STR(watchGuideEpisodeRange(arcs[32]), "1156-now"); // Elbaph (airing)
+    CHECK_EQ_STR(watchGuideEpisodeText(arcs[0]), "Anime episodes 1-4");
+    CHECK_EQ_STR(watchGuideEpisodeText(arcs[31]), "Anime episodes 1089-1155");
+    CHECK_EQ_STR(watchGuideEpisodeText(arcs[32]), "Anime episodes 1156-now (still airing)");
+}
+
+static void testCoverage() {
+    std::printf("[test] One Pace coverage\n");
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    // One Pace covers arcs 1-31 (Romance Dawn to Wano), Egghead (arc 32) is in progress
+    // and Elbaph (arc 33) is not covered yet. Covered arcs are a prefix.
+    size_t covered = 0;
+    for (const WatchGuideArc& a : arcs) {
+        if (a.onePace == OnePaceCoverage::Covered) ++covered;
+    }
+    CHECK_EQ_INT(covered, 31);
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        const OnePaceCoverage expected = i < 31 ? OnePaceCoverage::Covered
+                                                : (i == 31 ? OnePaceCoverage::InProgress
+                                                           : OnePaceCoverage::NotCovered);
+        ++g_checks;
+        if (arcs[i].onePace != expected) {
+            ++g_failures;
+            std::printf("FAIL arc %d (%s) has the wrong One Pace coverage\n", arcs[i].number,
+                        arcs[i].name.c_str());
+        }
+    }
+    CHECK_EQ_STR(watchGuideCoverageLabel(OnePaceCoverage::Covered), "One Pace");
+    CHECK_EQ_STR(watchGuideCoverageLabel(OnePaceCoverage::InProgress), "One Pace: in progress");
+    CHECK_EQ_STR(watchGuideCoverageLabel(OnePaceCoverage::NotCovered), "Not in One Pace");
+}
+
+static void testStartAndContinue() {
+    std::printf("[test] start and continue points\n");
+    const WatchGuideArc* start = watchGuideStartArc();
+    CHECK(start != nullptr);
+    if (start) {
+        CHECK_EQ_INT(start->number, 1);
+        CHECK_EQ_STR(start->name, "Romance Dawn");
+        CHECK_EQ_INT(start->animeFrom, 1);
+        CHECK(start->onePace == OnePaceCoverage::Covered);
+    }
+    const WatchGuideArc* cont = watchGuideContinueArc();
+    CHECK(cont != nullptr);
+    if (cont) {
+        CHECK_EQ_INT(cont->number, 32);
+        CHECK_EQ_STR(cont->name, "Egghead");
+        CHECK_EQ_INT(cont->animeFrom, 1089);
+        CHECK(cont->onePace == OnePaceCoverage::InProgress);
+    }
+    // The start arc is the first arc; the continue arc is the first arc One Pace does not
+    // fully cover, and every arc before it is covered.
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    if (start && cont) {
+        CHECK(start == &arcs.front());
+        const int contIndex = static_cast<int>(cont - arcs.data());
+        CHECK_EQ_INT(contIndex, 31);
+        bool beforeCovered = true;
+        for (int i = 0; i < contIndex; ++i) {
+            if (arcs[static_cast<size_t>(i)].onePace != OnePaceCoverage::Covered) beforeCovered = false;
+        }
+        CHECK(beforeCovered);
+    }
+}
+
+int main() {
+    testTable();
+    testSagas();
+    testEpisodes();
+    testCoverage();
+    testStartAndContinue();
+    std::printf("test_watchguide: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

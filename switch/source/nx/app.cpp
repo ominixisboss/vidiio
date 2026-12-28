@@ -25,6 +25,7 @@
 #include "core/theme.h"
 #include "core/upnext.h"
 #include "core/verifier.h"
+#include "core/watchguide.h"
 
 #include <SDL2/SDL.h>
 #include <switch.h>
@@ -76,7 +77,7 @@ constexpr float kRepeatRate = 0.09f;
 
 enum class Screen {
     Boot, Home, Movies, TvShows, Anime, Search, Library, Downloads, Addons, Settings, Detail, Sources,
-    Favorites, Player
+    Favorites, Guide, Player
 };
 
 // Top-level sections in the header tab strip (same order as the Android phone bottom bar).
@@ -154,7 +155,10 @@ enum TouchAction : int {
     TA_SubRow,
     TA_SubClose,
     TA_UpNextPlay,
-    TA_UpNextDismiss
+    TA_UpNextDismiss,
+    TA_OpenGuide,
+    TA_GuideRow,
+    TA_GuideStart
 };
 
 struct TouchTarget {
@@ -520,6 +524,7 @@ const char* screenName(Screen s) {
         case Screen::Detail: return "Detail";
         case Screen::Sources: return "Sources";
         case Screen::Favorites: return "MyList";
+        case Screen::Guide: return "Guide";
         case Screen::Player: return "Player";
     }
     return "?";
@@ -735,6 +740,10 @@ struct App::Impl {
     float favScrollAnim = 0.0f;  // eased grid scroll (fractional rows)
     int favFilter = 0;  // 0 All, 1 Movies, 2 TV Shows
     bool favChipFocus = false;
+
+    // One Piece watch guide (Vidiio Anime NRO): selected story arc and list scroll in pixels.
+    int guideSel = 0;
+    int guideScroll = 0;
 
     // Anime detail page: AniList info + a Cinemeta match in the background.
     bool detailAnime = false;
@@ -1034,6 +1043,8 @@ struct App::Impl {
                     bool touchable = true);
     void renderBrowse(int kind);
     void renderAnime();
+    void renderGuide();
+    void openGuide();
     void renderLibrary();
     void renderDownloads();
     void renderSettings();
@@ -2782,6 +2793,18 @@ void App::Impl::handleTap(float tx, float ty) {
                 hudNotice = "Up Next cancelled";
                 hudNoticeTimer = 3.0f;
                 return;
+            case TA_OpenGuide:
+                openGuide();
+                return;
+            case TA_GuideRow:
+                if (kAnimeEdition && t.a >= 0 && t.a < watchGuideArcCount()) guideSel = t.a;
+                return;
+            case TA_GuideStart:
+                if (kAnimeEdition) {
+                    guideSel = 0;
+                    guideScroll = 0;
+                }
+                return;
             default:
                 return;
         }
@@ -2981,6 +3004,11 @@ void App::Impl::applySwipe(int sx, int sy) {
             break;
         case Screen::Library:
             if (dirY != 0) moveSel(librarySel, libraryScroll, 4, dirY, kRowsLibrary);
+            break;
+        case Screen::Guide:
+            if (kAnimeEdition && dirY != 0) {
+                guideSel = std::max(0, std::min(watchGuideArcCount() - 1, guideSel + dirY));
+            }
             break;
         default:
             break;
@@ -4145,6 +4173,10 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Anime: {
+            if (kAnimeEdition && y) {
+                openGuide();
+                break;
+            }
             const int tabIdx = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
             const bool onePace = kAnimeTabs[tabIdx].onePace;
             if (!onePace && !anilistAddonEnabled()) {
@@ -4235,6 +4267,32 @@ void App::Impl::update(float dt) {
                 }
             }
             if (x) openSearchKeyboard();
+            break;
+        }
+
+        case Screen::Guide: {
+            // Vidiio Anime: the One Piece watch guide list.
+            const int count = watchGuideArcCount();
+            if (kAnimeEdition && count > 0) {
+                guideSel = std::max(0, std::min(count - 1, guideSel + stepY));
+                if (stepX != 0) {
+                    // Left/Right jump to the first arc of the previous / next saga.
+                    int i = guideSel;
+                    if (stepX < 0) {
+                        while (i > 0 && !watchGuideIsSagaStart(static_cast<size_t>(i))) --i;
+                        if (i == guideSel && i > 0) {
+                            --i;
+                            while (i > 0 && !watchGuideIsSagaStart(static_cast<size_t>(i))) --i;
+                        }
+                    } else {
+                        int j = i + 1;
+                        while (j < count && !watchGuideIsSagaStart(static_cast<size_t>(j))) ++j;
+                        if (j < count) i = j;
+                    }
+                    guideSel = std::max(0, std::min(count - 1, i));
+                }
+            }
+            if (b || y) screen = Screen::Anime;
             break;
         }
 
@@ -5181,6 +5239,7 @@ int App::Impl::activeTabIndex() const {
     Screen s = screen;
     if (s == Screen::Detail) s = detailReturn;
     else if (s == Screen::Sources) s = sourcesReturn == Screen::Detail ? detailReturn : sourcesReturn;
+    else if (s == Screen::Guide) s = Screen::Anime;
     else if (s == Screen::Downloads || s == Screen::Addons || s == Screen::Settings || s == Screen::Favorites) {
         s = Screen::Library;
     }
@@ -5485,6 +5544,9 @@ void App::Impl::render() {
         case Screen::Detail: renderDetail(); break;
         case Screen::Sources: renderSources(); break;
         case Screen::Favorites: renderFavorites(); break;
+        case Screen::Guide:
+            if (kAnimeEdition) renderGuide();
+            break;
         default: break;
     }
     if (hudNoticeTimer > 0.0f && !hudNotice.empty()) {
@@ -5775,17 +5837,26 @@ void App::Impl::renderAnime() {
     drawHeader("Anime", false);
     const int tab = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
     const bool onePace = kAnimeTabs[tab].onePace;
+    // Vidiio Anime: the "Watch Guide" button opens the One Piece watch guide (touch, or Y).
+    const std::string guideHint = kAnimeEdition ? "Y Guide   " : "";
+    if (kAnimeEdition) {
+        const int gw = 156, gx = kScreenW - 28 - gw, gy = 76, gh = 32;
+        ui.roundRect(gx, gy, gw, gh, 16, colors::panelHi);
+        ui.roundRect(gx, gy, 5, gh, 2, colors::accent);
+        ui.textCenter("Watch Guide", gx + gw / 2 + 2, gy + 6, colors::text, 16, true);
+        registerTouch(gx, gy, gw, gh, TA_OpenGuide);
+    }
     if (!onePace && !anilistAddonEnabled()) {
         ui.textCenter("The AniList add-on is off.", kScreenW / 2, 310, colors::warn, 26);
         ui.textCenter("Turn it on in Library > Add-ons to browse anime.", kScreenW / 2, 354, colors::textDim, 20);
-        drawHint("LB/RB Sections   Plus Quit");
+        drawHint(guideHint + "LB/RB Sections   Plus Quit");
         return;
     }
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(kAnimeTabCount));
     for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(kAnimeTabs[i].label);
     drawChips(labels, tab, 76, animeChipFocus, TA_AnimeTab);
-    const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
+    const std::string listHint = guideHint + "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
     if (onePace) {
         // One Pace section: titles of the two bundled One Pace addons.
@@ -5806,7 +5877,7 @@ void App::Impl::renderAnime() {
             if (!pc->error.empty()) {
                 ui.textCenter(fit(pc->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
                 ui.textCenter("Press A to try again", kScreenW / 2, 354, colors::textDim, 20);
-                drawHint("A Retry   Left/Right Category   B Back   X Search");
+                drawHint(guideHint + "A Retry   Left/Right Category   B Back   X Search");
                 return;
             }
             if (pc->items.empty()) {
@@ -5826,7 +5897,7 @@ void App::Impl::renderAnime() {
         animeSel = sel;
         animeScroll = scroll;
         animeScrollAnim = anim;
-        drawHint("A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
+        drawHint(guideHint + "A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
         return;
     }
 
@@ -5845,7 +5916,7 @@ void App::Impl::renderAnime() {
     if (!st->error.empty()) {
         ui.textCenter(fit(st->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
         ui.textCenter("Press A to try again", kScreenW / 2, 354, colors::textDim, 20);
-        drawHint("A Retry   Left/Right Category   B Back   X Search");
+        drawHint(guideHint + "A Retry   Left/Right Category   B Back   X Search");
         return;
     }
     if (st->items.empty()) {
@@ -5866,7 +5937,160 @@ void App::Impl::renderAnime() {
     animeSel = sel;
     animeScroll = scroll;
     animeScrollAnim = anim;
-    drawHint("A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
+    drawHint(guideHint + "A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
+}
+
+// Vidiio Anime: open / draw the One Piece watch guide (arcs in order, One Pace coverage,
+// and where to start watching).
+void App::Impl::openGuide() {
+    if (!kAnimeEdition) return;
+    applog::info("guide", "open One Piece watch guide: " + std::to_string(watchGuideArcCount()) + " arcs");
+    if (screen != Screen::Guide) {
+        guideSel = 0;
+        guideScroll = 0;
+    }
+    screen = Screen::Guide;
+}
+
+void App::Impl::renderGuide() {
+    drawHeader("One Piece Watch Guide", false);
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    const int total = static_cast<int>(arcs.size());
+    const WatchGuideArc* start = watchGuideStartArc();
+    const WatchGuideArc* cont = watchGuideContinueArc();
+
+    // "Start here" card: the first arc to watch and where One Pace viewers continue.
+    const int cardX = 28, cardY = 72, cardW = kScreenW - 56, cardH = 140;
+    ui.roundRect(cardX, cardY, cardW, cardH, 16, colors::panel);
+    ui.roundRect(cardX, cardY, 6, cardH, 3, colors::accent);
+    ui.text("START HERE", cardX + 26, cardY + 12, colors::accent, 15, true);
+    const std::string startTitle =
+        start ? (start->name + " (arc " + std::to_string(start->number) + ")") : std::string("One Piece");
+    ui.text(fit(startTitle, 500, 24, true), cardX + 26, cardY + 32, colors::text, 24, true);
+    ui.text(fit("Watch One Pace episode 1, or anime episode 1 for the full show.", cardW - 52, 16, false),
+            cardX + 26, cardY + 66, colors::text, 16);
+    // Coverage summary and the continue point, built from the table so they stay in sync.
+    int coveredCount = 0;
+    std::string inProgress;
+    for (const WatchGuideArc& a : arcs) {
+        if (a.onePace == OnePaceCoverage::Covered) {
+            ++coveredCount;
+        } else if (a.onePace == OnePaceCoverage::InProgress) {
+            if (!inProgress.empty()) inProgress += ", ";
+            inProgress += a.name;
+        }
+    }
+    std::string covLine = "One Pace coverage is not listed yet.";
+    if (coveredCount > 0 && coveredCount <= total) {
+        covLine = "One Pace covers arcs 1-" + std::to_string(coveredCount) + " (" + arcs.front().name + " to " +
+                  arcs[static_cast<size_t>(coveredCount - 1)].name + ").";
+        if (!inProgress.empty()) covLine += " " + inProgress + " is still in progress.";
+    }
+    ui.text(fit(covLine, cardW - 52, 16, false), cardX + 26, cardY + 90, colors::textDim, 16);
+    std::string contLine = "One Pace covers every arc.";
+    if (cont) {
+        contLine = "When One Pace ends, continue in the full anime at " + cont->name + " (arc " +
+                   std::to_string(cont->number) + "), episode " + std::to_string(cont->animeFrom) + ".";
+        if (total > 0) {
+            const WatchGuideArc& lastArc = arcs.back();
+            if (lastArc.onePace == OnePaceCoverage::NotCovered) {
+                contLine += " " + lastArc.name + " (arc " + std::to_string(lastArc.number) +
+                            ") starts at episode " + std::to_string(lastArc.animeFrom) + ".";
+            }
+        }
+    }
+    ui.text(fit(contLine, cardW - 52, 16, false), cardX + 26, cardY + 114, colors::textDim, 16);
+
+    // Arc list: saga headers and arc rows, scrolled in pixels to keep the selected arc in view.
+    const int listX = 28, listW = kScreenW - 56;
+    const int listTop = 220, listH = kContentBottom - listTop;
+    const int rowH = 50, rowGap = 6, headerH = 30;
+    if (total <= 0) {
+        drawHint("B Back   Plus Quit");
+        return;
+    }
+    guideSel = std::max(0, std::min(total - 1, guideSel));
+    std::vector<int> topRel(static_cast<size_t>(total), 0);
+    std::vector<int> rowRel(static_cast<size_t>(total), 0);
+    int y = 0;
+    for (int i = 0; i < total; ++i) {
+        topRel[static_cast<size_t>(i)] = y;
+        if (watchGuideIsSagaStart(static_cast<size_t>(i))) y += headerH;
+        rowRel[static_cast<size_t>(i)] = y;
+        y += rowH + rowGap;
+    }
+    const int totalH = std::max(0, y - rowGap);
+    int scroll = guideScroll;
+    const size_t selIdx = static_cast<size_t>(guideSel);
+    if (topRel[selIdx] - scroll < 0) scroll = topRel[selIdx];
+    if (rowRel[selIdx] + rowH - scroll > listH) scroll = rowRel[selIdx] + rowH - listH;
+    scroll = std::max(0, std::min(scroll, std::max(0, totalH - listH)));
+    guideScroll = scroll;
+
+    SDL_Rect clip{0, listTop - 4, kScreenW, listH + 4};
+    SDL_RenderSetClipRect(renderer, &clip);
+    for (int i = 0; i < total; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        if (rowRel[idx] + rowH - scroll < 0) continue;
+        if (topRel[idx] - scroll > listH) break;
+        const WatchGuideArc& arc = arcs[idx];
+        if (watchGuideIsSagaStart(idx)) {
+            const int hy = listTop + topRel[idx] - scroll;
+            const std::string saga = strutil::toUpper(arc.saga);
+            ui.text(saga, listX + 8, hy + 5, colors::accent, 15, true);
+            const int tw = ui.textWidth(saga, 15, true);
+            ui.rect(listX + 16 + tw, hy + 14, listW - tw - 32, 1, colors::line);
+        }
+        const int ry = listTop + rowRel[idx] - scroll;
+        const bool selected = (i == guideSel);
+        ui.roundRect(listX, ry, listW, rowH, 12, selected ? colors::panelHi : colors::row);
+        if (selected) ui.roundRect(listX, ry, 6, rowH, 3, colors::accent);
+        char num[8];
+        std::snprintf(num, sizeof(num), "%02d", arc.number);
+        ui.text(num, listX + 22, ry + 13, selected ? colors::accent : colors::textDim, 20, true);
+        // Right side, from the right edge: coverage pill, then where-to-watch markers.
+        int bx = listX + listW - 16;
+        const std::string covLabel = watchGuideCoverageLabel(arc.onePace);
+        SDL_Color covBg{58, 58, 62, 255};
+        SDL_Color covFg = colors::textDim;
+        if (arc.onePace == OnePaceCoverage::Covered) {
+            covBg = withAlpha(colors::good, 40);
+            covFg = colors::good;
+        } else if (arc.onePace == OnePaceCoverage::InProgress) {
+            covBg = withAlpha(colors::warn, 40);
+            covFg = colors::warn;
+        }
+        const int covW = ui.textWidth(covLabel, 14, true) + 24;
+        bx -= covW;
+        ui.roundRect(bx, ry + 13, covW, 24, 12, covBg);
+        ui.text(covLabel, bx + 12, ry + 16, covFg, 14, true);
+        bx -= 8;
+        if (start && arc.number == start->number) {
+            const std::string tag = "START HERE";
+            const int tw = ui.textWidth(tag, 13, true) + 22;
+            bx -= tw;
+            ui.roundRect(bx, ry + 13, tw, 24, 12, colors::accent);
+            ui.text(tag, bx + 11, ry + 17, colors::onAccent, 13, true);
+            bx -= 8;
+        } else if (cont && arc.number == cont->number) {
+            const std::string tag = "CONTINUE HERE";
+            const int tw = ui.textWidth(tag, 13, true) + 22;
+            bx -= tw;
+            ui.roundRect(bx, ry + 13, tw, 24, 12, colors::accentSoft);
+            ui.text(tag, bx + 11, ry + 17, colors::accent, 13, true);
+            bx -= 8;
+        }
+        const int nameX = listX + 76;
+        const int nameW = std::max(80, bx - nameX - 8);
+        ui.text(fit(arc.name, nameW, 20, true), nameX, ry + 5, colors::text, 20, selected);
+        ui.text(fit(watchGuideEpisodeText(arc), nameW, 15, false), nameX, ry + 29, colors::textDim, 15);
+        registerTouch(listX, ry, listW, rowH, TA_GuideRow, i);
+    }
+    SDL_RenderSetClipRect(renderer, nullptr);
+
+    // Tapping the card jumps back to the first arc (where to start).
+    registerTouch(cardX, cardY, cardW, cardH, TA_GuideStart);
+    drawHint("Up/Down Scroll   Left/Right Saga   B Back   Plus Quit");
 }
 
 void App::Impl::renderLibrary() {
