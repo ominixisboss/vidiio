@@ -149,10 +149,31 @@ endif
 #---------------------------------------------------------------------------------
 all: $(BUILD)
 
+# Vidiio Anime emblem: source/nx/logo_anime.cpp embeds icon_anime.jpg as the boot screen and
+# Home header emblem (see source/nx/logo_anime.h). It is regenerated from the icon with
+# scripts/embed-anime-logo.sh (od + awk only, so it runs in the devkitPro containers and in
+# Git Bash on Windows), so the bytes inside the NRO cannot drift from the icon.
+ANIME_LOGO_JPG :=  icon_anime.jpg
+ANIME_LOGO_CPP :=  source/nx/logo_anime.cpp
+ANIME_LOGO_SH  :=  scripts/embed-anime-logo.sh
+
+# File rule for direct and incremental builds: the generated file depends on the icon and
+# on the generator script.
+$(ANIME_LOGO_CPP): $(ANIME_LOGO_JPG) $(ANIME_LOGO_SH)
+	@sh $(ANIME_LOGO_SH) "$(ANIME_LOGO_JPG)" "$(ANIME_LOGO_CPP)"
+
+# The anime build always checks the emblem first: a fresh "git checkout" gives the icon and
+# the generated file the same timestamp, so the date check above cannot see an icon change
+# on its own. The script compares the content and only rewrites the file when it differs.
+.PHONY: anime-logo
+anime-logo:
+	@sh $(ANIME_LOGO_SH) "$(ANIME_LOGO_JPG)" "$(ANIME_LOGO_CPP)"
+
 # Switch-only anime edition: the same sources with -DVIDIIO_ANIME_EDITION=1
 # (Home with One Pace/Trending/Popular shelves, Anime section, anime + One Pace search,
-# 4 extra themes) -> vidiio-anime.nro.
-anime:
+# 4 extra themes) -> vidiio-anime.nro. The emblem check above refreshes the embedded
+# logo_anime.cpp from icon_anime.jpg before the sub-make compiles it.
+anime: anime-logo
 	@$(MAKE) --no-print-directory TARGET=vidiio-anime BUILD=build-anime \
 		APP_TITLE="Vidiio Anime" ICON=icon_anime.jpg DEFINES="-DVIDIIO_ANIME_EDITION=1"
 

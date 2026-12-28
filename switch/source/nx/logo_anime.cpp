@@ -1,7 +1,8 @@
 // Embedded Vidiio Anime emblem (switch/icon_anime.jpg, 256x256 JPEG) for the boot screen
-// and the Home header. GENERATED FILE: do not edit the byte table by hand. Run
-//   node switch/scripts/embed-anime-logo.js
-// after changing switch/icon_anime.jpg.
+// and the Home header. GENERATED FILE: do not edit the byte table by hand. The Makefile
+// "anime" target regenerates it from switch/icon_anime.jpg through
+// switch/scripts/embed-anime-logo.sh whenever the icon changes (manual run:
+//   sh switch/scripts/embed-anime-logo.sh).
 #include "logo_anime.h"
 
 #ifdef VIDIIO_ANIME_EDITION
