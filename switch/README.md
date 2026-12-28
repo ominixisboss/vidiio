@@ -79,20 +79,31 @@ What it does:
   addons and the two One Pace addons (Source One (Official) and Source Two (Fan Made)).
 - **Check every source** before you pick it: each direct link is probed for a media
   response, and results are sorted like the Android app: working direct links first, then
-  torrents, then unverified, then dead. Direct links that report a size over 4 GB are left
-  out: the Switch player cannot play them. A link that turns out to be a web page or a
-  broken playlist (for example Moviezz HubCloud pages, which lead to ZIP downloads) is
-  marked dead, and pressing A on it shows a notice instead of opening the player.
+  torrents, then unverified, then dead. The first bytes decide what a link is, not its
+  URL suffix or Content-Type: MP4/MOV, MKV/WebM, AVI, FLV, MPEG-TS, MPEG-PS, Ogg, ASF/WMV
+  and MP3 are recognised by their magic bytes, HLS playlists by their `#EXTM3U` header
+  (even with no `.m3u8` in the URL), and DASH manifests (`<MPD`) are listed as unverified
+  "DASH". A host that refuses a Range request (HTTP 400/416/501) is asked again without
+  it. Direct links that report a size over 4 GB are left out: the Switch player cannot
+  play them. Links that are web pages, HTML/JSON/XML, archives (ZIP, RAR, 7z, gzip),
+  pictures, PDFs (for example Moviezz HubCloud pages, which lead to ZIP downloads) or a
+  broken playlist are marked dead with a reason, and pressing A on one shows a notice
+  instead of opening the player.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
   Proxy headers from add-ons (User-Agent, Referer, ...) reach mpv with commas escaped, so
   browser User-Agent and Accept values that contain commas stay intact (Moviezz HLS links
   need this).
   The player uses FFmpeg's demuxers and decoders, so MKV, MP4, AVI, MOV, MPEG-TS, FLV,
-  WMV and other FFmpeg formats load and play. If a stream loads but shows no picture
-  (15 seconds for a direct link, 45 seconds for a torrent stream), the player logs it and
-  retries the same position with software decoding. If there still is no picture after 60
-  more seconds, it shows a clear error instead of a black screen.
+  WMV and other FFmpeg formats load and play whatever the file is called. If a stream loads
+  with no video track (an audio-only link), it fails after 5 seconds with a clear message
+  instead of a black screen. If a stream loads but shows no picture (15 seconds for a
+  direct link, 45 seconds for a torrent stream), the player logs it and retries the same
+  position with software decoding. If there still is no picture after 60 more seconds, it
+  shows a clear error instead of a black screen. When a stream fails to load or fails while
+  playing (network error, bad file, unsupported codec, dead torrent), the app switches to
+  the next working direct source, up to 3 times, before it stops on the error card; the
+  Sources selection follows the stream being tried.
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to

@@ -1,7 +1,9 @@
 package com.ominix.vidiio.ui.player
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
@@ -16,8 +18,14 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.ui.AspectRatioFrameLayout
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import com.ominix.vidiio.VidiioApplication
 import com.ominix.vidiio.data.model.StreamSource
 import com.ominix.vidiio.data.model.subtitles.SubtitleTrack
@@ -32,6 +40,7 @@ import com.ominix.vidiio.data.repository.MovieRepository
 import com.ominix.vidiio.data.repository.SettingsRepository
 import com.ominix.vidiio.data.repository.SourceHealth
 import com.ominix.vidiio.data.repository.SourceStatus
+import com.ominix.vidiio.data.repository.SourceVerifier
 import com.ominix.vidiio.data.repository.SubtitleEdge
 import com.ominix.vidiio.data.repository.SubtitleStyle
 import com.ominix.vidiio.data.repository.WatchProgressRepository
@@ -106,7 +115,7 @@ data class PlayerUiState(
     val isVlcActive: Boolean = false,
 ) {
     val isEmbed: Boolean
-        get() = selectedSource?.url?.let { it.contains("embed") || it.contains("vidsrc") } == true
+        get() = selectedSource?.url?.let { SourceVerifier.isEmbed(it) } == true
 
     val isMagnet: Boolean
         get() = selectedSource?.url?.startsWith("magnet:") == true
@@ -314,6 +323,18 @@ class PlayerViewModel(
 
     private val dataSourceFactory = DefaultDataSource.Factory(application, httpDataSourceFactory)
 
+    /** NextLib decoder switching: hardware then software MediaCodec, then bundled FFmpeg. */
+    private val decoderManager = DecoderManager()
+
+    /** FFmpeg container extraction fallback for files Media3's own extractors cannot open. */
+    private val ffmpegSourceFactory = FfmpegMediaSourceFactory(dataSourceFactory)
+
+    /** Playback modes already tried for each source URL on this player. */
+    private val triedPlaybackModes = mutableMapOf<String, MutableSet<PlaybackMode>>()
+
+    /** True while the current media item is opened through FFmpeg container extraction. */
+    private var ffmpegExtractionActive = false
+
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             val current = _state.value.selectedSource
@@ -348,6 +369,28 @@ class PlayerViewModel(
                     )
                 }
                 return
+            }
+
+            // A container or manifest that did not parse can be another format than the URL
+            // or the probe suggested: an HLS link with no .m3u8, a playlist URL that is really a
+            // file, or an AVI/ASF/WMV/FLV file Media3's own extractors cannot open. Try the
+            // same link the other ways before marking it dead and moving to the next source.
+            if (current != null && currentUrl != null && isContainerError(error.errorCode) &&
+                !current.url.startsWith("magnet:")
+            ) {
+                val health = session.sourceHealth.value[currentUrl]
+                val tried = triedPlaybackModes.getOrPut(currentUrl) { mutableSetOf() }
+                val nextMode = playbackModesToTry(current, health).firstOrNull { it !in tried }
+                if (nextMode != null) {
+                    val at = player.currentPosition
+                    android.util.Log.i(
+                        "PlayerViewModel",
+                        "Container error ${error.errorCode} on ${current.url}: retrying as $nextMode"
+                    )
+                    _state.update { it.copy(isBuffering = true, errorMessage = null) }
+                    preparePlayback(current, nextMode, if (at > 0L) at else C.TIME_UNSET)
+                    return
+                }
             }
 
             // Mark the failed stream as dead in health state
@@ -473,22 +516,33 @@ class PlayerViewModel(
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
 
-        if ((application as VidiioApplication).assNativeStyling) {
+        // Only the audio/video decoders come from NextLib (FFmpeg): device MediaCodec decoders
+        // stay first and FFmpeg takes over when the device has no working decoder for the
+        // format (AC3, EAC3, DTS, TrueHD, HEVC/AV1 on older sticks, and so on). The text
+        // renderers stay Media3's own so the ass-media subtitle path behaves exactly as before.
+        val renderersFactory = VidiioRenderersFactory(application).setDecoderManager(decoderManager)
+        val built = if ((application as VidiioApplication).assNativeStyling) {
             // buildWithAssSupport installs a libass-backed ASS/SSA subtitle renderer
             // (styled positioning/fonts/colours). CUES mode pre-renders to bitmap cues the
             // existing SubtitleView draws — no extra overlay view to wire up.
             builder.buildWithAssSupport(
                 context = application,
                 renderType = AssRenderType.CUES,
-                dataSourceFactory = dataSourceFactory
+                dataSourceFactory = dataSourceFactory,
+                renderersFactory = renderersFactory
             )
         } else {
             // Without libass, media3's own SSA decoder emits ordinary text cues, which
             // SubtitleView can restyle. That is the whole point of the setting: bitmaps
             // cannot be restyled, so keeping ASS styling and applying your own are
             // mutually exclusive.
-            builder.build()
+            builder.setRenderersFactory(renderersFactory).build()
         }
+        // Attach on the player's application thread; if NextLib cannot attach, the player
+        // still plays with the system decoders and MediaCodec's own decoder fallback.
+        runCatching { decoderManager.attach(built) }
+            .onFailure { android.util.Log.w("PlayerViewModel", "decoder switching not attached", it) }
+        built
     }
 
     private var notchSafeSeeded = false
@@ -720,49 +774,80 @@ class PlayerViewModel(
 
     /** Starts playback of a directly playable URL. */
     fun startPlayback(source: StreamSource) {
+        triedPlaybackModes.remove(source.url)
+        val health = sourceHealth.value[source.url]
+        preparePlayback(source, initialPlaybackMode(source, health), C.TIME_UNSET)
+    }
+
+    /**
+     * Opens [source] in ExoPlayer the way [mode] says.
+     *
+     * AUTO and the playlist modes go through Media3's media source factory (with ass-media's
+     * subtitle support). FFMPEG uses NextLib's libavformat extractor, which opens containers
+     * Media3 cannot (AVI, ASF/WMV, FLV variants, broken MPEG-PS) and feeds the same decoders.
+     */
+    private fun preparePlayback(source: StreamSource, mode: PlaybackMode, startPositionMs: Long) {
         player.stop()
         player.clearMediaItems()
 
         // Many streaming hosts 403 without the scraper's Referer/Origin/UA headers.
-        // ExoPlayer carries these on the HTTP data source, not the MediaItem.
-        val requestHeaders = buildMap {
-            put(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
-            source.headers?.let { putAll(it) }
+        // ExoPlayer carries these on the HTTP data source, not the MediaItem. Names are merged
+        // ignoring case so a source "user-agent" replaces the default instead of doubling it.
+        httpDataSourceFactory.setDefaultRequestProperties(buildRequestHeaders(source.headers))
+
+        val health = sourceHealth.value[source.url]
+        val kind = when (mode) {
+            PlaybackMode.HLS -> StreamKind.HLS
+            PlaybackMode.DASH -> StreamKind.DASH
+            PlaybackMode.FFMPEG -> StreamKind.PROGRESSIVE
+            PlaybackMode.AUTO -> detectStreamKind(source, health)
         }
-        httpDataSourceFactory.setDefaultRequestProperties(requestHeaders)
+        val mimeType = when (kind) {
+            StreamKind.HLS -> MimeTypes.APPLICATION_M3U8
+            StreamKind.DASH -> MimeTypes.APPLICATION_MPD
+            StreamKind.PROGRESSIVE -> null
+        }
+        // What this attempt counts as for the retry list: AUTO resolves to HLS/DASH for those
+        // links, so a later retry does not repeat the same try.
+        val triedAs = when (mode) {
+            PlaybackMode.AUTO -> when (kind) {
+                StreamKind.HLS -> PlaybackMode.HLS
+                StreamKind.DASH -> PlaybackMode.DASH
+                StreamKind.PROGRESSIVE -> PlaybackMode.AUTO
+            }
+            else -> mode
+        }
+        triedPlaybackModes.getOrPut(source.url) { mutableSetOf() } += triedAs
 
         val mediaItem = MediaItem.Builder()
             .setUri(source.url)
-            .setMimeType(streamMimeType(source))
+            .setMimeType(mimeType)
             .build()
-
+        ffmpegExtractionActive = mode == PlaybackMode.FFMPEG
         // C.TIME_UNSET, not 0: a live HLS feed usually carries a DVR window, and position 0 is
         // its oldest segment - minutes behind the live edge. TIME_UNSET starts at the default
         // position, which for a live window is the edge.
-        player.setMediaItem(mediaItem, C.TIME_UNSET)
+        applyMediaItem(mediaItem, startPositionMs)
         _state.update { it.copy(isLive = source.isLive, errorMessage = null) }
         player.prepare()
         player.play()
     }
 
-    /**
-     * The container to open [source] as, when its URL says so.
-     *
-     * ExoPlayer infers HLS and DASH from a plain ".m3u8"/".mpd" path, but not when the URL
-     * carries a token, a query string or no extension at all - the shape most IPTV panels hand
-     * out - and a live feed opened as a progressive file simply fails. So only HLS needs help,
-     * and the source already knows whether it is HLS.
-     */
-    private fun streamMimeType(source: StreamSource): String? =
-        if (source.isM3u8 || source.url.contains("m3u8", ignoreCase = true)) {
-            MimeTypes.APPLICATION_M3U8
+    /** Hands a MediaItem to the player through the factory that matches the current mode. */
+    private fun applyMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+        if (ffmpegExtractionActive) {
+            player.setMediaSource(ffmpegSourceFactory.createMediaSource(mediaItem), startPositionMs)
         } else {
-            null
+            player.setMediaItem(mediaItem, startPositionMs)
         }
+    }
+
+    /** True for errors that mean "this container or manifest could not be parsed". */
+    private fun isContainerError(code: Int): Boolean =
+        code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+            code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
 
     // ── Transport ────────────────────────────────────────────────────────────
 
@@ -830,7 +915,9 @@ class PlayerViewModel(
         val updatedItem = currentMediaItem.buildUpon()
             .setSubtitleConfigurations(listOf(subConfig))
             .build()
-        player.setMediaItem(updatedItem, player.currentPosition)
+        // Same source factory as the playing stream: an FFmpeg-extracted stream cannot be
+        // reopened by Media3's default extractors.
+        applyMediaItem(updatedItem, player.currentPosition)
     }
 
     /**
@@ -1024,6 +1111,7 @@ class PlayerViewModel(
         super.onCleared()
         runCatching { session.saveWatchProgress(player.currentPosition, player.duration) }
         pollJob?.cancel()
+        runCatching { decoderManager.detach() }
         player.removeListener(playerListener)
         player.stop()
         player.release()
@@ -1054,3 +1142,24 @@ private const val LIVE_RETRY_LIMIT = 3
 
 /** Wait before each live retry; multiplied by the attempt number so a dead feed backs off. */
 private const val LIVE_RETRY_DELAY_MS = 1_500L
+
+/**
+ * NextRenderersFactory with Media3's own text renderer kept in place.
+ *
+ * NextLib's factory replaces Media3's TextRenderer with its own subtitle renderers; Vidiio
+ * uses ass-media for subtitles, so only its audio/video FFmpeg decoders are wanted here.
+ * DecoderManager (attached by this view model) switches from MediaCodec to FFmpeg when the
+ * device has no working decoder for a track.
+ */
+@UnstableApi
+private class VidiioRenderersFactory(context: Context) : NextRenderersFactory(context) {
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        out.add(TextRenderer(output, outputLooper))
+    }
+}

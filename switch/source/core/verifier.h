@@ -7,21 +7,31 @@
 #include <functional>
 #include <vector>
 
-// Pure decision on what one probe saw. code 200..206 means a response arrived; the body
-// prefix decides whether it is really media (HLS starts with #EXTM3U, HTML/JSON is a page).
+// Pure decision on what one probe saw. code 200..206 means a response arrived; the first
+// bytes decide what the link is: HLS starts with #EXTM3U (even without a .m3u8 URL or an
+// mpegurl Content-Type), DASH is an <MPD / dash+xml manifest (UNKNOWN "DASH" on Switch),
+// media containers (MP4/MOV, MKV/WebM, AVI, FLV, MPEG-TS, MPEG-PS, Ogg, ASF/WMV, MP3) are
+// recognised by magic bytes, and HTML/JSON/XML pages, archives (ZIP, RAR, 7z, gzip),
+// pictures and PDFs are DEAD "Not a video" whatever the URL suffix or Content-Type says.
 SourceHealth judgeResponse(int code,
                            const std::string& contentType,
                            const std::string& bodyPrefix,
                            bool looksLikeHls);
 
 // Inconclusive results worth one more try: "Slow", "Busy", or an empty-note UNKNOWN.
-// HTTP 401/403 and "Web player" are stable answers and are not retried.
+// HTTP 401/403, "Web player" and "DASH" are stable answers and are not retried.
 bool shouldRetry(const SourceHealth& health);
 
 bool isTorrentUrl(const std::string& url);
 
 // Torrents are judged by seeders: -1 unknown -> UNKNOWN "Torrent"; 0 -> DEAD; >0 -> WORKING.
 SourceHealth judgeTorrent(int seeders);
+
+// First direct link in list order that is WORKING, not a torrent / magnet, not a web page or
+// broken playlist, and not in triedUrls; -1 when none is left. Used by the player's
+// automatic switch to the next source when a stream fails to load or play.
+int nextWorkingDirectIndex(const std::vector<StreamSource>& sources,
+                           const std::vector<std::string>& triedUrls);
 
 // Sort in place: WORKING, CHECKING, UNKNOWN, DEAD; direct links before torrents;
 // higher quality first; lower latency first.

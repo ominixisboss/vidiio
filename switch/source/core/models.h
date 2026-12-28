@@ -42,6 +42,8 @@ struct SourceHealth {
     SourceStatus status = SourceStatus::UNKNOWN;
     long latencyMs = -1;  // time to first byte, for verified direct links
     std::string note;     // short reason: "481 ms", "HTTP 403", "Not a video", ...
+    bool isHls = false;   // bytes or Content-Type say this link is an HLS playlist
+    bool isDash = false;  // bytes or Content-Type say this link is a DASH manifest
 
     static SourceHealth checking() {
         SourceHealth h;

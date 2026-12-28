@@ -910,6 +910,10 @@ struct App::Impl {
     bool animeAutoTrying = false;            // Vidiio Anime: auto-play is loading / testing a stream
     bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
     std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
+    // Auto-switch to the next working direct source when a stream fails in the player.
+    std::string playingSourceUrl;                // stream the player is playing (or trying)
+    std::vector<std::string> playFailoverTried;  // URLs already tried since the last manual pick
+    int playFailoverCount = 0;                   // automatic switches since the last manual pick
 
     std::string playerTitle;
     std::string playerSub;
@@ -1101,6 +1105,8 @@ struct App::Impl {
     void applyPlayerLanguageMode();
     bool tryNextAutoStream();
     void autoPlayGiveUp(const std::string& notice);
+    bool tryNextSourceAfterError();
+    void resetPlayFailover();
 
     // Favorites, Continue Watching removal and home shelves.
     void saveFavoritesNow();
@@ -2245,6 +2251,8 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     animeAutoTrying = false;
     animeAutoAudioChecked = false;
     animeAutoTried.clear();
+    playingSourceUrl.clear();
+    resetPlayFailover();
     const bool animeSort = kAnimeEdition;
     const AnimeAudio audioPref = animePrefs.audio;
 
@@ -3181,6 +3189,7 @@ void App::Impl::handleTap(float tx, float ty) {
                         animeAutoTrying = false;
                         animeAutoTried.clear();
                     }
+                    resetPlayFailover();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -3563,6 +3572,7 @@ void App::Impl::beginPlay(const StreamSource& src) {
                                             : std::string()));
     stopTorrent();
     playerReturn = Screen::Sources;
+    playingSourceUrl = src.url;
     animeAutoAudioChecked = false;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
@@ -3663,6 +3673,56 @@ void App::Impl::autoPlayGiveUp(const std::string& notice) {
 #else
     (void)notice;
 #endif
+}
+
+// Start a fresh failure-failover session: the next stream the viewer picks may auto-switch.
+void App::Impl::resetPlayFailover() {
+    playFailoverTried.clear();
+    playFailoverCount = 0;
+}
+
+// The current stream failed in the player (network, bad container, unsupported codec, no
+// video track, dead torrent). Switch to the next working direct source instead of stopping
+// on an error card. Returns false when no candidate is left (then the card is shown).
+bool App::Impl::tryNextSourceAfterError() {
+    constexpr int kMaxFailoverTries = 3;
+    if (playFailoverCount >= kMaxFailoverTries) return false;
+    if (playingSourceUrl.empty()) return false;
+    if (playFailoverTried.empty() || playFailoverTried.back() != playingSourceUrl) {
+        playFailoverTried.push_back(playingSourceUrl);
+    }
+    std::shared_ptr<SourcesState> st = sourcesState;
+    StreamSource src;
+    int idx = -1;
+    if (st) {
+        std::lock_guard<std::mutex> lk(st->m);
+#ifdef VIDIIO_ANIME_EDITION
+        if (kAnimeEdition) {
+            std::vector<std::string> tried = playFailoverTried;
+            tried.insert(tried.end(), animeAutoTried.begin(), animeAutoTried.end());
+            idx = pickBestStreamIndex(st->sources, animePrefs.audio, tried);
+        } else
+#endif
+        {
+            idx = nextWorkingDirectIndex(st->sources, playFailoverTried);
+        }
+        if (idx >= 0) src = st->sources[static_cast<size_t>(idx)];
+    }
+    if (idx < 0 || src.url.empty()) return false;
+    playFailoverTried.push_back(src.url);
+    ++playFailoverCount;
+    sourcesSel = idx;
+    if (kAnimeEdition) sourcesPage = idx / kAnimeSourcesPageSize;
+    else sourcesScroll = std::max(0, idx - kRowsSources / 2);
+    applog::warn("play", "failover " + std::to_string(playFailoverCount) + "/" +
+                             std::to_string(kMaxFailoverTries) + ": " + playerTitle +
+                             " failed; trying " + src.serverName + " | " +
+                             sourceStatusLabel(src.health.status));
+    beginPlay(src);
+    hudNotice = "Stream failed. Trying another source (" + std::to_string(playFailoverCount) + "/" +
+                std::to_string(kMaxFailoverTries) + ")";
+    hudNoticeTimer = 3.5f;
+    return true;
 }
 
 void App::Impl::stopTorrent() {
@@ -3804,6 +3864,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
                              " | fileIdx=" + std::to_string(src.fileIndex));
     stopTorrent();
     playerReturn = Screen::Sources;
+    playingSourceUrl = src.url;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -3867,6 +3928,8 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
 void App::Impl::beginPlayLocal(const std::string& path, const std::string& title) {
     applog::info("play", "start local file: " + path);
     stopTorrent();
+    playingSourceUrl.clear();
+    resetPlayFailover();
     playerReturn = Screen::Downloads;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
@@ -5460,6 +5523,7 @@ void App::Impl::update(float dt) {
                     totalNow = static_cast<int>(st->sources.size());
                 }
                 animeAutoTried.clear();
+                resetPlayFailover();
                 animeAutoTrying = totalNow > 0;
                 if (totalNow > 0 && !tryNextAutoStream()) {
                     animeAutoTrying = false;
@@ -5495,6 +5559,7 @@ void App::Impl::update(float dt) {
                     }
                 }
                 if (found) {
+                    resetPlayFailover();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -5532,6 +5597,7 @@ void App::Impl::update(float dt) {
                         animeAutoTrying = false;
                         animeAutoTried.clear();
                     }
+                    resetPlayFailover();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -5611,6 +5677,9 @@ void App::Impl::update(float dt) {
                 stopTorrent();
             }
             if (!playerError.empty()) {
+                // The stream failed to load or failed while playing: try the next working
+                // direct source before stopping on the error card.
+                if (!b && tryNextSourceAfterError()) break;
                 if (b) {
                     playerLocked = false;
                     unlockHold = 0.0f;

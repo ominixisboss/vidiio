@@ -52,6 +52,7 @@ struct PlayerImpl {
     std::vector<Header> loadHeaders;
     bool hasLoad = false;
     bool fileLoaded = false;  // MPV_EVENT_FILE_LOADED seen for the current load
+    bool noVideoAtLoad = false;  // track-list right after load had no video track
     std::chrono::steady_clock::time_point loadedAt{};
     int stallRetries = 0;
 };
@@ -275,6 +276,7 @@ void drainEvents(PlayerImpl* impl) {
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             impl->logFileInfo = true;
             impl->fileLoaded = true;
+            impl->noVideoAtLoad = !hasVideoTrack(impl->mpv);
             applog::info("player", "file loaded");
             if (impl->pendingSeekOnLoad > 0.0) {
                 char buf[32];
@@ -485,6 +487,7 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     impl->eof = false;
     impl->haveFrame = false;
     impl->fileLoaded = false;
+    impl->noVideoAtLoad = false;
     impl->logFileInfo = false;
     impl->loggedFirstFrame = false;
     impl->loggedEofStats = false;
@@ -566,6 +569,7 @@ void Player::stop() {
     impl->eof = false;
     impl->haveFrame = false;
     impl->fileLoaded = false;
+    impl->noVideoAtLoad = false;
     impl->lastError.clear();
     impl->externalSubId = -1;
     impl->pendingSeekOnLoad = -1.0;
@@ -660,6 +664,21 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
             impl->loggedRenderError = true;
             applog::error("player", std::string("frame render failed: ") +
                                        mpv_error_string(rrc) + " (code " + std::to_string(rrc) + ")");
+        }
+    }
+
+    // A file with no video track (audio-only stream, radio, music file) never draws a frame,
+    // and the stall watchdog below only handles files that do have a video track, so it would
+    // sit on a black screen forever. Give tracks a few seconds to appear (HLS playlists), then
+    // fail with a clear message so the app can switch to the next source.
+    if (impl->noVideoAtLoad && !impl->haveFrame && impl->lastError.empty() && !impl->eof &&
+        !paused && impl->hasLoad) {
+        const double waitedNoVideo =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - impl->loadedAt).count();
+        if (waitedNoVideo > 5.0 && !hasVideoTrack(impl->mpv)) {
+            impl->lastError = "No video in this stream.";
+            applog::error("player", "file loaded with no video track (audio codec " +
+                                       getString(impl->mpv, "audio-codec") + "): giving up");
         }
     }
 

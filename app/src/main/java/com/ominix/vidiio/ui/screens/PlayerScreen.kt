@@ -50,6 +50,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.ominix.vidiio.data.model.DownloadStatus
 import com.ominix.vidiio.data.model.StreamSource
+import com.ominix.vidiio.data.repository.SourceVerifier
 import com.ominix.vidiio.data.repository.SubtitleEdge
 import com.ominix.vidiio.data.repository.SubtitleStyle
 import com.ominix.vidiio.torrent.TorrentService
@@ -234,7 +235,7 @@ fun PlayerScreen(
                     }
                 }
             }
-        } else if (!source.url.contains("embed")) {
+        } else if (!SourceVerifier.isEmbed(source.url)) {
             playerViewModel.setTorrentStream(false)
             playerViewModel.startPlayback(source)
             if (state.mediaPlayerChoice == MediaPlayerChoice.VLC && vlcAvailable) {

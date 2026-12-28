@@ -128,6 +128,9 @@ android {
             keepDebugSymbols += "**/libtorrserver.so"
             // rive-android and ass-kt both bundle libc++_shared.so - take one.
             pickFirsts += "**/libc++_shared.so"
+            // ass-kt (ass-media subtitles) and nextlib (FFmpeg decoders) both bundle libass.so.
+            // Both native libraries import the same public ass_* API, so one copy serves both.
+            pickFirsts += "**/libass.so"
         }
     }
     compileOptions {
@@ -191,6 +194,9 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.cast)
     implementation(libs.ass.media)
+    // FFmpeg software decoders (and container extraction) for Media3: audio codecs like AC3,
+    // EAC3, DTS and TrueHD and video codecs the device has no decoder for.
+    implementation(libs.nextlib.media3ext)
     implementation(libs.play.services.cast.framework)
     implementation(libs.rive.android)
     implementation(libs.logging.interceptor)

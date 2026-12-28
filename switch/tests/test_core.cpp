@@ -482,12 +482,82 @@ static void testVerifierRules() {
     CHECK_EQ_INT((int)judgeResponse(200, "video/mp2t", "<html>", true).status, (int)SourceStatus::DEAD);
     CHECK_EQ_INT((int)judgeResponse(200, "application/json", "{}", false).status, (int)SourceStatus::DEAD);
 
+    // Magic bytes decide what a link is, not the URL suffix or Content-Type.
+    const std::string mp4 = std::string("\x00\x00\x00\x18", 4) + "ftypisom" + std::string(16, '\0');
+    CHECK_EQ_INT((int)judgeResponse(200, "text/html", mp4, false).status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "application/octet-stream",
+                                    std::string("\x1a\x45\xdf\xa3\x9f\x42", 6), false)
+                     .status,
+                 (int)SourceStatus::WORKING);
+    std::string avi = "RIFF";
+    avi.append(4, '\0');
+    avi += "AVI LIST";
+    CHECK_EQ_INT((int)judgeResponse(200, "text/plain", avi, false).status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "", std::string("FLV\x01\x05\x00\x00", 7), false).status,
+                 (int)SourceStatus::WORKING);
+    std::string ts(377, '\0');
+    ts[0] = 0x47;
+    ts[188] = 0x47;
+    ts[376] = 0x47;
+    CHECK_EQ_INT((int)judgeResponse(200, "text/plain", ts, false).status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "", std::string("\x00\x00\x01\xba\x44\x00", 6), false).status,
+                 (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "", std::string("OggS\x00\x02", 6), false).status,
+                 (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "", std::string("\x30\x26\xb2\x75\x8e\x66\xcf\x11", 8), false).status,
+                 (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)judgeResponse(200, "", std::string("ID3\x04\x00\x00", 6), false).status,
+                 (int)SourceStatus::WORKING);
+
+    // Archives, pictures and PDFs are dead even when the server calls them video.
+    CHECK_EQ_STR(judgeResponse(200, "video/mp4", std::string("\x50\x4b\x03\x04\x14\x00", 6), false).note,
+                 "Not a video");
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", std::string("\x50\x4b\x05\x06", 4), false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", "Rar!\x1a\x07\x00", false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", std::string("\x1f\x8b\x08\x00", 4), false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", "%PDF-1.7", false).status, (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", std::string("\x89PNG\r\n", 6), false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", std::string("\xff\xd8\xff\xe0", 4), false).status,
+                 (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", "GIF89a", false).status, (int)SourceStatus::DEAD);
+    std::string webp = "RIFF";
+    webp.append(4, '\0');
+    webp += "WEBPVP8 ";
+    CHECK_EQ_INT((int)judgeResponse(200, "video/mp4", webp, false).status, (int)SourceStatus::DEAD);
+
+    // A playlist body is HLS whatever the URL or Content-Type says.
+    SourceHealth hlsBody = judgeResponse(200, "text/plain", "#EXTM3U\n#EXT-X-VERSION:3", false);
+    CHECK_EQ_INT((int)hlsBody.status, (int)SourceStatus::WORKING);
+    CHECK(hlsBody.isHls);
+    SourceHealth bomHls = judgeResponse(200, "application/octet-stream", "\xef\xbb\xbf\n#EXTM3U\n", false);
+    CHECK_EQ_INT((int)bomHls.status, (int)SourceStatus::WORKING);
+    CHECK(bomHls.isHls);
+    // A real MP4 behind an m3u8 URL is not called a bad playlist.
+    SourceHealth mp4AtM3u8 = judgeResponse(200, "application/vnd.apple.mpegurl", mp4, true);
+    CHECK_EQ_INT((int)mp4AtM3u8.status, (int)SourceStatus::WORKING);
+    CHECK(!mp4AtM3u8.isHls);
+
+    // DASH manifests: offered as UNKNOWN "DASH" (mpv cannot open them reliably), flagged.
+    SourceHealth dashType = judgeResponse(200, "application/dash+xml", "<MPD>", false);
+    CHECK_EQ_INT((int)dashType.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(dashType.note, "DASH");
+    CHECK(dashType.isDash);
+    SourceHealth dashBody = judgeResponse(200, "text/plain", "<?xml version=\"1.0\"?><MPD>", false);
+    CHECK_EQ_INT((int)dashBody.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(dashBody.note, "DASH");
+    CHECK(dashBody.isDash);
+
     CHECK(shouldRetry(SourceHealth::unknown("Slow")));
     CHECK(shouldRetry(SourceHealth::unknown("Busy")));
     CHECK(shouldRetry(SourceHealth::unknown("")));
     CHECK(!shouldRetry(SourceHealth::unknown("HTTP 403")));
     CHECK(!shouldRetry(SourceHealth::unknown("HTTP 401")));
     CHECK(!shouldRetry(SourceHealth::unknown("Web player")));
+    CHECK(!shouldRetry(SourceHealth::unknown("DASH")));
     CHECK(!shouldRetry(SourceHealth::dead("HTTP 404")));
     CHECK(!shouldRetry(SourceHealth::working(120, "120 ms")));
     CHECK(!shouldRetry(SourceHealth::checking()));
@@ -629,6 +699,78 @@ static void testVerifySources() {
     CHECK_EQ_INT(http.probeCount("https://missing.example/b.mkv"), 1);   // 404 is definite
     CHECK_EQ_INT(http.probeCount("https://locked.example/d.mkv"), 1);    // 403 is definite
     CHECK_EQ_INT(http.totalRequestsMatching("magnet:"), 0);              // torrents are not probed
+}
+
+static void testVerifyRangeRetryAndHls() {
+    std::printf("[test] verify range retry, HLS flag, failover pick\n");
+    MockHttpClient http;
+    HttpResponse notSatisfiable;
+    notSatisfiable.code = 416;
+    http.queueProbe("https://range.example/e.mkv", notSatisfiable);
+    http.onGet("https://range.example/e.mkv", probeOk());
+    HttpResponse playlist;
+    playlist.code = 200;
+    playlist.contentType = "text/plain";
+    playlist.body = "#EXTM3U\n#EXT-X-VERSION:3\n";
+    http.onProbe("https://hls.example/play", playlist);
+
+    std::vector<StreamSource> v;
+    StreamSource a;
+    a.serverName = "Range limited";
+    a.url = "https://range.example/e.mkv";
+    v.push_back(a);
+    StreamSource b;
+    b.serverName = "Playlist without suffix";
+    b.url = "https://hls.example/play";
+    v.push_back(b);
+
+    verifySources(http, v);
+    const StreamSource* range = findSource(v, "Range limited");
+    const StreamSource* hls = findSource(v, "Playlist without suffix");
+    CHECK(range && hls);
+    if (range) {
+        CHECK_EQ_INT((int)range->health.status, (int)SourceStatus::WORKING);
+    }
+    CHECK_EQ_INT(http.probeCount("https://range.example/e.mkv"), 1);
+    CHECK(http.getCount("https://range.example/e.mkv") >= 1);
+    if (hls) {
+        CHECK_EQ_INT((int)hls->health.status, (int)SourceStatus::WORKING);
+        CHECK(hls->isM3u8);
+        CHECK(hls->health.isHls);
+    }
+
+    // nextWorkingDirectIndex: working direct links only, skipping tried URLs, torrents,
+    // dead links and web pages.
+    std::vector<StreamSource> pick;
+    StreamSource dead;
+    dead.serverName = "Dead";
+    dead.url = "https://d.example/v.mkv";
+    dead.health = SourceHealth::dead("HTTP 404");
+    pick.push_back(dead);
+    StreamSource torrent;
+    torrent.serverName = "Torrent";
+    torrent.url = "magnet:?xt=urn:btih:abcdef";
+    torrent.isTorrent = true;
+    torrent.health = SourceHealth::working(-1, "5 seeders");
+    pick.push_back(torrent);
+    StreamSource page;
+    page.serverName = "Page";
+    page.url = "https://p.example/v.mkv";
+    page.health = SourceHealth::dead("Not a video");
+    pick.push_back(page);
+    StreamSource one;
+    one.serverName = "One";
+    one.url = "https://one.example/v.mkv";
+    one.health = SourceHealth::working(100, "100 ms");
+    pick.push_back(one);
+    StreamSource two;
+    two.serverName = "Two";
+    two.url = "https://two.example/v.mkv";
+    two.health = SourceHealth::working(200, "200 ms");
+    pick.push_back(two);
+    CHECK_EQ_INT(nextWorkingDirectIndex(pick, {}), 3);
+    CHECK_EQ_INT(nextWorkingDirectIndex(pick, {"https://one.example/v.mkv"}), 4);
+    CHECK_EQ_INT(nextWorkingDirectIndex(pick, {"https://one.example/v.mkv", "https://two.example/v.mkv"}), -1);
 }
 
 static void testFetchStreams() {
@@ -1219,6 +1361,7 @@ int main() {
     testVerifierRules();
     testSortSources();
     testVerifySources();
+    testVerifyRangeRetryAndHls();
     testFetchStreams();
     testLog();
     testFrameStats();
