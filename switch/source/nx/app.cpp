@@ -11,6 +11,7 @@
 
 #include "core/addons.h"
 #include "core/anilist.h"
+#include "core/arcprogress.h"
 #include "core/cinemeta.h"
 #include "core/curl_http.h"
 #include "core/downloads.h"
@@ -65,6 +66,7 @@ constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
+constexpr const char* kArcProgressPath = "sdmc:/switch/vidiio_anime_arcs.json";  // Vidiio Anime: finished One Pace episodes
 // The theme file path comes from core/edition.h: each NRO keeps its own theme file.
 
 constexpr float kScreenFadeSec = 0.16f;  // short fade-in after a screen change
@@ -664,6 +666,8 @@ struct App::Impl {
     PosterCache posters;
     ProgressStore progress;
     bool progressDirty = false;
+    // Vidiio Anime NRO: finished One Pace episodes and arcs (saved to kArcProgressPath).
+    FinishedEpisodesStore finishedEpisodes;
     FavoriteStore favorites;
     bool favoritesDirty = false;
     SDL_Texture* videoTex = nullptr;
@@ -797,6 +801,7 @@ struct App::Impl {
     int sourceSeason = 0;
     int sourceEpisode = 0;
     std::vector<Episode> sourceEpisodes;  // episode list of the series (for Up Next / auto-next)
+    std::vector<std::pair<int, std::string>> sourceSeasonNames;  // One Pace arcs of the current stream
     bool autoPlayNextSource = false;      // play the first direct source once sources are ready
     std::shared_ptr<SourcesState> sourcesState;
     int sourcesSel = 0;
@@ -964,8 +969,14 @@ struct App::Impl {
     void openSubtitleMenu();
     void syncSourceEpisodes();
     void saveProgressNow(bool fromPlayer);
+    void recordPlaybackProgress(double pos, double dur);
     bool computeNextEpisode(int& season, int& episode, std::string& name) const;
+    bool computeNextArc(std::string& arc, int& season, int& episode, std::string& name) const;
     void goToNextEpisode();
+    void markOnePaceFinished(const std::string& key);
+    std::vector<arcprogress::ArcProgress> onePaceArcs(
+        const std::string& seriesId, const std::vector<Episode>& episodes,
+        const std::vector<std::pair<int, std::string>>& seasonNames) const;
 
     // Settings rows and colour theme.
     std::vector<SettingRow> settingsRows() const;
@@ -1012,7 +1023,7 @@ struct App::Impl {
     void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
                    int x0 = 28);
     void drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
-                            int h);
+                            int h, const std::vector<arcprogress::ArcProgress>* arcs = nullptr);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
@@ -1066,6 +1077,7 @@ bool App::Impl::init() {
 
     progress.load(kProgressPath);
     favorites.load(kFavoritesPath);
+    if (kAnimeEdition) finishedEpisodes.load(kArcProgressPath);
     vidiio::downloads::init();
     openPad();
     screen = Screen::Boot;
@@ -1812,10 +1824,14 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     // A series opened from Continue Watching fetches its list in the background and
     // syncSourceEpisodes() picks it up when it arrives.
     sourceEpisodes.clear();
+    sourceSeasonNames.clear();
     if (type == "series" && detailState && !detailItem.id.empty() &&
         id.compare(0, detailItem.id.size() + 1, detailItem.id + ":") == 0) {
         std::lock_guard<std::mutex> lk(detailState->m);
-        if (!detailState->loading) sourceEpisodes = detailState->episodes;
+        if (!detailState->loading) {
+            sourceEpisodes = detailState->episodes;
+            sourceSeasonNames = detailState->seasonNames;
+        }
     }
     // Anime detail page: the matched Cinemeta episode list feeds Up Next / auto-next.
     if (type == "series" && sourceEpisodes.empty() && detailAnime) {
@@ -3562,20 +3578,61 @@ void App::Impl::syncSourceEpisodes() {
     const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
     if (seriesId.empty() || detailItem.id != seriesId) return;
     std::lock_guard<std::mutex> lk(detailState->m);
-    if (!detailState->loading && !detailState->episodes.empty()) sourceEpisodes = detailState->episodes;
+    if (!detailState->loading && !detailState->episodes.empty()) {
+        sourceEpisodes = detailState->episodes;
+        sourceSeasonNames = detailState->seasonNames;
+    }
+}
+
+void App::Impl::recordPlaybackProgress(double pos, double dur) {
+    if (playKey.empty() || pos <= 0.0 || dur <= 0.0) return;
+    progress.update(playKey, playTitle, pos, dur, nowEpoch());
+    progressDirty = true;
+    // Vidiio Anime: an episode past the finish line (92%) counts as finished for its arc.
+    if (kAnimeEdition && pos / dur > ProgressStore::kCompleteFraction) markOnePaceFinished(playKey);
 }
 
 void App::Impl::saveProgressNow(bool fromPlayer) {
     if (fromPlayer && !playKey.empty() && playerReady) {
-        const double pos = player.position();
-        const double dur = player.duration();
-        if (pos > 0.0 && dur > 0.0) {
-            progress.update(playKey, playTitle, pos, dur, nowEpoch());
-            progressDirty = true;
-        }
+        recordPlaybackProgress(player.position(), player.duration());
     }
     if (progressDirty) {
         if (progress.save(kProgressPath)) progressDirty = false;
+    }
+}
+
+std::vector<arcprogress::ArcProgress> App::Impl::onePaceArcs(
+    const std::string& seriesId, const std::vector<Episode>& episodes,
+    const std::vector<std::pair<int, std::string>>& seasonNames) const {
+    if (!kAnimeEdition) return std::vector<arcprogress::ArcProgress>();
+    return arcprogress::arcProgressFor(seriesId, episodes, seasonNames, finishedEpisodes);
+}
+
+void App::Impl::markOnePaceFinished(const std::string& key) {
+    if (!kAnimeEdition || !isOnePaceEpisodeKey(key)) return;
+    if (!finishedEpisodes.mark(key)) return;
+    if (finishedEpisodes.save(kArcProgressPath)) {
+        applog::info("onepace", "arc progress: finished " + key + " (" +
+                                    std::to_string(finishedEpisodes.size()) + " finished episodes)");
+    } else {
+        applog::warn("onepace", "arc progress: could not save " + kArcProgressPath);
+    }
+    // Log when this episode completes its whole arc (uses the loaded One Pace list).
+    std::string seriesId;
+    int s = 0, ep = 0;
+    if (!parseEpisodeKey(key, seriesId, s, ep)) return;
+    if (detailState && detailItem.id == seriesId) {
+        std::lock_guard<std::mutex> lk(detailState->m);
+        const std::vector<arcprogress::ArcProgress> arcs =
+            onePaceArcs(seriesId, detailState->episodes, detailState->seasonNames);
+        for (const arcprogress::ArcProgress& a : arcs) {
+            if (a.season == s && a.finished) {
+                applog::info("onepace", "arc finished: " + a.name + " (" + seriesId + " season " +
+                                            std::to_string(a.season) + ", " + std::to_string(a.episodeCount) +
+                                            " episodes)");
+                break;
+            }
+        }
     }
 }
 
@@ -3589,15 +3646,37 @@ bool App::Impl::computeNextEpisode(int& season, int& episode, std::string& name)
     return true;
 }
 
+// Vidiio Anime: true when the current stream is the last episode of a One Pace arc and a
+// later arc exists. Fills the next arc's name and its first episode.
+bool App::Impl::computeNextArc(std::string& arc, int& season, int& episode, std::string& name) const {
+    if (!kAnimeEdition || sourceType != "series" || sourceEpisodes.empty()) return false;
+    const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
+    if (!isOnePaceId(seriesId)) return false;
+    if (!arcprogress::isArcEnd(sourceEpisodes, sourceSeason, sourceEpisode)) return false;
+    const Episode* first = arcprogress::nextArcFirstEpisode(sourceEpisodes, sourceSeason);
+    if (!first) return false;
+    arc = arcprogress::arcName(sourceSeasonNames, first->season);
+    season = first->season;
+    episode = first->episode;
+    name = first->name;
+    return true;
+}
+
 void App::Impl::goToNextEpisode() {
     int ns = 0, ne = 0;
-    std::string name;
-    if (!computeNextEpisode(ns, ne, name)) return;
+    std::string name, arc;
+    const bool nextArc = computeNextArc(arc, ns, ne, name);
+    if (!nextArc && !computeNextEpisode(ns, ne, name)) return;
     const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
     if (seriesId.empty()) return;
     const std::string nextId = ProgressStore::episodeKey(seriesId, ns, ne);
-    applog::info("play", "next episode: " + upnext::seasonEpisodeCode(ns, ne) +
-                             (name.empty() ? std::string() : " \"" + name + "\""));
+    if (nextArc) {
+        applog::info("play", "next arc: " + arc + " (" + upnext::seasonEpisodeCode(ns, ne) +
+                                 (name.empty() ? std::string() : " \"" + name + "\"") + ")");
+    } else {
+        applog::info("play", "next episode: " + upnext::seasonEpisodeCode(ns, ne) +
+                                 (name.empty() ? std::string() : " \"" + name + "\""));
+    }
     saveProgressNow(true);
     stopTorrent();
     player.stop();
@@ -4803,6 +4882,11 @@ void App::Impl::update(float dt) {
             int ns = 0, ne = 0;
             std::string nName;
             const bool hasNext = computeNextEpisode(ns, ne, nName);
+            // Vidiio Anime: the last episode of a One Pace arc shows the Next Arc card.
+            std::string nextArcName;
+            int nextArcSeason = 0, nextArcEpisode = 0;
+            std::string nextArcEpisodeName;
+            const bool nextIsArc = computeNextArc(nextArcName, nextArcSeason, nextArcEpisode, nextArcEpisodeName);
 
             // Subtitle tracks inside the stream file (mpv track-list) are read once the
             // file has loaded. The addon tracks arrive from the background fetch; the first
@@ -4964,7 +5048,12 @@ void App::Impl::update(float dt) {
                         upNextStarted = true;
                     }
                     if (upNext.tick(pos, dt) == upnext::Phase::Due) {
-                        applog::info("play", "up next countdown finished");
+                        if (nextIsArc) {
+                            applog::info("play", "next arc countdown finished: " + nextArcName);
+                        } else {
+                            applog::info("play", "up next countdown finished");
+                        }
+                        markOnePaceFinished(playKey);
                         goToNextEpisode();
                         break;
                     }
@@ -4977,8 +5066,7 @@ void App::Impl::update(float dt) {
             if (progressTick >= 5.0f) {
                 progressTick = 0.0f;
                 if (!paused && pos > 0.0 && dur > 0.0) {
-                    progress.update(playKey, playTitle, pos, dur, nowEpoch());
-                    progressDirty = true;
+                    recordPlaybackProgress(pos, dur);
                 }
             }
             progressSaveTick += dt;
@@ -4987,8 +5075,10 @@ void App::Impl::update(float dt) {
                 saveProgressNow(false);
             }
             if (player.isEof() && !paused) {
+                markOnePaceFinished(playKey);
                 if (hasNext) {
-                    applog::info("play", "end of file: playing next episode");
+                    applog::info("play", nextIsArc ? "end of file: playing next arc"
+                                                    : "end of file: playing next episode");
                     goToNextEpisode();
                     break;
                 }
@@ -5335,7 +5425,7 @@ void App::Impl::drawChips(const std::vector<std::string>& labels, int active, in
 // One-row season selector: "<  Season 1  >" between the details header and the episode list.
 // Drawn like the chips; the arrows are touch targets, Left/Right switches when focused.
 void App::Impl::drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
-                                   int h) {
+                                   int h, const std::vector<arcprogress::ArcProgress>* arcs) {
     if (groups.size() < 2) return;
     const int n = static_cast<int>(groups.size());
     const int idx = std::max(0, std::min(n - 1, index));
@@ -5348,7 +5438,23 @@ void App::Impl::drawSeasonSelector(const std::vector<SeasonGroup>& groups, int i
     ui.text("<", x + aw / 2 - 6, ty, colors::accent, 22, true);
     ui.text(">", x + w - aw / 2 - 6, ty, colors::accent, 22, true);
     ui.textRight(count, x + w - aw - 8, y + (h - 18) / 2, colors::textDim, 15);
-    ui.text(fit(title, w - aw * 2 - 96, 18, true), x + aw + 8, y + (h - 22) / 2, colors::text, 18, true);
+    // One Pace arcs: a green tick left of the arc name and a "Finished" tag when every
+    // episode of the arc is finished (Vidiio Anime NRO).
+    const bool done = arcs && idx < static_cast<int>(arcs->size()) && (*arcs)[static_cast<size_t>(idx)].finished;
+    int titleX = x + aw + 8;
+    int titleW = w - aw * 2 - 96;
+    if (done) {
+        const int cy = y + h / 2;
+        ui.line(titleX + 1, cy, titleX + 5, cy + 5, 3, colors::good);
+        ui.line(titleX + 5, cy + 5, titleX + 13, cy - 6, 3, colors::good);
+        titleX += 22;
+        titleW -= 22;
+        const int countW = ui.textWidth(count, 15, false);
+        const int finW = ui.textWidth("Finished", 14, true);
+        ui.textRight("Finished", x + w - aw - 8 - countW - 14, y + (h - 18) / 2, colors::good, 14, true);
+        titleW -= finW + 14;
+    }
+    ui.text(fit(title, titleW, 18, true), titleX, y + (h - 22) / 2, colors::text, 18, true);
     registerTouch(x, y, aw, h, TA_DetailSeason, -1);
     registerTouch(x + w - aw, y, aw, h, TA_DetailSeason, 1);
 }
@@ -6046,16 +6152,35 @@ void App::Impl::renderDetail() {
     const int rw = kScreenW - rx - 28;
     ui.text(fit(detailItem.name, rw, 30, true), rx, 78, colors::text, 30, true);
     std::shared_ptr<DetailState> st = detailState;
+    // Vidiio Anime: finished-arc state of a One Pace title (same season order as `groups`).
+    std::vector<arcprogress::ArcProgress> arcs;
+    if (detailOnePace && kAnimeEdition && st) {
+        std::lock_guard<std::mutex> lk(st->m);
+        if (!st->loading && !st->episodes.empty()) {
+            arcs = onePaceArcs(detailItem.id, st->episodes, st->seasonNames);
+        }
+    }
     std::string meta = isSeries ? "TV Show" : "Movie";
     if (detailOnePace) {
-        // "One Pace · One Pace Source One (Official) · 33 arcs · 496 episodes"
+        // "One Pace · One Pace Source One (Official) · 33 arcs · 496 episodes · 4 of 33 arcs finished"
         meta = "One Pace";
         if (!detailOnePaceAddon.empty()) meta += "  ·  " + detailOnePaceAddon;
         if (st) {
             std::lock_guard<std::mutex> lk(st->m);
             if (!st->loading && !st->episodes.empty()) {
                 const std::vector<SeasonGroup> g = seasonGroupsForEpisodes(st->episodes, st->seasonNames);
-                if (g.size() > 1) meta += "  ·  " + std::to_string(g.size()) + " arcs";
+                if (!arcs.empty()) {
+                    // Vidiio Anime: "4 of 33 arcs finished" goes before the episode count so
+                    // the end of the line is not the part that fit() cuts off.
+                    int finishedArcs = 0;
+                    for (const arcprogress::ArcProgress& a : arcs) {
+                        if (a.finished) ++finishedArcs;
+                    }
+                    meta += "  ·  " + std::to_string(finishedArcs) + " of " + std::to_string(arcs.size()) +
+                            " arcs finished";
+                } else if (g.size() > 1) {
+                    meta += "  ·  " + std::to_string(g.size()) + " arcs";
+                }
                 meta += "  ·  " + std::to_string(st->episodes.size()) + " episodes";
             }
         }
@@ -6119,7 +6244,7 @@ void App::Impl::renderDetail() {
     detailScroll = scroll;
     int listY = 356;
     if (hasSelect) {
-        drawSeasonSelector(groups, seasonIdx, detailSeasonFocus, rx, 314, 540, 34);
+        drawSeasonSelector(groups, seasonIdx, detailSeasonFocus, rx, 314, 540, 34, arcs.empty() ? nullptr : &arcs);
         listY = 358;
     } else {
         ui.text("Episodes", rx, 326, colors::text, 20, true);
@@ -6142,7 +6267,11 @@ void App::Impl::renderDetail() {
         else std::snprintf(code, sizeof(code), "S%02dE%02d", ep.season, ep.episode);
         ui.text(code, rx + 16, y + 10, colors::accent, 17, true);
         const std::string name = ep.name.empty() ? ("Episode " + std::to_string(ep.episode)) : ep.name;
-        ui.text(fit(name, rw - 120, 18, selected), rx + 100, y + 9, colors::text, 18, selected);
+        const bool watched = detailOnePace && !arcs.empty() &&
+                             finishedEpisodes.contains(ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode));
+        ui.text(fit(name, watched ? rw - 200 : rw - 120, 18, selected), rx + 100, y + 9,
+                watched && !selected ? colors::textDim : colors::text, 18, selected);
+        if (watched) ui.textRight("Watched", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
         registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
     }
     drawHint(hasSelect ? "A Play   Up/Down Episode   Left/Right Season   Minus Favorite   B Back   X Search"
@@ -6871,23 +7000,40 @@ void App::Impl::renderPlayer() {
     if (upNext.phase() == upnext::Phase::Showing && !paused) {
         int ns = 0, ne = 0;
         std::string nName;
-        if (computeNextEpisode(ns, ne, nName)) {
-            const int pw = 400, ph = 148;
-            const int px0 = kScreenW - pw - 28, py0 = 404;
+        std::string nextArc;
+        const bool nextArcCard = computeNextArc(nextArc, ns, ne, nName);
+        if (nextArcCard || computeNextEpisode(ns, ne, nName)) {
+            const int pw = 400;
+            const int ph = nextArcCard ? 168 : 148;
+            const int px0 = kScreenW - pw - 28, py0 = nextArcCard ? 384 : 404;
             ui.roundRect(px0, py0, pw, ph, 16, {16, 18, 24, 240});
             ui.rect(px0, py0, pw, 4, colors::accent);
-            ui.text("Up Next", px0 + 20, py0 + 14, colors::accent, 22, true);
-            std::string epLine = upnext::seasonEpisodeCode(ns, ne) +
-                                 (nName.empty() ? std::string() : "  " + nName);
-            ui.text(fit(epLine, pw - 40, 20, true), px0 + 20, py0 + 46, colors::text, 20, true);
-            ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, py0 + 74,
-                    colors::textDim, 18);
-            ui.roundRect(px0 + 18, py0 + 102, 170, 34, 17, colors::accent);
-            ui.textCenter("Play now", px0 + 103, py0 + 110, colors::onAccent, 16, true);
-            registerTouch(px0 + 18, py0 + 102, 170, 34, TA_UpNextPlay);
-            ui.roundRect(px0 + pw - 138, py0 + 102, 120, 34, 17, {50, 50, 54, 255});
-            ui.textCenter("Dismiss", px0 + pw - 78, py0 + 110, colors::text, 16, true);
-            registerTouch(px0 + pw - 138, py0 + 102, 120, 34, TA_UpNextDismiss);
+            ui.text(nextArcCard ? "Next Arc" : "Up Next", px0 + 20, py0 + 12, colors::accent, 22, true);
+            std::string line1, line2;
+            if (nextArcCard) {
+                // One Pace arc end: the arc name, then its first episode (E01 ...).
+                line1 = nextArc;
+                char code[16];
+                std::snprintf(code, sizeof(code), "E%02d", ne);
+                line2 = std::string(code) + (nName.empty() ? std::string() : "  " + nName);
+            } else {
+                line1 = upnext::seasonEpisodeCode(ns, ne) + (nName.empty() ? std::string() : "  " + nName);
+            }
+            ui.text(fit(line1, pw - 40, 20, true), px0 + 20, py0 + 42, colors::text, 20, true);
+            int countdownY = py0 + 74;
+            if (nextArcCard) {
+                ui.text(fit(line2, pw - 40, 15, false), px0 + 20, py0 + 68, colors::textDim, 15);
+                countdownY = py0 + 89;
+            }
+            ui.text("Playing in " + std::to_string(upNext.remainingSeconds()) + " s", px0 + 20, countdownY,
+                    colors::textDim, nextArcCard ? 16 : 18);
+            const int btnY = py0 + ph - 46;
+            ui.roundRect(px0 + 18, btnY, 170, 34, 17, colors::accent);
+            ui.textCenter(nextArcCard ? "Next Arc" : "Play now", px0 + 103, btnY + 8, colors::onAccent, 16, true);
+            registerTouch(px0 + 18, btnY, 170, 34, TA_UpNextPlay);
+            ui.roundRect(px0 + pw - 138, btnY, 120, 34, 17, {50, 50, 54, 255});
+            ui.textCenter("Dismiss", px0 + pw - 78, btnY + 8, colors::text, 16, true);
+            registerTouch(px0 + pw - 138, btnY, 120, 34, TA_UpNextDismiss);
         }
     }
 
