@@ -974,7 +974,7 @@ struct App::Impl {
     bool computeNextArc(std::string& arc, int& season, int& episode, std::string& name) const;
     void goToNextEpisode();
     void markOnePaceFinished(const std::string& key);
-    std::vector<arcprogress::ArcProgress> onePaceArcs(
+    std::vector<ArcProgress> onePaceArcs(
         const std::string& seriesId, const std::vector<Episode>& episodes,
         const std::vector<std::pair<int, std::string>>& seasonNames) const;
 
@@ -1023,7 +1023,7 @@ struct App::Impl {
     void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
                    int x0 = 28);
     void drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
-                            int h, const std::vector<arcprogress::ArcProgress>* arcs = nullptr);
+                            int h, const std::vector<ArcProgress>* arcs = nullptr);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
@@ -3601,11 +3601,11 @@ void App::Impl::saveProgressNow(bool fromPlayer) {
     }
 }
 
-std::vector<arcprogress::ArcProgress> App::Impl::onePaceArcs(
+std::vector<ArcProgress> App::Impl::onePaceArcs(
     const std::string& seriesId, const std::vector<Episode>& episodes,
     const std::vector<std::pair<int, std::string>>& seasonNames) const {
-    if (!kAnimeEdition) return std::vector<arcprogress::ArcProgress>();
-    return arcprogress::arcProgressFor(seriesId, episodes, seasonNames, finishedEpisodes);
+    if (!kAnimeEdition) return std::vector<ArcProgress>();
+    return arcProgressFor(seriesId, episodes, seasonNames, finishedEpisodes);
 }
 
 void App::Impl::markOnePaceFinished(const std::string& key) {
@@ -3615,7 +3615,7 @@ void App::Impl::markOnePaceFinished(const std::string& key) {
         applog::info("onepace", "arc progress: finished " + key + " (" +
                                     std::to_string(finishedEpisodes.size()) + " finished episodes)");
     } else {
-        applog::warn("onepace", "arc progress: could not save " + kArcProgressPath);
+        applog::warn("onepace", std::string("arc progress: could not save ") + kArcProgressPath);
     }
     // Log when this episode completes its whole arc (uses the loaded One Pace list).
     std::string seriesId;
@@ -3623,9 +3623,9 @@ void App::Impl::markOnePaceFinished(const std::string& key) {
     if (!parseEpisodeKey(key, seriesId, s, ep)) return;
     if (detailState && detailItem.id == seriesId) {
         std::lock_guard<std::mutex> lk(detailState->m);
-        const std::vector<arcprogress::ArcProgress> arcs =
+        const std::vector<ArcProgress> arcs =
             onePaceArcs(seriesId, detailState->episodes, detailState->seasonNames);
-        for (const arcprogress::ArcProgress& a : arcs) {
+        for (const ArcProgress& a : arcs) {
             if (a.season == s && a.finished) {
                 applog::info("onepace", "arc finished: " + a.name + " (" + seriesId + " season " +
                                             std::to_string(a.season) + ", " + std::to_string(a.episodeCount) +
@@ -3652,10 +3652,10 @@ bool App::Impl::computeNextArc(std::string& arc, int& season, int& episode, std:
     if (!kAnimeEdition || sourceType != "series" || sourceEpisodes.empty()) return false;
     const std::string seriesId = sourceId.substr(0, sourceId.find(':'));
     if (!isOnePaceId(seriesId)) return false;
-    if (!arcprogress::isArcEnd(sourceEpisodes, sourceSeason, sourceEpisode)) return false;
-    const Episode* first = arcprogress::nextArcFirstEpisode(sourceEpisodes, sourceSeason);
+    if (!isArcEnd(sourceEpisodes, sourceSeason, sourceEpisode)) return false;
+    const Episode* first = nextArcFirstEpisode(sourceEpisodes, sourceSeason);
     if (!first) return false;
-    arc = arcprogress::arcName(sourceSeasonNames, first->season);
+    arc = arcName(sourceSeasonNames, first->season);
     season = first->season;
     episode = first->episode;
     name = first->name;
@@ -5425,7 +5425,7 @@ void App::Impl::drawChips(const std::vector<std::string>& labels, int active, in
 // One-row season selector: "<  Season 1  >" between the details header and the episode list.
 // Drawn like the chips; the arrows are touch targets, Left/Right switches when focused.
 void App::Impl::drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
-                                   int h, const std::vector<arcprogress::ArcProgress>* arcs) {
+                                   int h, const std::vector<ArcProgress>* arcs) {
     if (groups.size() < 2) return;
     const int n = static_cast<int>(groups.size());
     const int idx = std::max(0, std::min(n - 1, index));
@@ -6153,7 +6153,7 @@ void App::Impl::renderDetail() {
     ui.text(fit(detailItem.name, rw, 30, true), rx, 78, colors::text, 30, true);
     std::shared_ptr<DetailState> st = detailState;
     // Vidiio Anime: finished-arc state of a One Pace title (same season order as `groups`).
-    std::vector<arcprogress::ArcProgress> arcs;
+    std::vector<ArcProgress> arcs;
     if (detailOnePace && kAnimeEdition && st) {
         std::lock_guard<std::mutex> lk(st->m);
         if (!st->loading && !st->episodes.empty()) {
@@ -6173,7 +6173,7 @@ void App::Impl::renderDetail() {
                     // Vidiio Anime: "4 of 33 arcs finished" goes before the episode count so
                     // the end of the line is not the part that fit() cuts off.
                     int finishedArcs = 0;
-                    for (const arcprogress::ArcProgress& a : arcs) {
+                    for (const ArcProgress& a : arcs) {
                         if (a.finished) ++finishedArcs;
                     }
                     meta += "  ·  " + std::to_string(finishedArcs) + " of " + std::to_string(arcs.size()) +
