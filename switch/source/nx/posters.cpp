@@ -81,6 +81,8 @@ constexpr size_t kMaxQueued = 64;    // pending downloads; the oldest is dropped
 constexpr size_t kMaxReady = 24;     // decoded images waiting for the UI thread
 constexpr size_t kMaxTextures = 48;  // SDL textures kept in the LRU
 constexpr size_t kMaxDownloadBytes = 3u * 1024u * 1024u;
+constexpr int kWorkerCount = 2;      // parallel poster downloads (one slow host cannot stall the rest)
+constexpr uint64_t kFadeMs = 220;    // fade-in time of a new poster texture
 constexpr size_t kMaxCacheFileBytes = 1024u * 1024u;  // 12 + 400*600*4 = 960012
 
 // The poster folder lives next to the NRO in sdmc:/switch/. Create it on demand.
@@ -198,13 +200,14 @@ struct PosterCache::Impl {
     struct Tex {
         SDL_Texture* tex = nullptr;
         uint64_t used = 0;
+        uint64_t bornMs = 0;  // when the texture was made (for the fade-in)
     };
 
     SDL_Renderer* renderer = nullptr;
     CurlHttpClient http;
 
-    // Shared between the worker and the UI thread.
-    std::thread worker;
+    // Shared between the workers and the UI thread.
+    std::vector<std::thread> workers;
     std::mutex m;
     std::condition_variable cv;
     bool stopping = false;
@@ -232,7 +235,7 @@ struct PosterCache::Impl {
 
 void PosterCache::Impl::enqueue(const std::string& url, bool allowReload) {
     if (url.empty() || !posterutil::isHttpUrl(url)) return;
-    if (!worker.joinable()) return;
+    if (workers.empty()) return;
 
     std::lock_guard<std::mutex> lk(m);
     if (stopping) return;
@@ -390,15 +393,17 @@ PosterCache::~PosterCache() {
 void PosterCache::init(SDL_Renderer* renderer) {
     if (!impl_ || !renderer) return;
     impl_->renderer = renderer;
-    if (!impl_->worker.joinable()) {
+    if (impl_->workers.empty()) {
         {
             std::lock_guard<std::mutex> lk(impl_->m);
             impl_->stopping = false;
         }
-        impl_->worker = std::thread(&Impl::workerLoop, impl_);
+        for (int i = 0; i < kWorkerCount; ++i) {
+            impl_->workers.emplace_back(&Impl::workerLoop, impl_);
+        }
         if (!impl_->loggedStart) {
             impl_->loggedStart = true;
-            applog::info("poster", "cache started");
+            applog::info("poster", "cache started (" + std::to_string(kWorkerCount) + " workers)");
         }
     }
 }
@@ -411,7 +416,10 @@ void PosterCache::shutdown() {
         im->stopping = true;
     }
     im->cv.notify_all();
-    if (im->worker.joinable()) im->worker.join();
+    for (auto& t : im->workers) {
+        if (t.joinable()) t.join();
+    }
+    im->workers.clear();
 
     im->destroyTextures();
     std::lock_guard<std::mutex> lk(im->m);
@@ -502,9 +510,34 @@ SDL_Texture* PosterCache::texture(const std::string& url, int w, int h, bool cov
         Impl::Tex entry;
         entry.tex = tex;
         entry.used = ++im->tick;
+        entry.bornMs = SDL_GetTicks();
         im->textures[key] = entry;
     }
     im->evictTextures();
+    return tex;
+}
+
+SDL_Texture* PosterCache::draw(const std::string& url, int x, int y, int w, int h, bool cover) {
+    SDL_Texture* tex = texture(url, w, h, cover);
+    if (!tex || !impl_) return tex;
+    // Fade a freshly made texture in: alpha grows from 0 to 255 over kFadeMs.
+    const std::string key = posterutil::textureKey(url, w, h, cover);
+    uint64_t born = 0;
+    {
+        std::lock_guard<std::mutex> lk(impl_->m);
+        auto it = impl_->textures.find(key);
+        if (it != impl_->textures.end()) born = it->second.bornMs;
+    }
+    Uint8 alpha = 255;
+    if (born > 0) {
+        const uint64_t now = SDL_GetTicks();
+        const uint64_t age = now > born ? now - born : 0;
+        if (age < kFadeMs) alpha = static_cast<Uint8>(age * 255 / kFadeMs);
+    }
+    if (alpha < 255) SDL_SetTextureAlphaMod(tex, alpha);
+    SDL_Rect dst{x, y, w, h};
+    SDL_RenderCopy(impl_->renderer, tex, nullptr, &dst);
+    if (alpha < 255) SDL_SetTextureAlphaMod(tex, 255);
     return tex;
 }
 

@@ -1,8 +1,8 @@
 // Colour themes for the Switch UI. The first 10 mirror the Android app's ColorTheme choices
 // (Red, Blue, Green, Purple, Orange, Teal, Pink, Indigo, Gold, Mono) with a matching dark
 // palette for each one, so the whole layout changes and not only the highlight colour. The
-// last 4 (Straw Hat, Grand Line, Gear Five, Sunny) are Switch-only themes offered by the
-// Vidiio Anime NRO.
+// last 6 (Straw Hat, Grand Line, Gear Five, Sunny, Funimation, HiDive) are Switch-only
+// themes offered by the Vidiio Anime NRO.
 // Plain data: no SDL, no libnx. Host-testable.
 #pragma once
 
@@ -16,6 +16,7 @@ struct Theme {
     const char* id;     // "RED" (saved in the settings file)
     const char* name;   // "Red" (shown in Settings)
     ThemeRgb accent;    // highlights, focus rings, active tab, play marks
+    ThemeRgb accent2;   // second accent hue: gradients run from accent to accent2
     ThemeRgb onAccent;  // text and icons drawn on an accent fill
     ThemeRgb bg;        // screen background
     ThemeRgb panel;     // panels, keyboard keys, error card
@@ -26,13 +27,13 @@ struct Theme {
     ThemeRgb line;      // thin separators and borders
 };
 
-// Number of themes in the table (14) and the theme at index. An out-of-range index gives
+// Number of themes in the table (16) and the theme at index. An out-of-range index gives
 // the default (Red).
 int themeCount();
 const Theme& themeAt(int index);
 
 // Number of themes the main Vidiio NRO offers: the original 10. The Switch-only Vidiio
-// Anime NRO offers all themeCount() themes, including the 4 extra ones.
+// Anime NRO offers all themeCount() themes, including the 6 extra ones.
 int themeStandardCount();
 
 // Index of a theme id (case-insensitive, whitespace ignored); -1 when unknown.

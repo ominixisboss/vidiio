@@ -200,6 +200,11 @@ public:
     // the least recently used one is evicted or on shutdown().
     SDL_Texture* texture(const std::string& url, int w, int h, bool cover = false);
 
+    // Draw url at x, y, w, h. A texture fades in over about 0.22 s after it is made, so a
+    // poster appears smoothly instead of popping in. Returns the texture, or nullptr while
+    // the image is still loading (the caller can draw a placeholder).
+    SDL_Texture* draw(const std::string& url, int x, int y, int w, int h, bool cover = false);
+
     // Call once per frame; drops the least recently used textures over the cap.
     void poll();
 

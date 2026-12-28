@@ -36,6 +36,16 @@ SDL_Color mix(SDL_Color a, SDL_Color b, double weight) {
 
 }  // namespace
 
+SDL_Color blendColor(SDL_Color a, SDL_Color b, float weight) {
+    if (weight < 0.0f) weight = 0.0f;
+    if (weight > 1.0f) weight = 1.0f;
+    auto ch = [weight](int x, int y) {
+        const float v = static_cast<float>(x) * weight + static_cast<float>(y) * (1.0f - weight);
+        return static_cast<Uint8>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
+    };
+    return SDL_Color{ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), ch(a.a, b.a)};
+}
+
 void applyTheme(int index) {
     const Theme& t = themeAt(index);
     colors::bg = toSdl(t.bg);
@@ -46,6 +56,7 @@ void applyTheme(int index) {
     colors::nav = toSdl(t.nav);
     colors::line = toSdl(t.line);
     colors::accent = toSdl(t.accent);
+    colors::accent2 = toSdl(t.accent2);
     colors::onAccent = toSdl(t.onAccent);
     // A dark accent tint (about a quarter accent, three quarters background) for active
     // chips, toggle tracks and icon circles, plus a translucent accent for glows.
@@ -178,6 +189,62 @@ void Ui::line(int x1, int y1, int x2, int y2, int thickness, SDL_Color c) {
     for (int dx = -half; dx <= half; ++dx) {
         for (int dy = -half; dy <= half; ++dy) {
             SDL_RenderDrawLine(renderer_, x1 + dx, y1 + dy, x2 + dx, y2 + dy);
+        }
+    }
+}
+
+void Ui::gradient(int x, int y, int w, int h, SDL_Color from, SDL_Color to, bool horizontal) {
+    if (!renderer_ || w <= 0 || h <= 0) return;
+    const int span = horizontal ? w : h;
+    int bands = span < 64 ? span : 64;
+    if (bands < 1) bands = 1;
+    for (int i = 0; i < bands; ++i) {
+        const int s0 = (span * i) / bands;
+        const int s1 = (span * (i + 1)) / bands;
+        if (s1 <= s0) continue;
+        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(bands);
+        const SDL_Color c = blendColor(from, to, 1.0f - t);
+        if (horizontal) rect(x + s0, y, s1 - s0, h, c);
+        else rect(x, y + s0, w, s1 - s0, c);
+    }
+}
+
+void Ui::gradientRoundRect(int x, int y, int w, int h, int r, SDL_Color from, SDL_Color to,
+                           bool horizontal) {
+    if (!renderer_ || w <= 0 || h <= 0) return;
+    if (r <= 0) {
+        gradient(x, y, w, h, from, to, horizontal);
+        return;
+    }
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (int dy = 0; dy < h; ++dy) {
+        int inset = 0;
+        const int edge = dy < h - 1 - dy ? dy : h - 1 - dy;
+        if (edge < r) {
+            const double d = static_cast<double>(r - edge) - 0.5;
+            const double v = static_cast<double>(r) * static_cast<double>(r) - d * d;
+            const int cut = r - static_cast<int>(std::sqrt(v > 0.0 ? v : 0.0));
+            inset = cut > 0 ? cut : 0;
+        }
+        const int rw = w - 2 * inset;
+        if (rw <= 0) continue;
+        if (!horizontal) {
+            // One fill per row: the colour changes only with the height.
+            const float t = h > 1 ? static_cast<float>(dy) / static_cast<float>(h - 1) : 0.0f;
+            rect(x + inset, y + dy, rw, 1, blendColor(from, to, 1.0f - t));
+            continue;
+        }
+        int bands = w < 48 ? w : 48;
+        if (bands < 1) bands = 1;
+        for (int i = 0; i < bands; ++i) {
+            const int s0 = (rw * i) / bands;
+            const int s1 = (rw * (i + 1)) / bands;
+            if (s1 <= s0) continue;
+            // The gradient is spread across the full width of the shape.
+            const float mid = static_cast<float>(inset + s0 + (s1 - s0) / 2);
+            const float t = w > 1 ? mid / static_cast<float>(w) : 0.0f;
+            rect(x + inset + s0, y + dy, s1 - s0, 1, blendColor(from, to, 1.0f - t));
         }
     }
 }

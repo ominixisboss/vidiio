@@ -13,9 +13,12 @@ Two NROs are built from this folder:
 
 What it does:
 
-- **Layout like the Android app**: a dark theme with poster cards, chips, a hero carousel and
-  a bottom navigation bar: Home, Movies, TV Shows, Anime, Search and Library (My List,
-  Downloads, Add-ons, Settings). **LB / RB** switch sections.
+- **Layout like the Android app**: a colour theme with poster cards, chips, a hero carousel
+  and a bottom navigation bar: Home, Movies, TV Shows, Anime, Search and Library (My List,
+  Downloads, Add-ons, Settings). **LB / RB** switch sections. Each theme has two accent
+  colours: gradients (header strip, shelf bars, hero banner, buttons, progress bars, the
+  loading bar) run from the accent to the second colour, and a soft accent glow sits on the
+  hero banners.
 - **Home**: like the Android home page: a Featured hero carousel, Continue Watching (from
   the watch-progress store on the SD card, saved after 30 seconds, completed at 92 %),
   Popular Movies, Popular TV Shows, Trending Anime and My List shelves. **Y** or the touch
@@ -89,11 +92,19 @@ What it does:
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
   `sdmc:/switch/vidiio_theme.txt` and loaded at the next start. The Switch-only Vidiio
-  Anime NRO also offers 4 extra themes (Straw Hat, Grand Line, Gear Five, Sunny) and
-  starts on Straw Hat.
+  Anime NRO also offers 6 extra themes (Straw Hat, Grand Line, Gear Five, Sunny, Funimation
+  - purple to pink on deep violet - and HiDive - orange to gold on navy) and starts on
+  Straw Hat. The Settings theme row shows a two-tone swatch for each theme (accent and
+  second accent).
+- **Smooth loading**: posters fade in over about 0.22 s when they arrive instead of
+  popping in, and a poster that is still loading shows a soft pulsing placeholder in the
+  theme colours. Two poster workers download images in parallel. Lists show poster-shaped
+  loading placeholders (skeletons) with a sliding accent bar, and short loads use the same
+  sliding bar under the text (episodes, anime details, TMDB results, stream start).
 - **Controller-friendly menus**: Left/Right repeats while held (long rails and grids),
-  lists glide between rows instead of jumping, screens fade in softly, and the hint line
-  shows a small badge for each button (A, B, X, Y, Minus, LB/RB, Left/Right, Up/Down).
+  lists and the Home rails glide between cards instead of jumping, screens fade in softly,
+  and the hint line shows a small badge for each button (A, B, X, Y, Minus, LB/RB,
+  Left/Right, Up/Down).
 - **Downloads**: press **X** on a direct source to download it to
   `sdmc:/switch/vidiio_downloads/`. Library > Downloads shows progress, pause/resume
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
@@ -204,8 +215,8 @@ anime titles play (the app still only browses anime):
   saved on the SD card and used the next time. **Minus** saves
   the title to My List by its AniList id. Continue Watching in Vidiio Anime still lists One
   Pace progress only.
-- **Themes**: all 10 Vidiio themes plus 4 Switch-only themes: Straw Hat (the default),
-  Grand Line, Gear Five and Sunny. The choice is saved to
+- **Themes**: all 10 Vidiio themes plus 6 Switch-only themes: Straw Hat (the default),
+  Grand Line, Gear Five, Sunny, Funimation and HiDive. The choice is saved to
   `sdmc:/switch/vidiio_anime_theme.txt` and loaded at the next start.
 - **Arc progress**: on a One Pace title every arc (the add-on's seasons: Specials, Romance Dawn, ...) shows its state. A finished episode gets a green "Watched" mark in the episode list. The season / arc selector shows a green tick and "Finished" for an arc when every episode of that arc is finished, and the meta line shows "X of Y arcs finished" (for example "3 of 33 arcs finished"). An episode counts as finished once it passes 92 % of its length (the same finish line as watch progress), at the end of file, or when the Next Arc / Up Next countdown starts. The finished episodes are saved in `sdmc:/switch/vidiio_anime_arcs.json` (up to 4000 entries, newest kept) and survive restarts. To fix a wrong mark or replay an arc, on the One Pace Details page press **X** (or the **Mark episode watched / unwatched** button) to toggle the selected episode, or **Y** (or the **Mark arc watched / unwatched** button) to mark every episode of the current arc watched, or — when the arc is finished — to unwatch the whole arc (all finished marks of the arc removed). Marking an episode or arc watched or unwatched also removes any saved resume point for those episodes: unwatched episodes start from the beginning and watched ones leave Continue Watching. Changes are saved at once and the Watch Guide marks refresh.
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
@@ -282,8 +293,9 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
 9. **Continue Watching**: the Home shelf lists One Pace entries only; **X** on a card
    removes it (`progress: removed from Continue Watching: pp_...`).
 10. **Watch guide and themes**: **Y** on Browse opens the guide (`guide: open One Piece
-    watch guide: 33 arcs`). Library > Settings > Theme changes all 14 themes
-    (`ui: theme -> Straw Hat`; `ui: theme: <id>` at start).
+    watch guide: 33 arcs`). Library > Settings > Theme changes all 16 themes
+    (`ui: theme -> Straw Hat`; `ui: theme: <id>` at start). Funimation and HiDive are the
+    last two swatches (bright purple/pink and orange/gold).
 11. **Main NRO**: `vidiio.nro` still opens with the bottom nav, the Movies / TV Shows /
     Anime tabs and the movie / TV add-ons (`app: addons loaded: 16 of 16`,
     `app: addons ready: 17 (AniList Anime catalogue add-on is built in)`).

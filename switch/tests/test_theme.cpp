@@ -42,10 +42,10 @@ static int g_checks = 0;
 
 static void testThemeTable() {
     std::printf("[test] theme table\n");
-    // The main Vidiio app offers the 10 Android-matching themes; the table adds 4 Switch-only
+    // The main Vidiio app offers the 10 Android-matching themes; the table adds 6 Switch-only
     // themes for the Vidiio Anime NRO.
     CHECK_EQ_INT(themeStandardCount(), 10);
-    CHECK_EQ_INT(themeCount(), 14);
+    CHECK_EQ_INT(themeCount(), 16);
     // Default theme is the original Vidiio red.
     CHECK_EQ_STR(themeAt(0).id, "RED");
     CHECK_EQ_STR(themeAt(0).name, "Red");
@@ -65,6 +65,8 @@ static void testThemeTable() {
         CHECK(t.name != nullptr && t.name[0] != '\0');
         // Accent and background must differ so focus rings are always visible.
         CHECK(t.accent.r != t.bg.r || t.accent.g != t.bg.g || t.accent.b != t.bg.b);
+        // The second accent must differ from the first so gradients are visible.
+        CHECK(t.accent.r != t.accent2.r || t.accent.g != t.accent2.g || t.accent.b != t.accent2.b);
         // Accent text must differ from the accent fill.
         CHECK(t.onAccent.r != t.accent.r || t.onAccent.g != t.accent.g || t.onAccent.b != t.accent.b);
         // Surfaces get lighter in the right order: bg < row < panelHi.
@@ -95,6 +97,18 @@ static void testThemeTable() {
     CHECK(themeAt(11).onAccent.r < 64);
     CHECK(themeAt(12).onAccent.r < 64);
     CHECK(themeAt(13).onAccent.r < 64);
+
+    // Bright Funimation and HiDive themes for the Vidiio Anime NRO.
+    CHECK_EQ_STR(themeIdAt(14), "FUNIMATION");
+    CHECK_EQ_STR(themeAt(14).name, "Funimation");
+    CHECK_EQ_INT(themeAt(14).accent.r, 168);
+    CHECK_EQ_INT(themeAt(14).accent2.r, 255);
+    CHECK_EQ_INT(themeAt(14).onAccent.r, 255);
+    CHECK_EQ_STR(themeIdAt(15), "HIDIVE");
+    CHECK_EQ_STR(themeAt(15).name, "HiDive");
+    CHECK_EQ_INT(themeAt(15).accent.r, 255);
+    CHECK_EQ_INT(themeAt(15).accent2.b, 40);
+    CHECK(themeAt(15).onAccent.r < 64);
 }
 
 static void testThemeLookup() {
@@ -109,6 +123,8 @@ static void testThemeLookup() {
     CHECK_EQ_INT(themeIndexById("grandline"), 11);
     CHECK_EQ_INT(themeIndexById("Gear5"), 12);
     CHECK_EQ_INT(themeIndexById("sunny"), 13);
+    CHECK_EQ_INT(themeIndexById("Funimation"), 14);
+    CHECK_EQ_INT(themeIndexById("hidive"), 15);
     CHECK_EQ_INT(themeIndexById(""), -1);
     CHECK_EQ_INT(themeIndexById("not a theme"), -1);
     CHECK_EQ_STR(themeIdAt(1), "BLUE");
@@ -172,6 +188,8 @@ static void testThemeFile() {
     // Switch-only theme ids round-trip like the standard ones.
     writeText(path, "sunny\n");
     CHECK_EQ_INT(loadThemeIndex(path), 13);
+    writeText(path, "hidive\n");
+    CHECK_EQ_INT(loadThemeIndex(path), 15);
 
     std::remove(path.c_str());
     std::remove((path + ".tmp").c_str());

@@ -18,6 +18,7 @@ inline SDL_Color row = {20, 20, 22, 255};       // unselected list row, chips
 inline SDL_Color nav = {12, 12, 13, 255};       // bottom navigation bar
 inline SDL_Color line = {32, 32, 34, 255};      // thin separators and borders
 inline SDL_Color accent = {229, 9, 20, 255};    // highlights, focus rings, active tab
+inline SDL_Color accent2 = {255, 138, 0, 255};  // second accent hue for gradients
 inline SDL_Color onAccent = {255, 255, 255, 255};  // text and icons on an accent fill
 inline SDL_Color accentSoft = {66, 14, 18, 255};   // dark accent tint for pills and chips
 inline SDL_Color accentFaint = {229, 9, 20, 70};   // translucent accent for glows
@@ -34,6 +35,10 @@ void applyTheme(int index);
 
 // 0..255 alpha copy of a colour.
 SDL_Color withAlpha(SDL_Color c, int alpha);
+
+// Blend two colours: weight is how much of a is in the result (0 = b, 1 = a). Alpha blends
+// too, so a gradient can fade out to transparent.
+SDL_Color blendColor(SDL_Color a, SDL_Color b, float weight);
 
 class Ui {
 public:
@@ -52,6 +57,14 @@ public:
     void triangle(int cx, int topY, int baseW, int height, SDL_Color c);
     // Straight line with a simple thickness.
     void line(int x1, int y1, int x2, int y2, int thickness, SDL_Color c);
+
+    // Linear gradient from `from` to `to`, left to right (or top to bottom when horizontal
+    // is false). Drawn in a few dozen bands, so it is cheap enough for every frame.
+    void gradient(int x, int y, int w, int h, SDL_Color from, SDL_Color to, bool horizontal = true);
+    // Rounded rectangle filled with a gradient. Vertical gradients cost one fill per row;
+    // horizontal ones spread the gradient across the width in bands.
+    void gradientRoundRect(int x, int y, int w, int h, int r, SDL_Color from, SDL_Color to,
+                           bool horizontal = true);
 
     // Draw one line of text. Returns the drawn width in pixels.
     int text(const std::string& s, int x, int y, SDL_Color c, int size = 22, bool bold = false);

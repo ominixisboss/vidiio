@@ -113,7 +113,7 @@ bool isSection(Screen s) {
     return false;
 }
 
-// Themes offered by this NRO: the original 10 in the main app, all 14 (with the four
+// Themes offered by this NRO: the original 10 in the main app, all 16 (with the six
 // Switch-only themes) in the Vidiio Anime NRO.
 int editionThemeCount() { return kAnimeEdition ? themeCount() : themeStandardCount(); }
 
@@ -803,6 +803,7 @@ struct App::Impl {
     int homeRowKind = 0;
     int homeSel[6] = {0, 0, 0, 0, 0, 0};
     int homeScroll[6] = {0, 0, 0, 0, 0, 0};
+    float homeScrollAnim[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};  // eased rail scroll (cards)
     float homeViewY = 0.0f;
     float homeViewTargetY = 0.0f;  // eased target of homeViewY
 
@@ -1115,6 +1116,10 @@ struct App::Impl {
     void drawHintRow(const std::string& hints, int x0, int maxW, int baseY);
     void drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
                         int b);
+    void drawLoadingCard(int x, int y, int w, int h, float phase = 0.0f);
+    void drawSkeletonGrid(int x0, int y0, int cols, int rows, int cardW, int cardH, int gapX, int gapY, bool titles);
+    void drawLoadingBar(int cx, int y);
+    void drawLoading(const std::string& label, int cx, int y);
     void drawPosterGrid(const std::vector<MediaItem>& items, int& sel, int& scrollRow, float& scrollAnim, int x0,
                         int y0, int cols, int visibleRows, int cardW, int cardH, int gapX, int gapY, int action,
                         int param);
@@ -5877,15 +5882,17 @@ void App::Impl::drawNavBar() {
         const bool on = (i == active);
         if (on) {
             ui.roundRect(cx - 32, y + 7, 64, 30, 15, colors::accentFaint);
-            ui.rect(cx - 14, y, 28, 3, colors::accent);
+            ui.gradient(cx - 16, y, 32, 3, colors::accent, colors::accent2);
         }
-        drawNavIcon(kTabs[i].screen, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255}, colors::nav);
+        drawNavIcon(kTabs[i].screen, cx, y + 22, on ? colors::accent : SDL_Color{140, 140, 140, 255}, colors::nav);
         ui.textCenter(kTabs[i].label, cx, y + 42, on ? colors::accent : SDL_Color{145, 145, 145, 255}, 16, on);
         registerTouch(x, y, itemW, kNavH, TA_Nav, i);
     }
 }
 
 void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
+    // A thin accent-to-accent2 strip at the top edge gives every screen the theme colours.
+    ui.gradient(0, 0, kScreenW, 2, colors::accent, colors::accent2);
     if (kAnimeEdition) {
         // Vidiio Anime: Crunchyroll-style top tab bar on every screen: the emblem and the
         // section tabs, with the active tab underlined in the theme accent, and the page
@@ -5909,7 +5916,7 @@ void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
             const bool on = (i == active);
             const int tw = ui.textWidth(label, 18, true);
             ui.text(label, x, 21, on ? colors::text : SDL_Color{150, 150, 150, 255}, 18, true);
-            if (on) ui.rect(x, kHeaderH - 4, tw, 3, colors::accent);
+            if (on) ui.gradient(x, kHeaderH - 4, tw, 3, colors::accent, colors::accent2);
             registerTouch(x - 10, 2, tw + 20, kHeaderH - 4, TA_Nav, i);
             x += tw + 30;
         }
@@ -5997,15 +6004,54 @@ void App::Impl::drawHintRow(const std::string& hints, int x0, int maxW, int base
     if (cut) ui.text("...", x, labelY, colors::textDim, labelSize);
 }
 
+// Loading placeholder card: a soft pulsing gradient panel in the theme colours, shown while
+// a poster loads (and behind the loading grids). phase offsets the pulse per column so the
+// grid shimmers from left to right.
+void App::Impl::drawLoadingCard(int x, int y, int w, int h, float phase) {
+    const float t = static_cast<float>(SDL_GetTicks() % 1500) / 1500.0f + phase;
+    const float wave = 0.5f - 0.5f * std::cos(t * 6.2831853f);  // 0..1 smooth pulse
+    const SDL_Color top = blendColor(colors::panelHi, colors::accentSoft, 0.70f + 0.30f * wave);
+    const SDL_Color bottom = blendColor(colors::row, colors::accent2, 0.93f - 0.15f * wave);
+    ui.gradientRoundRect(x, y, w, h, 14, top, bottom, false);
+}
+
+void App::Impl::drawSkeletonGrid(int x0, int y0, int cols, int rows, int cardW, int cardH, int gapX, int gapY,
+                                 bool titles) {
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const int x = x0 + c * (cardW + gapX);
+            const int y = y0 + r * (cardH + gapY);
+            drawLoadingCard(x, y, cardW, cardH, static_cast<float>(c) * 0.06f);
+            if (titles) ui.roundRect(x, y + cardH + 10, cardW - 30, 10, 5, colors::row);
+        }
+    }
+}
+
+// A short accent-to-accent2 bar that slides back and forth: the loading motion for lists.
+void App::Impl::drawLoadingBar(int cx, int y) {
+    const int trackW = 180, trackH = 5;
+    const int tx = cx - trackW / 2;
+    ui.roundRect(tx, y, trackW, trackH, 2, colors::row);
+    const int barW = 62;
+    const Uint32 phase = SDL_GetTicks() % 1300;
+    float t = phase < 650 ? static_cast<float>(phase) / 650.0f : static_cast<float>(1300 - phase) / 650.0f;
+    t = t * t * (3.0f - 2.0f * t);  // ease in and out
+    const int bx = tx + static_cast<int>((trackW - barW) * t);
+    ui.gradient(bx, y + 1, barW, trackH - 2, colors::accent, colors::accent2);
+}
+
+void App::Impl::drawLoading(const std::string& label, int cx, int y) {
+    ui.textCenter(label, cx, y, colors::textDim, 24);
+    drawLoadingBar(cx, y + 40);
+}
+
 void App::Impl::drawPosterCard(const MediaItem& it, bool selected, int x, int y, int w, int h, int action, int a,
                                int b) {
     if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 18, colors::accent);
     ui.roundRect(x, y, w, h, 14, colors::panel);
-    SDL_Texture* tex = posters.texture(it.poster, w, h);
-    if (tex) {
-        SDL_Rect dst{x, y, w, h};
-        SDL_RenderCopy(renderer, tex, nullptr, &dst);
-    } else {
+    if (!posters.draw(it.poster, x, y, w, h)) {
+        // Poster still loading: a pulsing accent placeholder instead of an empty box.
+        if (!it.poster.empty()) drawLoadingCard(x, y, w, h);
         const std::string letter = it.name.empty() ? std::string("?") : it.name.substr(0, 1);
         ui.textCenter(letter, x + w / 2, y + h / 2 - 18, colors::textDim, 32, true);
     }
@@ -6208,10 +6254,16 @@ void App::Impl::loadAnimeLogo() {
 }
 
 void App::Impl::renderBoot() {
+    // Theme colour bands at the top and bottom of the boot screen.
+    ui.gradient(0, 0, kScreenW, 6, colors::accent, colors::accent2);
+    ui.gradient(0, kScreenH - 6, kScreenW, 6, colors::accent2, colors::accent, true);
     if (kAnimeEdition && animeLogoBoot) {
         // Vidiio Anime: the One Piece emblem replaces the plain text logo.
         const int lx = (kScreenW - kBootLogoSize) / 2, ly = 124;
         const int radius = static_cast<int>(kBootLogoSize * vidiio::kAnimeLogoCorner + 0.5f);
+        // Two-colour rim: accent2 outside, accent inside, then the emblem.
+        ui.roundRect(lx - kLogoRim - 3, ly - kLogoRim - 3, kBootLogoSize + 2 * kLogoRim + 6,
+                     kBootLogoSize + 2 * kLogoRim + 6, radius + kLogoRim + 3, colors::accent2);
         ui.roundRect(lx - kLogoRim, ly - kLogoRim, kBootLogoSize + 2 * kLogoRim, kBootLogoSize + 2 * kLogoRim,
                      radius + kLogoRim, colors::accent);
         SDL_Rect dst{lx, ly, kBootLogoSize, kBootLogoSize};
@@ -6236,7 +6288,15 @@ void App::Impl::renderHome() {
         if (homeShelfAvailable(k)) avail.push_back(k);
     }
     if (avail.empty()) {
-        ui.textCenter("Loading...", kScreenW / 2, 320, colors::textDim, 26);
+        // No shelf is ready yet: a skeleton banner and rail fill the page while it loads.
+        const int heroH = kAnimeEdition ? 300 : 238;
+        const int top = kHeaderH + 8;
+        drawLoadingCard(28, top, kScreenW - 56, heroH, 0.0f);
+        drawLoadingBar(kScreenW / 2, top + heroH + 8);
+        const int railY = top + heroH + 26;
+        for (int c = 0; c < 8; ++c) {
+            drawLoadingCard(28 + c * (134 + 14), railY, 134, 201, static_cast<float>(c) * 0.06f);
+        }
         drawHint("A/X Search   LB/RB Sections   Minus Favorite   Plus Quit");
         return;
     }
@@ -6302,44 +6362,54 @@ void App::Impl::renderHome() {
             const int cgap = 14;
             const int railY = y + 32;
             const int maxCards = isCont ? 5 : 8;
-            if (kAnimeEdition) {
-                // Vidiio Anime: a short accent bar marks each rail heading (Crunchyroll-like).
-                ui.rect(28, y + 6, 4, 18, colors::accent);
-                ui.text(kShelfTitle[k], 40, y + 2, colors::text, 21, true);
-            } else {
-                ui.text(kShelfTitle[k], 28, y + 2, colors::text, 20, true);
-            }
+            // A small accent-to-accent2 bar marks each rail heading (in both NROs).
+            ui.gradient(28, y + 6, 4, 18, colors::accent, colors::accent2, false);
+            ui.text(kShelfTitle[k], 40, y + 2, colors::text, kAnimeEdition ? 21 : 20, true);
             const int sel = count > 0 ? std::max(0, std::min(count - 1, homeSel[k])) : -1;
             const int scroll = std::max(0, std::min(homeScroll[k], std::max(0, count - maxCards)));
             if (count > maxCards) {
                 ui.textRight(std::to_string(sel + 1) + " / " + std::to_string(count), kScreenW - 28, y + 4,
                              colors::textDim, 15);
             }
+            // Glide the rail toward the target card: draw one extra card on each side while the
+            // eased offset catches up, so a card slides in from the right (or out to the left).
+            const float step = static_cast<float>(cardW + cgap);
+            float& animScroll = homeScrollAnim[k];
+            const float targetScroll = static_cast<float>(scroll);
+            if (std::fabs(animScroll - targetScroll) > 2.0f) {
+                animScroll = targetScroll;
+            } else {
+                animScroll += (targetScroll - animScroll) * std::min(1.0f, frameDt * 16.0f);
+                if (std::fabs(targetScroll - animScroll) < 0.01f) animScroll = targetScroll;
+            }
+            const int shift = static_cast<int>(std::lround((animScroll - targetScroll) * step));
             if (isCont) {
                 const std::vector<ProgressEntry> recent = continueEntries();
-                for (int c = 0; c < maxCards; ++c) {
-                    const int i = scroll + c;
-                    if (i >= count || i >= static_cast<int>(recent.size())) break;
-                    const int cx = 28 + c * (cardW + cgap);
-                    if (intersects(railY, cardH)) {
+                if (intersects(railY, cardH)) {
+                    for (int c = -1; c <= maxCards; ++c) {
+                        const int i = scroll + c;
+                        if (i < 0 || i >= count || i >= static_cast<int>(recent.size())) continue;
+                        const int cx = 28 + c * (cardW + cgap) - shift;
+                        if (cx + cardW <= 0 || cx >= kScreenW) continue;
                         renderContinueCard(recent[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx,
                                            railY, cardW, cardH, i, fullyVisible(railY, cardH));
                     }
                 }
             } else {
-                for (int c = 0; c < maxCards; ++c) {
+                for (int c = -1; c <= maxCards; ++c) {
                     const int i = scroll + c;
-                    if (i >= count) break;
-                    const int cx = 28 + c * (cardW + cgap);
+                    if (i < 0 || i >= count) continue;
+                    const int cx = 28 + c * (cardW + cgap) - shift;
+                    if (cx + cardW <= 0 || cx >= kScreenW) continue;
                     if (!intersects(railY - 4, cardH + 8)) continue;
                     if (!fullyVisible(railY, cardH)) {
                         // Partly visible card at the content edge (or mid-scroll): draw it
                         // without a touch target.
-                        SDL_Texture* tex = posters.texture(items[static_cast<size_t>(i)].poster, cardW, cardH);
                         ui.roundRect(cx, railY, cardW, cardH, 14, colors::panel);
-                        if (tex) {
-                            SDL_Rect dst{cx, railY, cardW, cardH};
-                            SDL_RenderCopy(renderer, tex, nullptr, &dst);
+                        if (!posters.draw(items[static_cast<size_t>(i)].poster, cx, railY, cardW, cardH)) {
+                            if (!items[static_cast<size_t>(i)].poster.empty()) {
+                                drawLoadingCard(cx, railY, cardW, cardH);
+                            }
                         }
                         if (i == sel && k == homeRowKind) ui.roundRect(cx - 4, railY - 4, cardW + 8, cardH + 8, 18, colors::accent);
                     } else {
@@ -6375,29 +6445,29 @@ void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int
         // line, one description line and a "Start Watching" pill in the theme accent.
         if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 22, colors::accent);
         ui.roundRect(x, y, w, h, 18, colors::menu);
-        SDL_Texture* tex = posters.texture(it.poster, w, h, true);
-        if (tex) {
-            SDL_Rect dst{x, y, w, h};
-            SDL_RenderCopy(renderer, tex, nullptr, &dst);
+        if (!posters.draw(it.poster, x, y, w, h, true)) {
+            if (!it.poster.empty()) drawLoadingCard(x, y, w, h);
         }
-        ui.rect(x + 1, y + 1, w - 2, h - 2, {0, 0, 0, 96});
-        ui.rect(x + 1, y + h - 206, w - 2, 204, {0, 0, 0, 186});
+        // A soft accent glow at the top and a dark fade at the bottom: the banner keeps its
+        // colours while the text stays easy to read.
+        ui.gradient(x + 1, y + 1, w - 2, 46, withAlpha(colors::accent, 80), withAlpha(colors::accent, 0), false);
+        ui.gradient(x + 1, y + h - 216, w - 2, 214, {0, 0, 0, 0}, {0, 0, 0, 205}, false);
         const bool onePace = isOnePaceId(it.id);
         const std::string tag = onePace ? "ONE PACE" : "ANIME";
         const int tagW = ui.textWidth(tag, 14, true) + 22;
-        ui.roundRect(x + 28, y + h - 196, tagW, 26, 13, colors::accent);
+        ui.gradientRoundRect(x + 28, y + h - 196, tagW, 26, 13, colors::accent, colors::accent2);
         ui.text(tag, x + 39, y + h - 191, colors::onAccent, 14, true);
         ui.text(fit(it.name, w - 200, 42, true), x + 28, y + h - 162, colors::text, 42, true);
         std::string meta = onePace ? "One Pace" : "Anime series";
         if (!it.releaseInfo.empty()) meta += "  ·  " + it.releaseInfo;
         if (!it.imdbRating.empty()) meta += "  ·  " + it.imdbRating;
-        ui.text(fit(meta, w - 200, 17, true), x + 28, y + h - 110, colors::accent, 17, true);
+        ui.text(fit(meta, w - 200, 17, true), x + 28, y + h - 110, colors::accent2, 17, true);
         if (!it.description.empty()) {
             ui.paragraph(it.description, x + 28, y + h - 84, w - 280, SDL_Color{225, 225, 225, 255}, 16, 1);
         }
         // "Start Watching" pill: same action as opening the featured title (A).
         const int bw = 232, bh = 44, bx = x + 28, by = y + h - 52;
-        ui.roundRect(bx, by, bw, bh, bh / 2, colors::accent);
+        ui.gradientRoundRect(bx, by, bw, bh, bh / 2, colors::accent, colors::accent2);
         drawPlayTriangle(ui, bx + 22, by + 12, 10, 20, colors::onAccent);
         ui.text("Start Watching", bx + 44, by + 11, colors::onAccent, 19, true);
         if (touchable) registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
@@ -6414,18 +6484,16 @@ void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int
     }
     if (selected) ui.roundRect(x - 4, y - 4, w + 8, h + 8, 20, colors::accent);
     ui.roundRect(x, y, w, h, 16, colors::menu);
-    SDL_Texture* tex = posters.texture(it.poster, w, h, true);
-    if (tex) {
-        SDL_Rect dst{x, y, w, h};
-        SDL_RenderCopy(renderer, tex, nullptr, &dst);
-        ui.rect(x + 2, y + 2, w - 4, h - 4, {0, 0, 0, 110});
+    if (!posters.draw(it.poster, x, y, w, h, true)) {
+        if (!it.poster.empty()) drawLoadingCard(x, y, w, h);
     }
-    ui.rect(x + 2, y + h - 118, w - 4, 116, {0, 0, 0, 155});
+    ui.gradient(x + 2, y + 2, w - 4, 70, withAlpha(colors::accent, 70), withAlpha(colors::accent, 0), false);
+    ui.gradient(x + 2, y + h - 126, w - 4, 124, {0, 0, 0, 0}, {0, 0, 0, 185}, false);
     std::string meta = isOnePaceId(it.id) ? "One Pace"
                      : (it.type == "anime" ? "Anime" : (it.type == "series" ? "TV Show" : "Movie"));
     if (!it.releaseInfo.empty()) meta += "  ·  " + it.releaseInfo;
     if (!it.imdbRating.empty()) meta += "  ·  IMDb " + it.imdbRating;
-    ui.text(fit(meta, w - 160, 16, true), x + 28, y + h - 110, colors::accent, 16, true);
+    ui.text(fit(meta, w - 160, 16, true), x + 28, y + h - 110, colors::accent2, 16, true);
     ui.text(fit(it.name, w - 160, 32, true), x + 28, y + h - 90, colors::text, 32, true);
     if (!it.description.empty()) {
         ui.paragraph(it.description, x + 28, y + h - 48, w - 180, SDL_Color{220, 220, 220, 255}, 16, 1);
@@ -6476,12 +6544,10 @@ void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x,
             }
         }
     }
-    SDL_Texture* tex = poster.empty() ? nullptr : posters.texture(poster, w, h, true);
-    if (tex) {
-        SDL_Rect dst{x, y, w, h};
-        SDL_RenderCopy(renderer, tex, nullptr, &dst);
+        if (!poster.empty() && posters.draw(poster, x, y, w, h, true)) {
         ui.rect(x + 1, y + 1, w - 2, h - 2, {0, 0, 0, 70});
     } else {
+        if (!poster.empty()) drawLoadingCard(x, y, w, h);
         ui.textCenter(fit(e.title.empty() ? e.key : e.title, w - 20, 18, true), x + w / 2, y + 30, colors::text,
                       18, true);
     }
@@ -6492,7 +6558,8 @@ void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x,
     double frac = e.durationSec > 0.0 ? e.positionSec / e.durationSec : 0.0;
     frac = std::max(0.0, std::min(1.0, frac));
     ui.rect(x + 1, y + h - 5, w - 2, 4, {62, 62, 62, 255});
-    ui.rect(x + 1, y + h - 5, static_cast<int>((w - 2) * frac), 4, colors::accent);
+    const int fillW = static_cast<int>((w - 2) * frac);
+    if (fillW > 0) ui.gradient(x + 1, y + h - 5, fillW, 4, colors::accent, colors::accent2);
     const std::string pct = std::to_string(static_cast<int>(frac * 100.0 + 0.5)) + "%";
     const int pw = ui.textWidth(pct, 14, true) + 18;
     ui.roundRect(x + 8, y + 8, pw, 22, 8, {0, 0, 0, 190});
@@ -6520,15 +6587,21 @@ void App::Impl::renderBrowse(int kind) {
     drawChips(labels, tab, 76, browseChipFocus[kind], TA_BrowseTab);
     const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 42 : 14;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     std::shared_ptr<BrowseState> st = browseStates[kind][tab];
-    if (!st) {
-        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
-        drawHint(listHint);
-        return;
+    bool listLoading = !st;
+    std::unique_lock<std::mutex> lk;
+    if (st) {
+        lk = std::unique_lock<std::mutex>(st->m);
+        listLoading = st->loading;
     }
-    std::unique_lock<std::mutex> lk(st->m);
-    if (st->loading) {
-        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+    if (listLoading) {
+        // Poster skeletons in the theme colours while the catalogue loads.
+        drawSkeletonGrid(x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, kAnimeEdition);
+        drawLoadingBar(kScreenW / 2, 112);
         drawHint(listHint);
         return;
     }
@@ -6543,10 +6616,6 @@ void App::Impl::renderBrowse(int kind) {
         drawHint(listHint);
         return;
     }
-    const int kCardW = 150, kGapX = 18;
-    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
-    const int kGapY = kAnimeEdition ? 42 : 14;
-    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     const std::vector<MediaItem> items = st->items;
     lk.unlock();
     int sel = browseSel[kind];
@@ -6568,7 +6637,7 @@ void App::Impl::renderAnime() {
     if (kAnimeEdition) {
         const int gw = 156, gx = kScreenW - 28 - gw, gy = 76, gh = 32;
         ui.roundRect(gx, gy, gw, gh, 16, colors::panelHi);
-        ui.roundRect(gx, gy, 5, gh, 2, colors::accent);
+        ui.gradientRoundRect(gx, gy, 5, gh, 2, colors::accent, colors::accent2, false);
         ui.textCenter("Watch Guide", gx + gw / 2 + 2, gy + 6, colors::text, 16, true);
         registerTouch(gx, gy, gw, gh, TA_OpenGuide);
     }
@@ -6587,8 +6656,13 @@ void App::Impl::renderAnime() {
     if (onePace) {
         // One Pace section: titles of the two bundled One Pace addons.
         std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+        const int kCardW = 150, kGapX = 18;
+        const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+        const int kGapY = kAnimeEdition ? 42 : 14;
+        const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
         if (!pc) {
-            ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+            drawSkeletonGrid(x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, kAnimeEdition);
+            drawLoadingBar(kScreenW / 2, 112);
             drawHint(listHint);
             return;
         }
@@ -6596,7 +6670,8 @@ void App::Impl::renderAnime() {
         {
             std::lock_guard<std::mutex> lk(pc->m);
             if (pc->loading) {
-                ui.textCenter("Loading One Pace...", kScreenW / 2, 330, colors::textDim, 26);
+                drawSkeletonGrid(x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, kAnimeEdition);
+                drawLoadingBar(kScreenW / 2, 112);
                 drawHint(listHint);
                 return;
             }
@@ -6614,10 +6689,6 @@ void App::Impl::renderAnime() {
             items.reserve(pc->items.size());
             for (const OnePaceTitle& t : pc->items) items.push_back(t.item);
         }
-        const int kCardW = 150, kGapX = 18;
-        const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
-        const int kGapY = kAnimeEdition ? 42 : 14;
-        const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
         int sel = animeSel;
         int scroll = animeScroll;
         float anim = animeScrollAnim;
@@ -6629,15 +6700,20 @@ void App::Impl::renderAnime() {
         return;
     }
 
+    const int kCardW = 150, kGapX = 18;
+    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
+    const int kGapY = kAnimeEdition ? 42 : 14;
+    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     std::shared_ptr<AnimeState> st = animeStates[tab];
-    if (!st) {
-        ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
-        drawHint(listHint);
-        return;
+    bool animeLoading = !st;
+    std::unique_lock<std::mutex> lk;
+    if (st) {
+        lk = std::unique_lock<std::mutex>(st->m);
+        animeLoading = st->loading;
     }
-    std::unique_lock<std::mutex> lk(st->m);
-    if (st->loading) {
-        ui.textCenter("Loading anime...", kScreenW / 2, 330, colors::textDim, 26);
+    if (animeLoading) {
+        drawSkeletonGrid(x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, kAnimeEdition);
+        drawLoadingBar(kScreenW / 2, 112);
         drawHint(listHint);
         return;
     }
@@ -6656,10 +6732,6 @@ void App::Impl::renderAnime() {
     items.reserve(st->items.size());
     for (const AnimeItem& a : st->items) items.push_back(animeAsRow(a));
     lk.unlock();
-    const int kCardW = 150, kGapX = 18;
-    const int kCardH = kAnimeEdition ? 200 : 225;  // Vidiio Anime: room for the title under the poster
-    const int kGapY = kAnimeEdition ? 42 : 14;
-    const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
     int sel = animeSel;
     int scroll = animeScroll;
     float anim = animeScrollAnim;
@@ -7105,8 +7177,8 @@ void App::Impl::renderLibrary() {
                      selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(28, y, 6, 82, 3, colors::accent);
         const int cx = 82, cy = y + 41;
-        ui.circle(cx, cy, 25, selected ? colors::accentFaint : SDL_Color{38, 38, 42, 255});
-        const SDL_Color ic = selected ? colors::accent : SDL_Color{225, 225, 225, 255};
+        ui.circle(cx, cy, 25, selected ? colors::accent : colors::accentSoft);
+        const SDL_Color ic = selected ? colors::onAccent : colors::accent;
         if (rows[static_cast<size_t>(i)].icon == 0) {
             drawHeart(cx, cy, 12, ic);
         } else if (rows[static_cast<size_t>(i)].icon == 1) {
@@ -7121,7 +7193,7 @@ void App::Impl::renderLibrary() {
             ui.roundRect(cx + 2, cy + 2, 10, 10, 2, ic);
         } else {
             ui.circle(cx, cy, 9, ic);
-            ui.circle(cx, cy, 4, selected ? colors::panelHi : colors::bg);
+            ui.circle(cx, cy, 4, selected ? colors::accent : colors::accentSoft);
             ui.line(cx, cy - 9, cx, cy - 13, 3, ic);
             ui.line(cx + 7, cy + 6, cx + 11, cy + 10, 3, ic);
             ui.line(cx + 7, cy - 6, cx + 11, cy - 10, 3, ic);
@@ -7204,27 +7276,31 @@ void App::Impl::renderSettings() {
         ui.text(rows[static_cast<size_t>(i)].label, rowX + 26, y + 9, selected ? colors::accent : colors::textDim, 20,
                 true);
         // Row 0 is the theme picker: leave room on the right for the colour swatches.
-        const int valueW = rowW - 26 - 26 - (i == 0 ? 350 : 0);
+        const int valueW = rowW - 26 - 26 - (i == 0 ? 460 : 0);
         ui.text(fit(rows[static_cast<size_t>(i)].value, valueW, 17, false), rowX + 26, y + 41, colors::text, 17);
         registerTouch(rowX, y, rowW, rowH, TA_SettingsRow, i);
     }
     // Theme swatches on the right of the Theme row; tap one to pick that theme.
     if (scroll == 0) {
         const int n = editionThemeCount();
-        const int sw = 22, sg = 10;
+        const int sw = 20, sg = 8;
         const int totalW = n * sw + (n - 1) * sg;
         const int sx = rowX + rowW - 26 - totalW;
         const int sy = 76 + (rowH - sw) / 2;
         for (int t = 0; t < n; ++t) {
             const Theme& th = themeAt(t);
             const SDL_Color c{th.accent.r, th.accent.g, th.accent.b, 255};
+            const SDL_Color c2{th.accent2.r, th.accent2.g, th.accent2.b, 255};
             const int cx = sx + sw / 2 + t * (sw + sg);
             const int cy = sy + sw / 2;
+            // Two-tone swatch: the theme accent with its gradient partner on the right.
             if (t == themeIndex) {
                 ui.circle(cx, cy, 14, colors::text);
                 ui.circle(cx, cy, 11, c);
+                ui.circle(cx + 4, cy + 4, 5, c2);
             } else {
                 ui.circle(cx, cy, 10, c);
+                ui.circle(cx + 4, cy + 4, 4, c2);
             }
             registerTouch(cx - 14, cy - 14, 28, 28, TA_ThemePick, t);
         }
@@ -7274,8 +7350,11 @@ void App::Impl::renderSearch() {
         }
     }
     if (loading) {
-        ui.textCenter("Searching \"" + fit(query, 700, 24, true) + "\"...", kScreenW / 2, 330, colors::textDim,
-                      24);
+        const int kCardW = 150, kGapX = 18;
+        const int kCardH = kAnimeEdition ? 190 : 222;  // Vidiio Anime: room for the title under the poster
+        const int kGapY = kAnimeEdition ? 40 : 12;
+        const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+        drawSkeletonGrid(x0, 154, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, kAnimeEdition);
         drawHint("A / X Search   B Back   Plus Quit");
         return;
     }
@@ -7333,7 +7412,7 @@ void App::Impl::renderDetail() {
                 candidates = matchPickerState->candidates;
             }
             if (loading) {
-                ui.textCenter("Searching TMDB...", kScreenW / 2, byy + bh / 2 - 10, colors::textDim, 22);
+                drawLoading("Searching TMDB...", kScreenW / 2, byy + bh / 2 - 20);
             } else if (candidates.empty()) {
                 ui.textCenter(fit(error.empty() ? std::string("No TMDB results.") : error, bw - 80, 20, false),
                               kScreenW / 2, byy + bh / 2 - 10, colors::warn, 20);
@@ -7400,10 +7479,8 @@ void App::Impl::renderDetail() {
     // Poster on the left.
     const int px = 28, py = 80, pw = 196, ph = 294;
     ui.roundRect(px, py, pw, ph, 16, colors::row);
-    if (SDL_Texture* tex = posters.texture(detailItem.poster, pw, ph)) {
-        SDL_Rect dst{px, py, pw, ph};
-        SDL_RenderCopy(renderer, tex, nullptr, &dst);
-    } else {
+    if (!posters.draw(detailItem.poster, px, py, pw, ph)) {
+        if (!detailItem.poster.empty()) drawLoadingCard(px, py, pw, ph);
         const std::string letter = detailItem.name.empty() ? std::string("?") : detailItem.name.substr(0, 1);
         ui.textCenter(letter, px + pw / 2, py + ph / 2 - 24, colors::textDim, 44, true);
     }
@@ -7474,7 +7551,7 @@ void App::Impl::renderDetail() {
     // Season selector (2+ seasons), then the episode list of the selected season.
     if (!st) {
         ui.text("Episodes", rx, 326, colors::text, 20, true);
-        ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
+        drawLoading("Loading episodes...", kScreenW / 2 + 100, 430);
         drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
@@ -7483,7 +7560,7 @@ void App::Impl::renderDetail() {
     std::vector<SeasonGroup> groups = detailSeasonGroups(&loading, &error);
     if (loading) {
         ui.text("Episodes", rx, 326, colors::text, 20, true);
-        ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
+        drawLoading("Loading episodes...", kScreenW / 2 + 100, 430);
         drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
@@ -7582,10 +7659,8 @@ void App::Impl::renderAnimeDetail() {
     // Poster on the left (same place as the normal details page).
     const int px = 28, py = 80, pw = 196, ph = 294;
     ui.roundRect(px, py, pw, ph, 16, colors::row);
-    if (SDL_Texture* tex = posters.texture(a.poster, pw, ph)) {
-        SDL_Rect dst{px, py, pw, ph};
-        SDL_RenderCopy(renderer, tex, nullptr, &dst);
-    } else {
+    if (!posters.draw(a.poster, px, py, pw, ph)) {
+        if (!a.poster.empty()) drawLoadingCard(px, py, pw, ph);
         const std::string letter = a.title.empty() ? std::string("?") : a.title.substr(0, 1);
         ui.textCenter(letter, px + pw / 2, py + ph / 2 - 24, colors::textDim, 44, true);
     }
@@ -7644,7 +7719,7 @@ void App::Impl::renderAnimeDetail() {
         valid = animeDetailState->detail.valid;
     }
     if (loading) {
-        ui.textCenter("Loading anime details...", kScreenW / 2 + 100, 430, colors::textDim, 24);
+        drawLoading("Loading anime details...", kScreenW / 2 + 100, 420);
         drawHint("Please wait   B Back   Plus Quit");
         return;
     }
@@ -7875,7 +7950,7 @@ void App::Impl::renderSources() {
                 drawHint("B Back   LB/RB Sections   Plus Quit");
             }
         } else {
-            ui.textCenter("Searching addons...", kScreenW / 2, 330, colors::textDim, 24);
+            drawLoading("Searching addons...", kScreenW / 2, 320);
             drawHint("B Back   LB/RB Sections   Plus Quit");
         }
         return;
@@ -8144,7 +8219,7 @@ void App::Impl::renderPlayer() {
             ui.textCenter("Video comes from torrent peers. Press B to stop.", kScreenW / 2, 404,
                           colors::textDim, 18);
         } else {
-            ui.textCenter("Loading stream...", kScreenW / 2, 340, colors::textDim, 26);
+            drawLoading("Loading stream...", kScreenW / 2, 330);
         }
     }
 
@@ -8156,7 +8231,7 @@ void App::Impl::renderPlayer() {
 
     if (!playerError.empty()) {
         ui.roundRect(240, 270, 800, 180, 16, colors::panel);
-        ui.rect(240, 270, 800, 4, colors::accent);
+        ui.gradient(240, 270, 800, 4, colors::accent, colors::accent2);
         ui.textCenter("Playback failed", kScreenW / 2, 292, colors::bad, 26, true);
         ui.textCenter(fit(playerError, 740, 20, false), kScreenW / 2, 338, colors::text, 20);
         ui.textCenter("Press B to go back", kScreenW / 2, 398, colors::textDim, 18);
