@@ -15,7 +15,8 @@ What it does:
   X button removes the selected Continue Watching item.
 - **Movies and TV Shows**: Cinemeta catalogues with category tabs (Popular, New Releases,
   2025 and genres). Left / Right switches category.
-- **Anime**: AniList (the same public API the Android anime page uses): Trending, Popular,
+- **Anime**: the first tab is the **One Pace** section (see below); the other tabs are
+  AniList (the same public API the Android anime page uses): Trending, Popular,
   Top Rated, This Season, Next Season, Airing, plus genre tabs (Action, Romance, Comedy,
   Fantasy, Drama, Sci-Fi). AniList is a built-in catalogue add-on ("AniList Anime"): it is
   listed on the Add-ons screen and can be turned on or off there. Opening an anime title
@@ -26,7 +27,23 @@ What it does:
   open it on another device). In the background the title is matched to its Cinemeta (IMDb)
   entry, so **A** on an episode still asks the stream add-ons for sources, and My List,
   subtitles and Up Next work the same as for other titles. When no match is found, the
-  page says so and the official links stay available.
+  page says so and the official links stay available. When the matched Cinemeta entry has
+  more than one season, the anime episode list gets the same season selector as TV shows.
+- **One Pace**: its own section as the first Anime tab. It loads the catalogues of the two
+  bundled One Pace addons, Source One (Official) and Source Two (Fan Made): One Pace (both
+  sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Each title opens
+  the normal Details page with the addon's own meta: every One Piece arc is a season
+  (Romance Dawn, Orange Town, ... with the Specials first), the synopsis and poster come
+  from the addon, and the episode rows show the arc-local episode number (E01, E02, ...).
+  **A** on an episode asks only the One Pace addons for streams, using the addon's own
+  video id (for example `RO_1`); watch progress, Continue Watching and Up Next work like
+  any other series. If the addon that serves a title is turned off in Library > Add-ons,
+  the section shows a notice instead of opening it.
+- **Season selector**: the Details page of a TV show, a One Pace title or an anime title
+  with two or more seasons shows a season bar (`<  Season 1  >`) above the episodes.
+  Press **Up** at the first episode (or tap the `<` / `>` arrows) to focus it, **Left / Right**
+  switches seasons, and **A** or **Down** goes back into the episode list. The episode list
+  only shows the episodes of the selected season.
 - **Search**: a search tab with a search bar. Press **A** or **X** to open the Switch
   keyboard. If the system keyboard cannot open (some applet-mode firmware versions or
   emulators), an in-app on-screen keyboard opens instead (A types the selected key, X
@@ -121,7 +138,10 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | On-screen keyboard | A / X / Y / B | Type key / Backspace / Space / Cancel |
 | Search | Up, then Left / Right | Move to the filter chips and switch: All, Movies, TV Shows, Anime |
 | Detail | A | Series: fetch sources for the selected episode. Movie: fetch sources |
-| Detail (anime) | Left / Right | Switch between Episodes (or Find sources for an anime film) and Official links |
+| Detail (series, One Pace, anime) | Up at the first episode | Move focus to the season selector (2+ seasons only) |
+| Detail season selector | Left / Right (or tap the arrows) | Switch season |
+| Detail season selector | Down or A | Move back into the episode list |
+| Detail (anime) | Left / Right | Switch between Episodes (or Find sources for an anime film) and Official links (while the season selector is focused: switch season) |
 | Detail (anime) | A | Play the episode through the stream add-ons / Find sources / Show the full official link |
 | Detail | Minus | Add or remove the title in My List (also the heart button by touch) |
 | Sources | A | Play the selected direct link or torrent stream |
@@ -271,7 +291,9 @@ retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers, the
 AniList anime client (catalogues, search, detail with episode lists and official watch
-links, add-on manifest) and Cinemeta matcher, the download helpers and index, and the torrent
+links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, add-on
+labels, arc names from season names and from video id prefixes, episode meta, stream video
+ids) and its bundle, the download helpers and index, and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
@@ -291,7 +313,9 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 - Direct streams that report a size over 4 GB are hidden, and torrent files over 4 GB are
   skipped: the Switch player cannot play files that big. HLS playlists are kept and play in
   small segments.
-- Keyboard: the Switch system keyboard (`swkbd`) is tried first; if it fails, the in-app
+- Keyboard: the Switch system keyboard (`swkbd`) is created with `swkbdCreate` before it
+  is configured, shown and closed (the missing create call crashed the app when the search
+  bar opened); if it still fails (some applet-mode firmware, emulators), the in-app
   on-screen keyboard takes over. The log shows the `swkbdShow` return code and which
   keyboard was used. The in-app keyboard has letters, digits, space and a few symbols only.
 - The Android app's extra scrapers (non-addon sites) are not ported; streams come from the

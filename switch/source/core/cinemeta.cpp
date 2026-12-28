@@ -147,6 +147,7 @@ std::vector<Episode> parseMetaVideos(const std::string& json) {
         Episode e;
         e.season = season;
         e.episode = episode;
+        e.id = strutil::trim(jsonString(v, "id"));
         e.name = strutil::trim(jsonString(v, "name"));
         if (e.name.empty()) e.name = strutil::trim(jsonString(v, "title"));
         e.overview = jsonString(v, "overview");

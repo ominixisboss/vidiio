@@ -16,6 +16,7 @@
 #include "core/downloads.h"
 #include "core/favorites.h"
 #include "core/log.h"
+#include "core/onepace.h"
 #include "core/progress.h"
 #include "core/strutil.h"
 #include "core/subtitles.h"
@@ -110,6 +111,7 @@ enum TouchAction : int {
     TA_DetailFavorite,
     TA_DetailPlay,
     TA_DetailEpisode,
+    TA_DetailSeason,
     TA_DetailTab,
     TA_DetailLink,
     TA_LibraryRow,
@@ -201,14 +203,16 @@ const BrowseTab kSeriesTabs[] = {
 };
 constexpr int kSeriesTabCount = static_cast<int>(sizeof(kSeriesTabs) / sizeof(kSeriesTabs[0]));
 
-// Anime section tabs: AniList sections first, then popular genres (like the Android genre chips).
+// Anime section tabs: the One Pace section first, then AniList sections and popular genres.
 struct AnimeTab {
     const char* label;
     AnimeSection section;  // used when genre is null
     const char* genre;     // non-null: fetchAnimeGenre
+    bool onePace = false;  // One Pace: catalogues of the two bundled One Pace addons
 };
 
 const AnimeTab kAnimeTabs[] = {
+    {"One Pace", AnimeSection::Trending, nullptr, true},
     {"Trending", AnimeSection::Trending, nullptr},      {"Popular", AnimeSection::Popular, nullptr},
     {"Top Rated", AnimeSection::TopRated, nullptr},     {"This Season", AnimeSection::ThisSeason, nullptr},
     {"Next Season", AnimeSection::NextSeason, nullptr}, {"Airing", AnimeSection::Airing, nullptr},
@@ -217,6 +221,8 @@ const AnimeTab kAnimeTabs[] = {
     {"Drama", AnimeSection::Trending, "Drama"},        {"Sci-Fi", AnimeSection::Trending, "Sci-Fi"},
 };
 constexpr int kAnimeTabCount = static_cast<int>(sizeof(kAnimeTabs) / sizeof(kAnimeTabs[0]));
+constexpr int kAnimeOnePaceTab = 0;   // the One Pace section leads the Anime screen
+constexpr int kAnimeTrendingTab = 1;  // AniList Trending: also the Home "Trending Anime" shelf
 
 constexpr int kSearchFilterCount = 4;
 const char* const kSearchFilters[kSearchFilterCount] = {"All", "Movies", "TV Shows", "Anime"};
@@ -250,6 +256,14 @@ struct AnimeState {
     bool loading = true;
     std::string error;
     std::vector<AnimeItem> items;
+};
+
+// One Pace section: titles from the two bundled One Pace addons.
+struct OnePaceCatalogState {
+    std::mutex m;
+    bool loading = true;
+    std::string error;
+    std::vector<OnePaceTitle> items;
 };
 
 struct SearchResult {
@@ -287,6 +301,11 @@ struct DetailState {
     bool loading = true;
     std::string error;
     std::vector<Episode> episodes;
+    // One Pace only: arc names by season number, and the add-on's title, poster and synopsis.
+    std::vector<std::pair<int, std::string>> seasonNames;
+    std::string title;
+    std::string poster;
+    std::string description;
 };
 
 // One row of the Settings list: a label and its current value.
@@ -407,6 +426,14 @@ bool parseEpisodeKey(const std::string& key, std::string& seriesId, int& season,
     return !seriesId.empty() && episode > 0;
 }
 
+// Add-on video id of one episode in a One Pace episode list ("RO_1"), or "".
+std::string onePaceVideoIdFromEpisodes(const std::vector<Episode>& eps, int season, int episode) {
+    for (const Episode& e : eps) {
+        if (e.season == season && e.episode == episode) return e.id;
+    }
+    return std::string();
+}
+
 std::string fmtTime(double secs) {
     if (secs < 0.0 || !std::isfinite(secs)) secs = 0.0;
     int t = static_cast<int>(secs);
@@ -455,6 +482,120 @@ MediaItem animeAsRow(const AnimeItem& a) {
     it.poster = a.poster;
     it.releaseInfo = anilistDisplayMeta(a);
     return it;
+}
+
+// One season of a series, anime or One Pace title: its episodes as indexes into the sorted
+// episode list of the detail page.
+struct SeasonGroup {
+    int season = 0;
+    std::string name;                // "Season 1", "Specials" or an arc name ("Romance Dawn")
+    std::vector<int> episodeIndexes;  // indexes into the episode list
+};
+
+std::string seasonLabel(int season) {
+    return season <= 0 ? std::string("Specials") : ("Season " + std::to_string(season));
+}
+
+// "Season 1 · Romance Dawn" when the season has its own name, else "Season 1" / "Specials".
+std::string seasonGroupTitle(const SeasonGroup& g) {
+    const std::string generic = seasonLabel(g.season);
+    if (g.name.empty() || g.name == generic) return generic;
+    return generic + " · " + g.name;
+}
+
+// Groups episodes by season (arc), in season order. seasonNames overrides the generic
+// "Season N" label (One Pace arcs).
+std::vector<SeasonGroup> seasonGroupsForEpisodes(const std::vector<Episode>& eps,
+                                                 const std::vector<std::pair<int, std::string>>& seasonNames) {
+    std::vector<SeasonGroup> groups;
+    for (int i = 0; i < static_cast<int>(eps.size()); ++i) {
+        const int s = eps[static_cast<size_t>(i)].season;
+        SeasonGroup* g = nullptr;
+        for (SeasonGroup& existing : groups) {
+            if (existing.season == s) {
+                g = &existing;
+                break;
+            }
+        }
+        if (!g) {
+            SeasonGroup ng;
+            ng.season = s;
+            ng.name = seasonLabel(s);
+            for (const auto& kv : seasonNames) {
+                if (kv.first == s && !kv.second.empty()) ng.name = kv.second;
+            }
+            groups.push_back(std::move(ng));
+            g = &groups.back();
+        }
+        g->episodeIndexes.push_back(i);
+    }
+    std::sort(groups.begin(), groups.end(), [](const SeasonGroup& a, const SeasonGroup& b) {
+        return a.season < b.season;
+    });
+    return groups;
+}
+
+// The Cinemeta episode an AniList episode plays from (season 1 first, then any season with
+// that episode number, then by position). nullptr when the Cinemeta list has no match.
+const Episode* matchAnimeEpisode(const std::vector<Episode>& cine, int number) {
+    for (const Episode& c : cine) {
+        if (c.season == 1 && c.episode == number) return &c;
+    }
+    for (const Episode& c : cine) {
+        if (c.episode == number) return &c;
+    }
+    if (number >= 1 && number <= static_cast<int>(cine.size())) return &cine[static_cast<size_t>(number - 1)];
+    return nullptr;
+}
+
+// Season groups of an AniList episode list: split by the Cinemeta season its episodes map
+// to. One flat group when there is no Cinemeta list or only one season.
+std::vector<SeasonGroup> animeSeasonGroups(const std::vector<AnimeEpisode>& eps, const std::vector<Episode>& cine) {
+    SeasonGroup flat;
+    flat.season = 0;
+    flat.name = "Episodes";
+    bool mapped = !cine.empty() && !eps.empty();
+    std::vector<int> seasons;
+    if (mapped) {
+        for (const AnimeEpisode& ep : eps) {
+            const Episode* hit = matchAnimeEpisode(cine, ep.number);
+            if (!hit) {
+                mapped = false;
+                break;
+            }
+            if (std::find(seasons.begin(), seasons.end(), hit->season) == seasons.end()) {
+                seasons.push_back(hit->season);
+            }
+        }
+    }
+    std::vector<SeasonGroup> groups;
+    if (!mapped || seasons.size() <= 1) {
+        if (mapped) {
+            flat.season = seasons[0];
+            flat.name = seasonLabel(flat.season);
+        }
+        for (int i = 0; i < static_cast<int>(eps.size()); ++i) flat.episodeIndexes.push_back(i);
+        if (!flat.episodeIndexes.empty()) groups.push_back(std::move(flat));
+        return groups;
+    }
+    std::sort(seasons.begin(), seasons.end());
+    for (int s : seasons) {
+        SeasonGroup g;
+        g.season = s;
+        g.name = seasonLabel(s);
+        groups.push_back(std::move(g));
+    }
+    for (int i = 0; i < static_cast<int>(eps.size()); ++i) {
+        const Episode* hit = matchAnimeEpisode(cine, eps[static_cast<size_t>(i)].number);
+        if (!hit) continue;
+        for (SeasonGroup& g : groups) {
+            if (g.season == hit->season) {
+                g.episodeIndexes.push_back(i);
+                break;
+            }
+        }
+    }
+    return groups;
 }
 
 }  // namespace
@@ -519,6 +660,8 @@ struct App::Impl {
     int animeScroll = 0;
     float animeScrollAnim = 0.0f;
     bool animeChipFocus = false;
+    // One Pace section (Anime tab 0): titles from the two bundled One Pace addons.
+    std::shared_ptr<OnePaceCatalogState> onePaceCatalog;
 
     // Home shelves, in Android order: 0 hero, 1 Continue Watching, 2 Popular Movies,
     // 3 Popular TV Shows, 4 Trending Anime, 5 My List.
@@ -547,6 +690,11 @@ struct App::Impl {
     std::string linkViewSite;
     std::string linkViewUrl;
 
+    // One Pace detail: arcs (seasons) and episodes from a bundled One Pace addon's meta.
+    bool detailOnePace = false;
+    bool detailOnePaceApplied = false;  // loaded meta copied into detailItem (clean title, poster)
+    std::string detailOnePaceAddon;     // label of the One Pace addon that serves the title
+
     // Search
     std::shared_ptr<SearchState> searchState;
     std::string searchQuery;
@@ -574,8 +722,11 @@ struct App::Impl {
 
     MediaItem detailItem;
     std::shared_ptr<DetailState> detailState;
-    int detailSel = 0;
+    int detailSel = 0;  // selected episode inside the current season (arc)
     int detailScroll = 0;
+    // Season selector on the detail page (TV shows, anime and One Pace arcs).
+    int detailSeason = 0;            // index into the current season list
+    bool detailSeasonFocus = false;  // focus is on the season selector row
 
     int addonsSel = 0;
     int addonsScroll = 0;
@@ -588,6 +739,7 @@ struct App::Impl {
     std::string sourceType;
     std::string sourceId;
     std::string sourceTitle;
+    std::string sourceStreamId;  // add-on id for the stream request when it differs from sourceId (One Pace)
     int sourceSeason = 0;
     int sourceEpisode = 0;
     std::vector<Episode> sourceEpisodes;  // episode list of the series (for Up Next / auto-next)
@@ -697,6 +849,14 @@ struct App::Impl {
     void startManifests();
     void startBrowse(int kind, int tab);
     void startAnime(int tab);
+    void startOnePaceCatalog();
+    bool onePaceSourceEnabled(const std::string& baseUrl) const;
+    void openOnePace(const OnePaceTitle& title);
+    void startOnePaceDetail(const OnePaceTitle& title);
+    void retryOnePaceDetail();
+    std::vector<SeasonGroup> detailSeasonGroups(bool* loadingOut = nullptr, std::string* errorOut = nullptr,
+                                                std::vector<Episode>* episodesOut = nullptr) const;
+    std::vector<SeasonGroup> animeDetailSeasonGroups(std::vector<AnimeEpisode>* episodesOut = nullptr) const;
     bool browseReady(int kind, int tab) const;
     bool animeReady(int tab) const;
     void ensureSection(Screen s);
@@ -722,7 +882,8 @@ struct App::Impl {
     void startEpisodes(const std::string& id);
     void startSources(const std::string& type, const std::string& id, const std::string& title,
                       int season = 0, int episode = 0,
-                      const std::string& episodeName = std::string());
+                      const std::string& episodeName = std::string(),
+                      const std::string& streamId = std::string());
 
     // Actions
     void openItem(const MediaItem& item);
@@ -795,6 +956,8 @@ struct App::Impl {
                         int param);
     void drawChips(const std::vector<std::string>& labels, int active, int y, bool focused, int action,
                    int x0 = 28);
+    void drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
+                            int h);
     void drawHeart(int cx, int cy, int r, SDL_Color c);
 
     void renderBoot();
@@ -1035,6 +1198,10 @@ bool App::Impl::browseReady(int kind, int tab) const {
 
 void App::Impl::startAnime(int tab) {
     if (tab < 0 || tab >= kAnimeTabCount || tab >= 16) return;
+    if (kAnimeTabs[tab].onePace) {
+        startOnePaceCatalog();
+        return;
+    }
     if (!anilistAddonEnabled()) return;  // renderAnime shows the "add-on is off" notice
     std::shared_ptr<AnimeState> state = std::make_shared<AnimeState>();
     animeStates[tab] = state;
@@ -1061,7 +1228,154 @@ void App::Impl::startAnime(int tab) {
 }
 
 bool App::Impl::animeReady(int tab) const {
-    return tab >= 0 && tab < 16 && animeStates[tab] != nullptr;
+    if (tab < 0 || tab >= kAnimeTabCount || tab >= 16) return false;
+    if (kAnimeTabs[tab].onePace) return onePaceCatalog != nullptr;
+    return animeStates[tab] != nullptr;
+}
+
+// One Pace section: reads the catalogues of both bundled One Pace addons (source one first).
+void App::Impl::startOnePaceCatalog() {
+    if (onePaceCatalog) return;  // cached until the viewer retries with A on the error
+    std::shared_ptr<OnePaceCatalogState> state = std::make_shared<OnePaceCatalogState>();
+    onePaceCatalog = state;
+    launch([this, state]() {
+        std::vector<OnePaceTitle> items = fetchOnePaceTitles(http);
+        std::lock_guard<std::mutex> lk(state->m);
+        state->items = std::move(items);
+        if (state->items.empty()) {
+            state->error = "Could not load One Pace. Check the connection and try again.";
+            applog::warn("onepace", "catalogue failed: no titles from either One Pace addon");
+        } else {
+            applog::info("onepace", "catalogue: " + std::to_string(state->items.size()) + " titles");
+        }
+        state->loading = false;
+    });
+}
+
+bool App::Impl::onePaceSourceEnabled(const std::string& baseUrl) const {
+    for (const AddonEntry& e : addons) {
+        if (e.manifest.baseUrl == baseUrl) return e.enabled;
+    }
+    return true;  // not listed yet: let the open go ahead
+}
+
+// One Pace title details: the addon's own meta (arcs as seasons, episodes with their video id).
+void App::Impl::startOnePaceDetail(const OnePaceTitle& title) {
+    std::shared_ptr<DetailState> state = std::make_shared<DetailState>();
+    detailState = state;
+    detailOnePaceAddon = title.addonName;
+    const std::string id = title.item.id;
+    const std::string base = title.baseUrl.empty() ? onePaceBaseUrlFor(id) : title.baseUrl;
+    launch([this, state, id, base]() {
+        OnePaceMeta meta = fetchOnePaceMeta(http, base, id);
+        if (!meta.valid) {
+            // The other bundled One Pace source may serve this title.
+            for (const OnePaceSource& s : onePaceSources()) {
+                if (s.baseUrl == base || s.baseUrl.empty()) continue;
+                meta = fetchOnePaceMeta(http, s.baseUrl, id);
+                if (meta.valid) break;
+            }
+        }
+        std::lock_guard<std::mutex> lk(state->m);
+        state->episodes = meta.episodes;
+        state->seasonNames = meta.seasonNames;
+        state->title = meta.valid ? meta.name : std::string();
+        state->poster = meta.poster;
+        state->description = meta.description;
+        if (!meta.valid || state->episodes.empty()) {
+            state->error = "Could not load One Pace episodes. Check the connection and try again.";
+            applog::warn("onepace", "meta failed for " + id);
+        } else {
+            applog::info("onepace", "detail ready for " + id + ": " + std::to_string(state->episodes.size()) +
+                                        " episodes, " + std::to_string(state->seasonNames.size()) + " arcs");
+        }
+        state->loading = false;
+    });
+}
+
+void App::Impl::openOnePace(const OnePaceTitle& title) {
+    if (title.item.id.empty()) return;
+    if (!onePaceSourceEnabled(title.baseUrl)) {
+        hudNotice = "The " + title.addonName + " add-on is off. Turn it on in Library > Add-ons.";
+        hudNoticeTimer = 4.0f;
+        return;
+    }
+    applog::info("onepace", "open detail: \"" + title.item.name + "\" (" + title.item.id + ")");
+    detailReturn = screen;
+    detailAnime = false;
+    detailOnePace = true;
+    detailOnePaceApplied = false;
+    detailAnimeInfo = AnimeItem();
+    animeDetailState.reset();
+    animeMatchState.reset();
+    linkViewOpen = false;
+    detailItem = title.item;
+    detailItem.type = "series";
+    // Drop the " - Source One (Official)" suffix the catalogue card carries; the details
+    // header shows the clean title and the source label sits in the meta line.
+    for (const OnePaceSource& s : onePaceSources()) {
+        if (s.label != title.addonName) continue;
+        const std::string suffix = " - " + s.shortLabel;
+        if (detailItem.name.size() > suffix.size() &&
+            detailItem.name.compare(detailItem.name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            detailItem.name = detailItem.name.substr(0, detailItem.name.size() - suffix.size());
+        }
+    }
+    detailSel = 0;
+    detailScroll = 0;
+    detailSeason = 0;
+    detailSeasonFocus = false;
+    detailState.reset();
+    screen = Screen::Detail;
+    startOnePaceDetail(title);
+}
+
+void App::Impl::retryOnePaceDetail() {
+    if (!detailOnePace || detailItem.id.empty()) return;
+    OnePaceTitle t;
+    t.item = detailItem;
+    t.baseUrl = onePaceBaseUrlFor(detailItem.id);
+    t.addonName = detailOnePaceAddon;
+    detailOnePaceApplied = false;
+    detailSeason = 0;
+    detailSel = 0;
+    detailScroll = 0;
+    detailSeasonFocus = false;
+    startOnePaceDetail(t);
+}
+
+// Season groups for the TV / One Pace detail page (a copy is taken under the lock).
+std::vector<SeasonGroup> App::Impl::detailSeasonGroups(bool* loadingOut, std::string* errorOut,
+                                                       std::vector<Episode>* episodesOut) const {
+    std::vector<SeasonGroup> groups;
+    bool loading = true;
+    std::string error;
+    std::shared_ptr<DetailState> st = detailState;
+    if (st) {
+        std::lock_guard<std::mutex> lk(st->m);
+        loading = st->loading;
+        error = st->error;
+        groups = seasonGroupsForEpisodes(st->episodes, st->seasonNames);
+        if (episodesOut) *episodesOut = st->episodes;
+    }
+    if (loadingOut) *loadingOut = loading;
+    if (errorOut) *errorOut = error;
+    return groups;
+}
+
+// Season groups for the AniList anime detail page, split by the matched Cinemeta seasons.
+std::vector<SeasonGroup> App::Impl::animeDetailSeasonGroups(std::vector<AnimeEpisode>* episodesOut) const {
+    std::vector<AnimeEpisode> eps;
+    if (animeDetailState) {
+        std::lock_guard<std::mutex> lk(animeDetailState->m);
+        eps = animeDetailState->detail.episodes;
+    }
+    MediaItem resolved;
+    std::vector<Episode> cine;
+    animeMatch(resolved, cine);
+    std::vector<SeasonGroup> groups = animeSeasonGroups(eps, cine);
+    if (episodesOut) *episodesOut = std::move(eps);
+    return groups;
 }
 
 void App::Impl::ensureSection(Screen s) {
@@ -1145,6 +1459,8 @@ void App::Impl::openAnime(const AnimeItem& item) {
                               ")");
     detailReturn = screen;
     detailAnime = true;
+    detailOnePace = false;
+    detailOnePaceApplied = false;
     detailAnimeInfo = item;
     detailItem = MediaItem();
     detailItem.name = animeTitle(item);
@@ -1152,6 +1468,8 @@ void App::Impl::openAnime(const AnimeItem& item) {
     detailItem.poster = item.poster;
     detailSel = 0;
     detailScroll = 0;
+    detailSeason = 0;
+    detailSeasonFocus = false;
     detailTab = 0;
     detailLinkSel = 0;
     detailLinkScroll = 0;
@@ -1250,6 +1568,7 @@ bool App::Impl::animeMatch(MediaItem& item, std::vector<Episode>& cinemetaEpisod
 void App::Impl::activateAnimeTab(int tab) {
     if (tab < 0 || tab > 1 || tab == detailTab) return;
     detailTab = tab;
+    detailSeasonFocus = false;
 }
 
 void App::Impl::toggleDetailFavorite() {
@@ -1301,24 +1620,7 @@ void App::Impl::playAnimeEpisode(int index) {
     std::string epName = ep.title;
     if (!cine.empty()) {
         // Use the Cinemeta season/episode numbers so the stream add-ons get the right id.
-        const Episode* hit = nullptr;
-        for (const Episode& c : cine) {
-            if (c.season == 1 && c.episode == ep.number) {
-                hit = &c;
-                break;
-            }
-        }
-        if (!hit) {
-            for (const Episode& c : cine) {
-                if (c.episode == ep.number) {
-                    hit = &c;
-                    break;
-                }
-            }
-        }
-        if (!hit && ep.number >= 1 && ep.number <= static_cast<int>(cine.size())) {
-            hit = &cine[static_cast<size_t>(ep.number - 1)];
-        }
+        const Episode* hit = matchAnimeEpisode(cine, ep.number);
         if (!hit) {
             hudNotice = "This episode is not in the stream catalogue. See Official links.";
             hudNoticeTimer = 4.0f;
@@ -1328,7 +1630,6 @@ void App::Impl::playAnimeEpisode(int index) {
         epNo = hit->episode;
         if (!hit->name.empty()) epName = hit->name;
     }
-    detailSel = index;
     sourcesReturn = Screen::Detail;
     screen = Screen::Sources;
     startSources("series", ProgressStore::episodeKey(resolved.id, season, epNo), animeTitle(animeDetailItem()),
@@ -1412,12 +1713,14 @@ void App::Impl::startEpisodes(const std::string& id) {
 }
 
 void App::Impl::startSources(const std::string& type, const std::string& id, const std::string& title,
-                             int season, int episode, const std::string& episodeName) {
+                             int season, int episode, const std::string& episodeName,
+                             const std::string& streamId) {
     sourceType = type;
     sourceId = id;
     sourceTitle = title;
     sourceSeason = season;
     sourceEpisode = episode;
+    sourceStreamId = streamId;
     // Episode list for Up Next: use the Detail screen's list when it belongs to this series.
     // A series opened from Continue Watching fetches its list in the background and
     // syncSourceEpisodes() picks it up when it arrives.
@@ -1442,10 +1745,17 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     sourcesSel = 0;
     sourcesScroll = 0;
 
+    std::string onePaceSeries;
+    if (type == "series") {
+        const std::string sid = id.substr(0, id.find(':'));
+        if (isOnePaceId(sid)) onePaceSeries = sid;
+    }
     std::vector<AddonManifest> enabled;
     std::string enabledNames;
     for (const AddonEntry& e : addons) {
         if (!e.enabled) continue;
+        // One Pace streams live in the One Pace addons only.
+        if (!onePaceSeries.empty() && !isOnePaceAddonUrl(e.manifest.manifestUrl)) continue;
         enabled.push_back(e.manifest);
         if (!enabledNames.empty()) enabledNames += ", ";
         enabledNames += e.manifest.name;
@@ -1459,16 +1769,37 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
                                 std::to_string(enabled.size()) + "): " +
                                 (enabledNames.empty() ? std::string("none") : enabledNames));
 
-    launch([this, state, enabled, type, id]() {
+    launch([this, state, enabled, type, id, streamId, onePaceSeries]() {
+        // One Pace episodes: streams are requested with the add-on video id ("RO_1"), not the
+        // progress key ("pp_onepace:1:1"). Resolve it from the One Pace meta when the caller
+        // did not pass it (for example after a restart).
+        std::string requestId = streamId;
+        if (requestId.empty() && !onePaceSeries.empty()) {
+            std::string sid;
+            int s = 0, ep = 0;
+            if (parseEpisodeKey(id, sid, s, ep)) {
+                const std::string primary = onePaceBaseUrlFor(onePaceSeries);
+                requestId = onePaceVideoId(fetchOnePaceMeta(http, primary, onePaceSeries), s, ep);
+                if (requestId.empty()) {
+                    for (const OnePaceSource& src : onePaceSources()) {
+                        if (src.baseUrl.empty() || src.baseUrl == primary) continue;
+                        requestId = onePaceVideoId(fetchOnePaceMeta(http, src.baseUrl, onePaceSeries), s, ep);
+                        if (!requestId.empty()) break;
+                    }
+                }
+            }
+        }
+        if (requestId.empty()) requestId = id;
+        if (requestId != id) applog::info("sources", "stream id for " + id + ": " + requestId);
         // Stage 1: ask every enabled addon for streams.
         std::vector<StreamSource> streams = fetchStreams(
-            http, enabled, type, id, [state](int done, int total) {
+            http, enabled, type, requestId, [state](int done, int total) {
                 std::lock_guard<std::mutex> lk(state->m);
                 state->stage = SourcesState::Fetching;
                 state->progressDone = done;
                 state->progressTotal = total;
             });
-        applog::info("sources", "fetched " + std::to_string(streams.size()) + " sources for " + id);
+        applog::info("sources", "fetched " + std::to_string(streams.size()) + " sources for " + requestId);
         if (streams.empty()) applog::warn("sources", "no sources returned by enabled addons");
 
         for (StreamSource& s : streams) s.health = SourceHealth::checking();
@@ -1529,11 +1860,27 @@ void App::Impl::openItem(const MediaItem& item) {
         openAnimeById(std::atoi(item.id.c_str()), item.name, item.poster);
         return;
     }
+    if (isOnePaceId(item.id)) {
+        // One Pace titles (My List, search results, Continue Watching) open through the
+        // One Pace addon meta: arcs as seasons, episodes with their add-on video id.
+        OnePaceTitle t;
+        t.item = item;
+        t.item.type = "series";
+        t.baseUrl = onePaceBaseUrlFor(item.id);
+        for (const OnePaceSource& s : onePaceSources()) {
+            if (s.baseUrl == t.baseUrl) t.addonName = s.label;
+        }
+        if (t.addonName.empty()) t.addonName = "One Pace";
+        openOnePace(t);
+        return;
+    }
     applog::info("app", "open " + item.type + " " + item.id + " \"" + item.name + "\"");
     // Like the Android app, every title opens a details page first (with the favorite button);
     // movies go on to sources from there, series pick an episode.
     detailReturn = screen;
     detailAnime = false;
+    detailOnePace = false;
+    detailOnePaceApplied = false;
     detailAnimeInfo = AnimeItem();
     animeDetailState.reset();
     animeMatchState.reset();
@@ -1541,6 +1888,8 @@ void App::Impl::openItem(const MediaItem& item) {
     detailItem = item;
     detailSel = 0;
     detailScroll = 0;
+    detailSeason = 0;
+    detailSeasonFocus = false;
     detailState.reset();
     screen = Screen::Detail;
     if (item.type == "series") startEpisodes(item.id);
@@ -1623,7 +1972,26 @@ void App::Impl::openProgressEntry(const ProgressEntry& e) {
         detailItem.type = "series";
         detailItem.name = e.title;
         detailState.reset();
-        startEpisodes(seriesId);
+        detailSel = 0;
+        detailScroll = 0;
+        detailSeason = 0;
+        detailSeasonFocus = false;
+        if (isOnePaceId(seriesId)) {
+            detailOnePace = true;
+            detailOnePaceApplied = false;
+            OnePaceTitle t;
+            t.item = detailItem;
+            t.baseUrl = onePaceBaseUrlFor(seriesId);
+            for (const OnePaceSource& s : onePaceSources()) {
+                if (s.baseUrl == t.baseUrl) t.addonName = s.label;
+            }
+            if (t.addonName.empty()) t.addonName = "One Pace";
+            startOnePaceDetail(t);
+        } else {
+            detailOnePace = false;
+            detailOnePaceApplied = false;
+            startEpisodes(seriesId);
+        }
         sourcesReturn = Screen::Home;
         screen = Screen::Sources;
         startSources("series", e.key, e.title, season, episode);
@@ -1675,7 +2043,7 @@ bool App::Impl::homeShelfAvailable(int kind) const {
         return !st->items.empty();
     }
     if (kind == 4) {
-        std::shared_ptr<AnimeState> st = animeStates[0];
+        std::shared_ptr<AnimeState> st = animeStates[kAnimeTrendingTab];
         if (!st) return false;
         std::lock_guard<std::mutex> lk(st->m);
         return !st->items.empty();
@@ -1720,7 +2088,7 @@ std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
             out.assign(st->items.begin(), st->items.begin() + static_cast<std::ptrdiff_t>(n));
         }
     } else if (kind == 4) {
-        std::shared_ptr<AnimeState> st = animeStates[0];
+        std::shared_ptr<AnimeState> st = animeStates[kAnimeTrendingTab];
         if (st) {
             std::lock_guard<std::mutex> lk(st->m);
             const size_t n = std::min<size_t>(20, st->items.size());
@@ -1893,6 +2261,24 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_AnimeCard: {
+                const int tabIdx = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
+                if (kAnimeTabs[tabIdx].onePace) {
+                    std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+                    OnePaceTitle picked;
+                    bool ok = false;
+                    if (pc) {
+                        std::lock_guard<std::mutex> lk(pc->m);
+                        if (t.a >= 0 && t.a < static_cast<int>(pc->items.size())) {
+                            picked = pc->items[static_cast<size_t>(t.a)];
+                            ok = true;
+                        }
+                    }
+                    if (ok && !picked.item.id.empty()) {
+                        animeSel = t.a;
+                        openOnePace(picked);
+                    }
+                    return;
+                }
                 std::shared_ptr<AnimeState> st = animeStates[animeTab];
                 AnimeItem picked;
                 if (st) {
@@ -1935,21 +2321,27 @@ void App::Impl::handleTap(float tx, float ty) {
                 }
                 if (detailItem.type == "series") {
                     std::shared_ptr<DetailState> st = detailState;
+                    const std::vector<SeasonGroup> groups = detailSeasonGroups();
                     Episode ep;
                     bool ok = false;
-                    if (st) {
-                        std::lock_guard<std::mutex> lk(st->m);
-                        if (!st->episodes.empty()) {
-                            const int sel = std::max(0, std::min(static_cast<int>(st->episodes.size()) - 1, detailSel));
-                            ep = st->episodes[static_cast<size_t>(sel)];
-                            ok = true;
+                    if (st && !groups.empty()) {
+                        const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+                        const std::vector<int>& idxs = groups[static_cast<size_t>(gi)].episodeIndexes;
+                        if (!idxs.empty()) {
+                            const int localSel = std::max(0, std::min(static_cast<int>(idxs.size()) - 1, detailSel));
+                            std::lock_guard<std::mutex> lk(st->m);
+                            const int idx = idxs[static_cast<size_t>(localSel)];
+                            if (idx >= 0 && idx < static_cast<int>(st->episodes.size())) {
+                                ep = st->episodes[static_cast<size_t>(idx)];
+                                ok = true;
+                            }
                         }
                     }
                     if (ok && !detailItem.id.empty()) {
                         sourcesReturn = Screen::Detail;
                         screen = Screen::Sources;
                         startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
-                                     detailItem.name, ep.season, ep.episode, ep.name);
+                                     detailItem.name, ep.season, ep.episode, ep.name, ep.id);
                     }
                 } else if (!detailItem.id.empty()) {
                     sourcesReturn = Screen::Detail;
@@ -1960,25 +2352,61 @@ void App::Impl::handleTap(float tx, float ty) {
             }
             case TA_DetailEpisode: {
                 if (detailAnime) {
-                    playAnimeEpisode(t.a);
+                    std::vector<AnimeEpisode> animeEps;
+                    std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&animeEps);
+                    if (groups.empty()) return;
+                    const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+                    const SeasonGroup& g = groups[static_cast<size_t>(gi)];
+                    if (t.a < 0 || t.a >= static_cast<int>(g.episodeIndexes.size())) return;
+                    detailSeason = gi;
+                    detailSel = t.a;
+                    detailSeasonFocus = false;
+                    playAnimeEpisode(g.episodeIndexes[static_cast<size_t>(t.a)]);
                     return;
                 }
                 std::shared_ptr<DetailState> st = detailState;
+                std::vector<SeasonGroup> groups = detailSeasonGroups();
+                if (groups.empty()) return;
+                const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+                const SeasonGroup& g = groups[static_cast<size_t>(gi)];
+                if (t.a < 0 || t.a >= static_cast<int>(g.episodeIndexes.size())) return;
                 Episode ep;
                 bool ok = false;
                 if (st) {
                     std::lock_guard<std::mutex> lk(st->m);
-                    if (t.a >= 0 && t.a < static_cast<int>(st->episodes.size())) {
-                        ep = st->episodes[static_cast<size_t>(t.a)];
+                    const int idx = g.episodeIndexes[static_cast<size_t>(t.a)];
+                    if (idx >= 0 && idx < static_cast<int>(st->episodes.size())) {
+                        ep = st->episodes[static_cast<size_t>(idx)];
                         ok = true;
                     }
                 }
                 if (!ok || detailItem.id.empty()) return;
+                detailSeason = gi;
                 detailSel = t.a;
+                detailSeasonFocus = false;
                 sourcesReturn = Screen::Detail;
                 screen = Screen::Sources;
                 startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
-                             detailItem.name, ep.season, ep.episode, ep.name);
+                             detailItem.name, ep.season, ep.episode, ep.name, ep.id);
+                return;
+            }
+            case TA_DetailSeason: {
+                // t.a > 0: next season, t.a < 0: previous season.
+                if (detailAnime) {
+                    std::vector<SeasonGroup> groups = animeDetailSeasonGroups();
+                    if (groups.size() < 2) return;
+                    const int n = static_cast<int>(groups.size());
+                    detailSeason = (detailSeason + (t.a >= 0 ? 1 : n - 1)) % n;
+                } else {
+                    if (detailItem.type != "series") return;
+                    std::vector<SeasonGroup> groups = detailSeasonGroups();
+                    if (groups.size() < 2) return;
+                    const int n = static_cast<int>(groups.size());
+                    detailSeason = (detailSeason + (t.a >= 0 ? 1 : n - 1)) % n;
+                }
+                detailSel = 0;
+                detailScroll = 0;
+                detailSeasonFocus = true;
                 return;
             }
             case TA_DetailTab:
@@ -2096,7 +2524,8 @@ void App::Impl::handleTap(float tx, float ty) {
             }
             case TA_RefreshSources:
                 autoPlayNextSource = false;
-                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
+                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode, std::string(),
+                             sourceStreamId);
                 return;
             case TA_SettingsRow:
                 settingsSel = std::max(0, t.a);
@@ -2265,11 +2694,19 @@ void App::Impl::applySwipe(int sx, int sy) {
             break;
         }
         case Screen::Anime: {
-            std::shared_ptr<AnimeState> st = animeStates[animeTab];
             int count = 0;
-            if (st) {
-                std::lock_guard<std::mutex> lk(st->m);
-                count = static_cast<int>(st->items.size());
+            if (kAnimeTabs[std::max(0, std::min(kAnimeTabCount - 1, animeTab))].onePace) {
+                std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+                if (pc) {
+                    std::lock_guard<std::mutex> lk(pc->m);
+                    count = static_cast<int>(pc->items.size());
+                }
+            } else {
+                std::shared_ptr<AnimeState> st = animeStates[animeTab];
+                if (st) {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    count = static_cast<int>(st->items.size());
+                }
             }
             if (animeChipFocus && dirX != 0) {
                 animeTab = (animeTab + (dirX > 0 ? 1 : kAnimeTabCount - 1)) % kAnimeTabCount;
@@ -2332,13 +2769,44 @@ void App::Impl::applySwipe(int sx, int sy) {
         }
         case Screen::Detail: {
             if (detailItem.type != "series") break;
-            std::shared_ptr<DetailState> st = detailState;
-            int count = 0;
-            if (st) {
-                std::lock_guard<std::mutex> lk(st->m);
-                count = static_cast<int>(st->episodes.size());
+            if (detailAnime) {
+                if (animeDetailItem().isMovie || detailTab != 0) break;
+                std::vector<SeasonGroup> groups = animeDetailSeasonGroups();
+                if (groups.empty()) break;
+                const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+                const int groupSize = static_cast<int>(groups[static_cast<size_t>(gi)].episodeIndexes.size());
+                if (dirX != 0 && groups.size() > 1 && detailSeasonFocus) {
+                    const int n = static_cast<int>(groups.size());
+                    detailSeason = (detailSeason + (dirX > 0 ? 1 : n - 1)) % n;
+                    detailSel = 0;
+                    detailScroll = 0;
+                } else if (dirY != 0 && groupSize > 0) {
+                    if (detailSeasonFocus) {
+                        if (dirY > 0) detailSeasonFocus = false;
+                    } else {
+                        moveSel(detailSel, detailScroll, groupSize, dirY, kRowsEpisodes);
+                    }
+                }
+                break;
             }
-            if (dirY != 0 && count > 0) moveSel(detailSel, detailScroll, count, dirY, kRowsEpisodes);
+            std::vector<SeasonGroup> groups = detailSeasonGroups();
+            if (groups.empty()) break;
+            const int gi = std::max(0, std::min(static_cast<int>(groups.size()) - 1, detailSeason));
+            const int groupSize = static_cast<int>(groups[static_cast<size_t>(gi)].episodeIndexes.size());
+            if (dirX != 0 && groups.size() > 1 && detailSeasonFocus) {
+                const int n = static_cast<int>(groups.size());
+                detailSeason = (detailSeason + (dirX > 0 ? 1 : n - 1)) % n;
+                detailSel = 0;
+                detailScroll = 0;
+            } else if (dirY != 0 && groupSize > 0) {
+                if (detailSeasonFocus) {
+                    if (dirY > 0) detailSeasonFocus = false;
+                } else if (groups.size() > 1 && dirY < 0 && detailSel == 0) {
+                    detailSeasonFocus = true;
+                } else {
+                    moveSel(detailSel, detailScroll, groupSize, dirY, kRowsEpisodes);
+                }
+            }
             break;
         }
         case Screen::Sources: {
@@ -3004,7 +3472,12 @@ void App::Impl::goToNextEpisode() {
     skipIntro.reset();
     autoPlayNextSource = true;
     playerReturn = Screen::Sources;
-    startSources("series", nextId, sourceTitle, ns, ne, name);
+    std::string streamId;
+    if (isOnePaceId(seriesId) && detailState && detailItem.id == seriesId) {
+        std::lock_guard<std::mutex> lk(detailState->m);
+        streamId = onePaceVideoIdFromEpisodes(detailState->episodes, ns, ne);
+    }
+    startSources("series", nextId, sourceTitle, ns, ne, name, streamId);
     screen = Screen::Sources;
 }
 
@@ -3316,6 +3789,9 @@ void App::Impl::update(float dt) {
                 ensureSection(Screen::Movies);
                 ensureSection(Screen::TvShows);
                 ensureSection(Screen::Anime);
+                // Home's "Trending Anime" shelf reads the AniList Trending tab (tab 1), not the
+                // leading One Pace tab, so load that one at boot too.
+                if (!animeReady(kAnimeTrendingTab)) startAnime(kAnimeTrendingTab);
             }
             break;
         }
@@ -3447,7 +3923,9 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Anime: {
-            if (!anilistAddonEnabled()) {
+            const int tabIdx = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
+            const bool onePace = kAnimeTabs[tabIdx].onePace;
+            if (!onePace && !anilistAddonEnabled()) {
                 if (x) openSearchKeyboard();
                 break;
             }
@@ -3458,21 +3936,38 @@ void App::Impl::update(float dt) {
                 animeChipFocus = false;
                 ensureSection(Screen::Anime);
             }
-            std::shared_ptr<AnimeState> st = animeStates[animeTab];
             int count = 0;
             bool loading = true;
             std::string error;
-            if (st) {
-                std::lock_guard<std::mutex> lk(st->m);
-                loading = st->loading;
-                error = st->error;
-                count = static_cast<int>(st->items.size());
+            std::string sourceError;
+            if (onePace) {
+                std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+                if (pc) {
+                    std::lock_guard<std::mutex> lk(pc->m);
+                    loading = pc->loading;
+                    sourceError = pc->error;
+                    count = static_cast<int>(pc->items.size());
+                }
+                if (pc && !loading && !sourceError.empty() && a) {
+                    onePaceCatalog.reset();
+                    startOnePaceCatalog();
+                    count = 0;
+                }
+            } else {
+                std::shared_ptr<AnimeState> st = animeStates[animeTab];
+                if (st) {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    loading = st->loading;
+                    sourceError = st->error;
+                    count = static_cast<int>(st->items.size());
+                }
+                if (st && !loading && !sourceError.empty() && a) {
+                    animeStates[animeTab].reset();
+                    startAnime(animeTab);
+                    count = 0;
+                }
             }
-            if (st && !loading && !error.empty() && a) {
-                animeStates[animeTab].reset();
-                startAnime(animeTab);
-                count = 0;
-            }
+            error = sourceError;
             if (count > 0) {
                 animeSel = std::max(0, std::min(count - 1, animeSel));
                 if (animeChipFocus) {
@@ -3490,15 +3985,32 @@ void App::Impl::update(float dt) {
                 animeScroll = 0;
                 animeChipFocus = false;
             }
-            if (a && st && count > 0 && !loading && error.empty()) {
-                AnimeItem picked;
-                {
-                    std::lock_guard<std::mutex> lk(st->m);
-                    if (animeSel >= 0 && animeSel < static_cast<int>(st->items.size())) {
-                        picked = st->items[static_cast<size_t>(animeSel)];
+            if (a && count > 0 && !loading && error.empty()) {
+                if (onePace) {
+                    OnePaceTitle picked;
+                    bool ok = false;
+                    std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+                    if (pc) {
+                        std::lock_guard<std::mutex> lk(pc->m);
+                        if (animeSel >= 0 && animeSel < static_cast<int>(pc->items.size())) {
+                            picked = pc->items[static_cast<size_t>(animeSel)];
+                            ok = true;
+                        }
                     }
+                    if (ok && !picked.item.id.empty()) openOnePace(picked);
+                } else {
+                    AnimeItem picked;
+                    bool ok = false;
+                    std::shared_ptr<AnimeState> st = animeStates[animeTab];
+                    if (st) {
+                        std::lock_guard<std::mutex> lk(st->m);
+                        if (animeSel >= 0 && animeSel < static_cast<int>(st->items.size())) {
+                            picked = st->items[static_cast<size_t>(animeSel)];
+                            ok = true;
+                        }
+                    }
+                    if (ok && picked.id > 0) openAnime(picked);
                 }
-                if (picked.id > 0) openAnime(picked);
             }
             if (x) openSearchKeyboard();
             break;
@@ -3732,23 +4244,57 @@ void App::Impl::update(float dt) {
                 }
                 const AnimeItem info = animeDetailItem();
                 const bool isMovie = info.isMovie;
-                if (stepX != 0) activateAnimeTab(1 - detailTab);
+                if (stepX != 0) {
+                    // Left/Right on the season selector switches seasons; elsewhere it switches tabs.
+                    bool seasonSteers = false;
+                    if (detailTab == 0 && !isMovie) {
+                        std::vector<SeasonGroup> g = animeDetailSeasonGroups();
+                        seasonSteers = detailSeasonFocus && g.size() > 1;
+                    }
+                    if (!seasonSteers) activateAnimeTab(1 - detailTab);
+                }
                 if (detailTab == 0) {
                     if (isMovie) {
                         if (a) startAnimeMovieSources();
                     } else {
-                        int count = 0;
-                        if (animeDetailState) {
-                            std::lock_guard<std::mutex> lk(animeDetailState->m);
-                            count = static_cast<int>(animeDetailState->detail.episodes.size());
+                        std::vector<AnimeEpisode> animeEps;
+                        std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&animeEps);
+                        const int groupCount = static_cast<int>(groups.size());
+                        const bool hasSelect = groupCount > 1;
+                        detailSeason = groupCount > 0 ? std::max(0, std::min(groupCount - 1, detailSeason)) : 0;
+                        const int groupSize = groupCount > 0
+                                                  ? static_cast<int>(groups[static_cast<size_t>(detailSeason)].episodeIndexes.size())
+                                                  : 0;
+                        if (!hasSelect) detailSeasonFocus = false;
+                        if (stepX != 0 && hasSelect && detailSeasonFocus) {
+                            detailSeason = (detailSeason + (stepX > 0 ? 1 : groupCount - 1)) % groupCount;
+                            detailSel = 0;
+                            detailScroll = 0;
+                        } else if (stepY != 0 && groupSize > 0) {
+                            if (detailSeasonFocus) {
+                                if (stepY > 0) detailSeasonFocus = false;
+                            } else if (hasSelect && stepY < 0 && detailSel == 0) {
+                                detailSeasonFocus = true;
+                            } else {
+                                moveSel(detailSel, detailScroll, groupSize, stepY, kRowsEpisodes);
+                            }
                         }
-                        if (count > 0) {
-                            moveSel(detailSel, detailScroll, count, stepY, kRowsEpisodes);
+                        if (groupSize > 0) {
+                            detailSel = std::max(0, std::min(groupSize - 1, detailSel));
                         } else {
                             detailSel = 0;
                             detailScroll = 0;
                         }
-                        if (a && count > 0) playAnimeEpisode(detailSel);
+                        if (a && groupCount > 0) {
+                            if (detailSeasonFocus) {
+                                detailSeasonFocus = false;
+                                detailSel = 0;
+                                detailScroll = 0;
+                            } else {
+                                playAnimeEpisode(groups[static_cast<size_t>(detailSeason)]
+                                                     .episodeIndexes[static_cast<size_t>(detailSel)]);
+                            }
+                        }
                     }
                 } else {
                     int count = 0;
@@ -3778,31 +4324,68 @@ void App::Impl::update(float dt) {
                 break;
             }
             std::shared_ptr<DetailState> st = detailState;
-            int count = 0;
-            bool loading = true;
-            if (st) {
+            // One Pace: copy the addon's clean title, poster and synopsis once the meta is in.
+            if (detailOnePace && !detailOnePaceApplied && st) {
                 std::lock_guard<std::mutex> lk(st->m);
-                loading = st->loading;
-                count = static_cast<int>(st->episodes.size());
+                if (!st->loading) {
+                    detailOnePaceApplied = true;
+                    if (!st->title.empty()) detailItem.name = st->title;
+                    if (!st->poster.empty()) detailItem.poster = st->poster;
+                    if (!st->description.empty()) detailItem.description = st->description;
+                }
             }
-            if (count > 0) {
-                moveSel(detailSel, detailScroll, count, stepY, kRowsEpisodes);
+            bool loading = true;
+            std::string error;
+            std::vector<SeasonGroup> groups = detailSeasonGroups(&loading, &error);
+            const int groupCount = static_cast<int>(groups.size());
+            const bool hasSelect = groupCount > 1;
+            detailSeason = groupCount > 0 ? std::max(0, std::min(groupCount - 1, detailSeason)) : 0;
+            const int groupSize =
+                groupCount > 0 ? static_cast<int>(groups[static_cast<size_t>(detailSeason)].episodeIndexes.size()) : 0;
+            if (a && !loading && !error.empty() && groupCount == 0) {
+                if (detailOnePace) retryOnePaceDetail();
+                break;
+            }
+            if (!hasSelect) detailSeasonFocus = false;
+            if (stepX != 0 && hasSelect && detailSeasonFocus) {
+                detailSeason = (detailSeason + (stepX > 0 ? 1 : groupCount - 1)) % groupCount;
+                detailSel = 0;
+                detailScroll = 0;
+            } else if (stepY != 0 && groupSize > 0) {
+                if (detailSeasonFocus) {
+                    if (stepY > 0) detailSeasonFocus = false;
+                } else if (hasSelect && stepY < 0 && detailSel == 0) {
+                    detailSeasonFocus = true;
+                } else {
+                    moveSel(detailSel, detailScroll, groupSize, stepY, kRowsEpisodes);
+                }
+            }
+            if (groupSize > 0) {
+                detailSel = std::max(0, std::min(groupSize - 1, detailSel));
             } else {
                 detailSel = 0;
                 detailScroll = 0;
             }
-            if (a && st && count > 0 && !loading) {
-                Episode ep;
-                {
-                    std::lock_guard<std::mutex> lk(st->m);
-                    if (detailSel >= 0 && detailSel < static_cast<int>(st->episodes.size())) {
-                        ep = st->episodes[static_cast<size_t>(detailSel)];
+            if (a && st && groupCount > 0 && !loading) {
+                if (detailSeasonFocus) {
+                    detailSeasonFocus = false;
+                    detailSel = 0;
+                    detailScroll = 0;
+                } else {
+                    Episode ep;
+                    {
+                        std::lock_guard<std::mutex> lk(st->m);
+                        const int idx = groups[static_cast<size_t>(detailSeason)]
+                                            .episodeIndexes[static_cast<size_t>(detailSel)];
+                        if (idx >= 0 && idx < static_cast<int>(st->episodes.size())) {
+                            ep = st->episodes[static_cast<size_t>(idx)];
+                        }
                     }
+                    sourcesReturn = Screen::Detail;
+                    screen = Screen::Sources;
+                    startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
+                                 detailItem.name, ep.season, ep.episode, ep.name, ep.id);
                 }
-                sourcesReturn = Screen::Detail;
-                screen = Screen::Sources;
-                startSources("series", ProgressStore::episodeKey(detailItem.id, ep.season, ep.episode),
-                             detailItem.name, ep.season, ep.episode, ep.name);
             }
             if (minus) toggleDetailFavorite();
             break;
@@ -3921,7 +4504,8 @@ void App::Impl::update(float dt) {
             }
             if (y) {
                 autoPlayNextSource = false;
-                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode);
+                startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode, std::string(),
+                             sourceStreamId);
             }
             if (b) {
                 autoPlayNextSource = false;
@@ -4610,6 +5194,27 @@ void App::Impl::drawChips(const std::vector<std::string>& labels, int active, in
     }
 }
 
+// One-row season selector: "<  Season 1  >" between the details header and the episode list.
+// Drawn like the chips; the arrows are touch targets, Left/Right switches when focused.
+void App::Impl::drawSeasonSelector(const std::vector<SeasonGroup>& groups, int index, bool focused, int x, int y, int w,
+                                   int h) {
+    if (groups.size() < 2) return;
+    const int n = static_cast<int>(groups.size());
+    const int idx = std::max(0, std::min(n - 1, index));
+    if (focused) ui.roundRect(x - 2, y - 2, w + 4, h + 4, (h + 4) / 2, colors::accent);
+    ui.roundRect(x, y, w, h, h / 2, focused ? colors::accentSoft : colors::row);
+    const std::string title = seasonGroupTitle(groups[static_cast<size_t>(idx)]);
+    const std::string count = std::to_string(idx + 1) + " / " + std::to_string(n);
+    const int aw = 44;
+    const int ty = y + (h - 22) / 2;
+    ui.text("<", x + aw / 2 - 6, ty, colors::accent, 22, true);
+    ui.text(">", x + w - aw / 2 - 6, ty, colors::accent, 22, true);
+    ui.textRight(count, x + w - aw - 8, y + (h - 18) / 2, colors::textDim, 15);
+    ui.text(fit(title, w - aw * 2 - 96, 18, true), x + aw + 8, y + (h - 22) / 2, colors::text, 18, true);
+    registerTouch(x, y, aw, h, TA_DetailSeason, -1);
+    registerTouch(x + w - aw, y, aw, h, TA_DetailSeason, 1);
+}
+
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------
@@ -4918,7 +5523,9 @@ void App::Impl::renderBrowse(int kind) {
 
 void App::Impl::renderAnime() {
     drawHeader("Anime", false);
-    if (!anilistAddonEnabled()) {
+    const int tab = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
+    const bool onePace = kAnimeTabs[tab].onePace;
+    if (!onePace && !anilistAddonEnabled()) {
         ui.textCenter("The AniList add-on is off.", kScreenW / 2, 310, colors::warn, 26);
         ui.textCenter("Turn it on in Library > Add-ons to browse anime.", kScreenW / 2, 354, colors::textDim, 20);
         drawHint("LB/RB Sections   Plus Quit");
@@ -4927,9 +5534,51 @@ void App::Impl::renderAnime() {
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(kAnimeTabCount));
     for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(kAnimeTabs[i].label);
-    const int tab = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
     drawChips(labels, tab, 76, animeChipFocus, TA_AnimeTab);
     const std::string listHint = "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
+
+    if (onePace) {
+        // One Pace section: titles of the two bundled One Pace addons.
+        std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+        if (!pc) {
+            ui.textCenter("Loading...", kScreenW / 2, 330, colors::textDim, 26);
+            drawHint(listHint);
+            return;
+        }
+        std::vector<MediaItem> items;
+        {
+            std::lock_guard<std::mutex> lk(pc->m);
+            if (pc->loading) {
+                ui.textCenter("Loading One Pace...", kScreenW / 2, 330, colors::textDim, 26);
+                drawHint(listHint);
+                return;
+            }
+            if (!pc->error.empty()) {
+                ui.textCenter(fit(pc->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
+                ui.textCenter("Press A to try again", kScreenW / 2, 354, colors::textDim, 20);
+                drawHint("A Retry   Left/Right Category   B Back   X Search");
+                return;
+            }
+            if (pc->items.empty()) {
+                ui.textCenter("Nothing here.", kScreenW / 2, 330, colors::textDim, 26);
+                drawHint(listHint);
+                return;
+            }
+            items.reserve(pc->items.size());
+            for (const OnePaceTitle& t : pc->items) items.push_back(t.item);
+        }
+        constexpr int kCardW = 150, kCardH = 225, kGapX = 18, kGapY = 14;
+        const int x0 = (kScreenW - (kGridCols * kCardW + (kGridCols - 1) * kGapX)) / 2;
+        int sel = animeSel;
+        int scroll = animeScroll;
+        float anim = animeScrollAnim;
+        drawPosterGrid(items, sel, scroll, anim, x0, 122, kGridCols, 2, kCardW, kCardH, kGapX, kGapY, TA_AnimeCard, 0);
+        animeSel = sel;
+        animeScroll = scroll;
+        animeScrollAnim = anim;
+        drawHint("A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
+        return;
+    }
 
     std::shared_ptr<AnimeState> st = animeStates[tab];
     if (!st) {
@@ -5257,9 +5906,24 @@ void App::Impl::renderDetail() {
     const int rx = 250;
     const int rw = kScreenW - rx - 28;
     ui.text(fit(detailItem.name, rw, 30, true), rx, 78, colors::text, 30, true);
+    std::shared_ptr<DetailState> st = detailState;
     std::string meta = isSeries ? "TV Show" : "Movie";
-    if (!detailItem.releaseInfo.empty()) meta += "  ·  " + detailItem.releaseInfo;
-    if (!detailItem.imdbRating.empty()) meta += "  ·  IMDb " + detailItem.imdbRating;
+    if (detailOnePace) {
+        // "One Pace · One Pace Source One (Official) · 33 arcs · 496 episodes"
+        meta = "One Pace";
+        if (!detailOnePaceAddon.empty()) meta += "  ·  " + detailOnePaceAddon;
+        if (st) {
+            std::lock_guard<std::mutex> lk(st->m);
+            if (!st->loading && !st->episodes.empty()) {
+                const std::vector<SeasonGroup> g = seasonGroupsForEpisodes(st->episodes, st->seasonNames);
+                if (g.size() > 1) meta += "  ·  " + std::to_string(g.size()) + " arcs";
+                meta += "  ·  " + std::to_string(st->episodes.size()) + " episodes";
+            }
+        }
+    } else {
+        if (!detailItem.releaseInfo.empty()) meta += "  ·  " + detailItem.releaseInfo;
+        if (!detailItem.imdbRating.empty()) meta += "  ·  IMDb " + detailItem.imdbRating;
+    }
     ui.text(fit(meta, rw, 18, true), rx, 120, colors::accent, 18, true);
     if (!detailItem.description.empty()) {
         ui.paragraph(detailItem.description, rx, 148, rw, SDL_Color{215, 215, 215, 255}, 17, 3);
@@ -5283,54 +5947,67 @@ void App::Impl::renderDetail() {
         drawHint("A Find sources   Minus Favorite   B Back   X Search   Plus Quit");
         return;
     }
-    // Episode list for a series.
-    ui.text("Episodes", rx, 326, colors::text, 20, true);
-    std::shared_ptr<DetailState> st = detailState;
+    // Season selector (2+ seasons), then the episode list of the selected season.
     if (!st) {
+        ui.text("Episodes", rx, 326, colors::text, 20, true);
         ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
         drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
-    std::vector<Episode> episodes;
     bool loading = true;
     std::string error;
-    {
-        std::lock_guard<std::mutex> lk(st->m);
-        loading = st->loading;
-        error = st->error;
-        episodes = st->episodes;
-    }
+    std::vector<SeasonGroup> groups = detailSeasonGroups(&loading, &error);
     if (loading) {
+        ui.text("Episodes", rx, 326, colors::text, 20, true);
         ui.textCenter("Loading episodes...", kScreenW / 2 + 100, 440, colors::textDim, 24);
         drawHint("Minus Favorite   B Back   Plus Quit");
         return;
     }
-    if (episodes.empty()) {
+    if (groups.empty()) {
         ui.textCenter(error.empty() ? "No episodes found." : fit(error, 800, 22, false), kScreenW / 2, 440,
                       colors::warn, 22);
-        drawHint("Minus Favorite   B Back   Plus Quit");
+        drawHint(detailOnePace ? "A Retry   Minus Favorite   B Back   Plus Quit"
+                               : "Minus Favorite   B Back   Plus Quit");
         return;
     }
-    const int total = static_cast<int>(episodes.size());
+    const int groupCount = static_cast<int>(groups.size());
+    const bool hasSelect = groupCount > 1;
+    const int seasonIdx = std::max(0, std::min(groupCount - 1, detailSeason));
+    const SeasonGroup& group = groups[static_cast<size_t>(seasonIdx)];
+    const int total = static_cast<int>(group.episodeIndexes.size());
     const int sel = std::max(0, std::min(total - 1, detailSel));
     const int scroll = std::max(0, std::min(detailScroll, std::max(0, total - kRowsEpisodes)));
     detailScroll = scroll;
+    int listY = 356;
+    if (hasSelect) {
+        drawSeasonSelector(groups, seasonIdx, detailSeasonFocus, rx, 314, 540, 34);
+        listY = 358;
+    } else {
+        ui.text("Episodes", rx, 326, colors::text, 20, true);
+    }
+    std::vector<Episode> episodes;
+    {
+        std::lock_guard<std::mutex> lk(st->m);
+        episodes = st->episodes;
+    }
     for (int r = 0; r < kRowsEpisodes; ++r) {
         const int i = scroll + r;
         if (i >= total) break;
-        const Episode& ep = episodes[static_cast<size_t>(i)];
-        const bool selected = (i == sel);
-        const int y = 356 + r * 48;
+        const Episode& ep = episodes[static_cast<size_t>(group.episodeIndexes[static_cast<size_t>(i)])];
+        const bool selected = (i == sel) && !(hasSelect && detailSeasonFocus);
+        const int y = listY + r * 48;
         ui.roundRect(rx, y, rw, 42, 10, selected ? colors::panelHi : colors::row);
         if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
         char code[24];
-        std::snprintf(code, sizeof(code), "S%02dE%02d", ep.season, ep.episode);
+        if (detailOnePace) std::snprintf(code, sizeof(code), "E%02d", ep.episode);
+        else std::snprintf(code, sizeof(code), "S%02dE%02d", ep.season, ep.episode);
         ui.text(code, rx + 16, y + 10, colors::accent, 17, true);
         const std::string name = ep.name.empty() ? ("Episode " + std::to_string(ep.episode)) : ep.name;
         ui.text(fit(name, rw - 120, 18, selected), rx + 100, y + 9, colors::text, 18, selected);
         registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
     }
-    drawHint("A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
+    drawHint(hasSelect ? "A Play   Up/Down Episode   Left/Right Season   Minus Favorite   B Back   X Search"
+                       : "A Play episode   Minus Favorite   Up/Down Episode   B Back   X Search   Plus Quit");
 }
 
 void App::Impl::renderAnimeDetail() {
@@ -5449,25 +6126,34 @@ void App::Impl::renderAnimeDetail() {
             drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
             return;
         }
-        const int total = static_cast<int>(epCount);
+        // Season selector when the AniList episodes map to 2+ Cinemeta seasons.
+        std::vector<AnimeEpisode> episodes;
+        std::vector<SeasonGroup> groups = animeDetailSeasonGroups(&episodes);
+        const int groupCount = static_cast<int>(groups.size());
+        const bool hasSelect = groupCount > 1;
+        const int seasonIdx = groupCount > 0 ? std::max(0, std::min(groupCount - 1, detailSeason)) : 0;
+        int listY = rowY;
+        if (hasSelect) {
+            drawSeasonSelector(groups, seasonIdx, detailSeasonFocus, rx, 338, 540, 30);
+            listY = 374;
+        }
+        if (groupCount == 0) {
+            ui.textCenter("No episode list on AniList for this title. Check Official links.", kScreenW / 2, 430,
+                          colors::textDim, 22);
+            drawHint("Left/Right Links   Minus Favorite   B Back   Plus Quit");
+            return;
+        }
+        const SeasonGroup& group = groups[static_cast<size_t>(seasonIdx)];
+        const int total = static_cast<int>(group.episodeIndexes.size());
         const int sel = std::max(0, std::min(total - 1, detailSel));
         const int scroll = std::max(0, std::min(detailScroll, std::max(0, total - kRowsEpisodes)));
         detailScroll = scroll;
-        std::vector<AnimeEpisode> rows;
-        {
-            std::lock_guard<std::mutex> lk(animeDetailState->m);
-            const std::vector<AnimeEpisode>& all = animeDetailState->detail.episodes;
-            for (int r = 0; r < kRowsEpisodes; ++r) {
-                const int i = scroll + r;
-                if (i >= static_cast<int>(all.size())) break;
-                rows.push_back(all[static_cast<size_t>(i)]);
-            }
-        }
-        for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
+        for (int r = 0; r < kRowsEpisodes; ++r) {
             const int i = scroll + r;
-            const AnimeEpisode& ep = rows[static_cast<size_t>(r)];
-            const bool selected = (i == sel);
-            const int y = rowY + r * 48;
+            if (i >= total) break;
+            const AnimeEpisode& ep = episodes[static_cast<size_t>(group.episodeIndexes[static_cast<size_t>(i)])];
+            const bool selected = (i == sel) && !(hasSelect && detailSeasonFocus);
+            const int y = listY + r * 48;
             ui.roundRect(rx, y, rw, 42, 10, selected ? colors::panelHi : colors::row);
             if (selected) ui.roundRect(rx, y, 5, 42, 2, colors::accent);
             char code[24];
@@ -5478,7 +6164,9 @@ void App::Impl::renderAnimeDetail() {
             if (!ep.watchUrl.empty()) ui.textRight("Official", kScreenW - 28 - 16, y + 12, colors::good, 14, true);
             registerTouch(rx, y, rw, 42, TA_DetailEpisode, i);
         }
-        drawHint("A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
+        drawHint(hasSelect
+                     ? "A Play   Up/Down Episode   Left/Right Links   Up to Season (Left/Right Switch)   B Back"
+                     : "A Play episode   Left/Right Links   Minus Favorite   Up/Down Move   B Back   Plus Quit");
         return;
     }
 
@@ -5596,12 +6284,19 @@ void App::Impl::renderSources() {
 
     if (total == 0) {
         if (st->stage == SourcesState::Done) {
-            ui.textCenter("No sources found.", kScreenW / 2, 310, colors::warn, 24);
-            ui.textCenter("No enabled addon answered for this title.", kScreenW / 2, 354, colors::textDim, 20);
+            if (!st->error.empty()) {
+                ui.textCenter(fit(st->error, 1000, 24, false), kScreenW / 2, 310, colors::warn, 24);
+                ui.textCenter("Press Y or tap Refresh to try again.", kScreenW / 2, 354, colors::textDim, 20);
+                drawHint("Y Refresh   B Back   LB/RB Sections   Plus Quit");
+            } else {
+                ui.textCenter("No sources found.", kScreenW / 2, 310, colors::warn, 24);
+                ui.textCenter("No enabled addon answered for this title.", kScreenW / 2, 354, colors::textDim, 20);
+                drawHint("B Back   LB/RB Sections   Plus Quit");
+            }
         } else {
             ui.textCenter("Searching addons...", kScreenW / 2, 330, colors::textDim, 24);
+            drawHint("B Back   LB/RB Sections   Plus Quit");
         }
-        drawHint("B Back   LB/RB Sections   Plus Quit");
         return;
     }
 

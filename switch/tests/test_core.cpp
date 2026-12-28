@@ -9,6 +9,7 @@
 #include "core/addons.h"
 #include "core/cinemeta.h"
 #include "core/log.h"
+#include "core/onepace.h"
 #include "core/strutil.h"
 #include "core/verifier.h"
 #include "mock_http.h"
@@ -280,7 +281,9 @@ static void testCinemeta() {
         CHECK_EQ_INT(eps[0].season, 1);
         CHECK_EQ_INT(eps[0].episode, 1);
         CHECK_EQ_STR(eps[0].name, "Winter Is Coming");
+        CHECK_EQ_STR(eps[0].id, "tt0944947:1:1");
         CHECK_EQ_INT(eps[1].episode, 2);
+        CHECK_EQ_STR(eps[1].id, "tt0944947:1:2");
         CHECK_EQ_INT(eps[2].season, 2);
     }
 
@@ -289,6 +292,133 @@ static void testCinemeta() {
     auto eps2 = fetchEpisodes(http, "tt0944947");
     CHECK_EQ_INT(eps2.size(), 3);
     CHECK_EQ_INT(http.getCount(seriesMetaUrl), 1);
+}
+
+static void testOnePace() {
+    std::printf("[test] one pace\n");
+    // Clean labels and ids.
+    CHECK_EQ_STR(cleanAddonTitle("OUTDATED - CHECK DESCRIPTION - One Pace"), "One Pace");
+    CHECK_EQ_STR(cleanAddonTitle("outdated - one pace"), "one pace");
+    CHECK_EQ_STR(cleanAddonTitle("  One Pace  "), "One Pace");
+    CHECK_EQ_STR(cleanAddonTitle("OUTDATED -"), "OUTDATED -");
+    CHECK(isOnePaceId("pp_onepace"));
+    CHECK(isOnePaceId("pp_onepacee"));
+    CHECK(!isOnePaceId("tt1234567"));
+    CHECK(isOnePaceAddonUrl("https://fedew04.github.io/OnePaceStremio/manifest.json"));
+    CHECK(isOnePaceAddonUrl("https://onepace.e6ip.com/abc/manifest.json"));
+    CHECK(!isOnePaceAddonUrl("https://torrentio.strem.fun/manifest.json"));
+
+    const auto& sources = onePaceSources();
+    CHECK_EQ_INT(sources.size(), 2);
+    if (sources.size() == 2) {
+        CHECK_EQ_STR(sources[0].label, "One Pace Source One (Official)");
+        CHECK_EQ_STR(sources[1].label, "One Pace Source Two (Fan Made)");
+        CHECK_EQ_STR(sources[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
+        CHECK_EQ_STR(sources[1].baseUrl,
+                     "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/");
+        CHECK_EQ_STR(sources[0].catalogType, "series");
+        CHECK_EQ_STR(sources[1].catalogType, "anime");
+    }
+    CHECK_EQ_STR(onePaceBaseUrlFor("pp_onepace"), "https://fedew04.github.io/OnePaceStremio/");
+    CHECK(onePaceBaseUrlFor("pp_onepacee").find("onepace.e6ip.com") != std::string::npos);
+    CHECK(onePaceBaseUrlFor("tt1234567").empty());
+
+    // Catalogues: each title carries its source label in the name.
+    const std::string catOne =
+        R"({"metas":[{"type":"series","id":"pp_onepace","name":"One Pace","poster":"https://img/one.jpg"}]})";
+    auto one = parseOnePaceCatalog(catOne, sources[0]);
+    CHECK_EQ_INT(one.size(), 1);
+    if (!one.empty()) {
+        CHECK_EQ_STR(one[0].item.id, "pp_onepace");
+        CHECK_EQ_STR(one[0].item.type, "series");
+        CHECK_EQ_STR(one[0].item.name, "One Pace - Source One (Official)");
+        CHECK_EQ_STR(one[0].item.poster, "https://img/one.jpg");
+        CHECK_EQ_STR(one[0].addonName, "One Pace Source One (Official)");
+        CHECK_EQ_STR(one[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
+    }
+    const std::string catTwo = R"({"metas":[
+        {"id":"pp_onepacee","type":"series","name":"One Pace","poster":"https://img/p.jpg","imdbRating":"9.0"},
+        {"id":"pp_muhnpace","type":"series","name":"Muhn Pace","poster":"https://img/m.jpg"},
+        {"id":"","name":"No id"},{"id":"pp_x"}
+    ]})";
+    auto two = parseOnePaceCatalog(catTwo, sources[1]);
+    CHECK_EQ_INT(two.size(), 2);
+    if (two.size() == 2) {
+        CHECK_EQ_STR(two[0].item.name, "One Pace - Source Two (Fan Made)");
+        CHECK_EQ_STR(two[0].item.imdbRating, "9.0");
+        CHECK_EQ_STR(two[1].item.id, "pp_muhnpace");
+        CHECK_EQ_STR(two[1].item.name, "Muhn Pace - Source Two (Fan Made)");
+    }
+    CHECK(parseOnePaceCatalog("{ nope", sources[0]).empty());
+
+    // Source One meta: no season names, arcs come from the video id prefixes.
+    const std::string metaOne = R"({"meta":{"id":"pp_onepace","type":"series","name":"OUTDATED - CHECK DESCRIPTION - One Pace",
+        "poster":"https://img/one.jpg","description":"Fan edit",
+        "videos":[
+            {"season":2,"episode":1,"id":"OR_1","title":"Enter: Nami"},
+            {"season":1,"episode":2,"id":"RO_2","title":"They Call Him Straw Hat Luffy"},
+            {"season":1,"episode":1,"id":"RO_1","title":"Romance Dawn, the Dawn of an Adventure"}
+        ]}})";
+    OnePaceMeta m1;
+    CHECK(parseOnePaceMeta(metaOne, m1));
+    CHECK_EQ_STR(m1.name, "One Pace");
+    CHECK_EQ_STR(m1.poster, "https://img/one.jpg");
+    CHECK_EQ_INT(m1.episodes.size(), 3);
+    if (m1.episodes.size() == 3) {
+        CHECK_EQ_INT(m1.episodes[0].season, 1);
+        CHECK_EQ_INT(m1.episodes[0].episode, 1);
+        CHECK_EQ_STR(m1.episodes[0].id, "RO_1");
+        CHECK_EQ_STR(m1.episodes[0].name, "Romance Dawn, the Dawn of an Adventure");
+        CHECK_EQ_STR(m1.episodes[2].id, "OR_1");
+    }
+    CHECK_EQ_INT(m1.seasonNames.size(), 2);
+    if (m1.seasonNames.size() == 2) {
+        CHECK_EQ_STR(m1.seasonNames[0].second, "Romance Dawn");
+        CHECK_EQ_STR(m1.seasonNames[1].second, "Orange Town");
+    }
+    CHECK_EQ_STR(onePaceVideoId(m1, 2, 1), "OR_1");
+    CHECK_EQ_STR(onePaceVideoId(m1, 1, 2), "RO_2");
+    CHECK(onePaceVideoId(m1, 9, 9).empty());
+
+    // Source Two meta: named seasons (Specials + arcs) win over the prefix table.
+    const std::string metaTwo = R"({"meta":{"id":"pp_onepacee","name":"One Pace","seasons":[
+        {"season":0,"name":"Specials"},{"season":1,"name":"Romance Dawn"}],
+        "videos":[
+            {"id":"pp_special_fan_1","season":0,"episode":1,"title":"One Piece Fan Letter"},
+            {"id":"RO_1","season":1,"episode":1,"title":"The Dawn of an Adventure"}
+        ]}})";
+    OnePaceMeta m2;
+    CHECK(parseOnePaceMeta(metaTwo, m2));
+    CHECK_EQ_INT(m2.seasonNames.size(), 2);
+    if (m2.seasonNames.size() == 2) {
+        CHECK_EQ_STR(m2.seasonNames[0].second, "Specials");
+        CHECK_EQ_STR(m2.seasonNames[1].second, "Romance Dawn");
+    }
+    CHECK_EQ_STR(onePaceVideoId(m2, 0, 1), "pp_special_fan_1");
+    CHECK(!parseOnePaceMeta("{ nope", m2));
+    CHECK(!parseOnePaceMeta(R"({"meta":{"name":"No id"}})", m2));
+
+    // Network: both catalogues are read, the failing source is skipped.
+    MockHttpClient http;
+    http.onGet(sources[0].baseUrl + "catalog/series/seriesCatalog.json", jsonResponse(catOne));
+    http.onGet(sources[1].baseUrl + "catalog/anime/seriesCatalog.json", jsonResponse(catTwo));
+    auto all = fetchOnePaceTitles(http);
+    CHECK_EQ_INT(all.size(), 3);
+    const std::string metaUrl = sources[1].baseUrl + "meta/series/pp_onepacee.json";
+    http.onGet(metaUrl, jsonResponse(metaTwo));
+    OnePaceMeta fetched = fetchOnePaceMeta(http, sources[1].baseUrl, "pp_onepacee");
+    CHECK(fetched.valid);
+    CHECK_EQ_INT(http.getCount(metaUrl), 1);
+    HttpResponse missing;
+    missing.code = 404;
+    http.onGet(sources[0].baseUrl + "meta/series/pp_onepace.json", missing);
+    CHECK(!fetchOnePaceMeta(http, sources[0].baseUrl, "pp_onepace").valid);
+
+    // A catalogue source that fails is skipped; the other titles stay.
+    MockHttpClient half;
+    half.onGet(sources[0].baseUrl + "catalog/series/seriesCatalog.json", missing);
+    half.onGet(sources[1].baseUrl + "catalog/anime/seriesCatalog.json", jsonResponse(catTwo));
+    CHECK_EQ_INT(fetchOnePaceTitles(half).size(), 2);
 }
 
 static void testVerifierRules() {
@@ -642,6 +772,7 @@ int main() {
     testBuiltinUrls();
     testStreamsResponse();
     testCinemeta();
+    testOnePace();
     testVerifierRules();
     testSortSources();
     testVerifySources();

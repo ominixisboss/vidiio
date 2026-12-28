@@ -25,13 +25,14 @@ struct MediaItem {
     std::string description;
 };
 
-// One episode of a series, from the Cinemeta meta response.
+// One episode of a series, from a Cinemeta or One Pace meta response.
 struct Episode {
     int season = 0;
     int episode = 0;
     std::string name;
     std::string overview;
     std::string released;
+    std::string id;  // add-on episode id: Cinemeta "tt123:1:2", One Pace video id "RO_1"
 };
 
 // Order is the sort order: better states first.

@@ -7,20 +7,35 @@
 #include "core/strutil.h"
 
 #include <cstdio>
+#include <new>
 #include <string>
 
 bool showKeyboard(const std::string& guide, std::string& out, const std::string& initial) {
-    SwkbdConfig kbd;
     char buf[0x200] = {0};
 
-    swkbdConfigMakePresetDefault(&kbd);
-    swkbdConfigSetHeaderText(&kbd, "Vidiio Search");
-    swkbdConfigSetGuideText(&kbd, guide.c_str());
-    swkbdConfigSetStringLenMax(&kbd, 100);
-    if (!initial.empty()) swkbdConfigSetInitialText(&kbd, initial.c_str());
-
     applog::info("input", "keyboard: opening");
-    const Result rc = swkbdShow(&kbd, buf, sizeof(buf));
+    // swkbdCreate() must come before swkbdConfigMakePresetDefault() and swkbdShow(): it sets
+    // the config version and allocates the work buffer swkbdShow() hands to the applet. A
+    // config without it has garbage here and crashes the app when the search bar opens.
+    SwkbdConfig* kbd = new SwkbdConfig();
+    Result rc = swkbdCreate(kbd, 0);
+    if (R_FAILED(rc)) {
+        delete kbd;
+        char msg[80];
+        std::snprintf(msg, sizeof(msg), "keyboard: swkbdCreate failed rc=0x%08X", static_cast<unsigned>(rc));
+        applog::warn("input", msg);
+        return false;
+    }
+
+    swkbdConfigMakePresetDefault(kbd);
+    swkbdConfigSetHeaderText(kbd, "Vidiio Search");
+    swkbdConfigSetGuideText(kbd, guide.c_str());
+    swkbdConfigSetStringLenMax(kbd, 100);
+    if (!initial.empty()) swkbdConfigSetInitialText(kbd, initial.c_str());
+
+    rc = swkbdShow(kbd, buf, sizeof(buf));
+    swkbdClose(kbd);
+    delete kbd;
     if (R_SUCCEEDED(rc)) {
         buf[sizeof(buf) - 1] = '\0';
         std::string text;
