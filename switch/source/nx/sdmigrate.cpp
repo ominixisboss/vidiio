@@ -17,24 +17,6 @@ namespace {
 
 constexpr const char* kSwitchDir = "sdmc:/switch";
 
-// Files an older build wrote directly into sdmc:/switch/: old name -> name in the data folder.
-struct FileMove {
-    const char* from;
-    const char* to;
-};
-constexpr FileMove kOldFiles[] = {
-    {"vidiio.prev.log", "vidiio.prev.log"},
-    {"vidiio.log", "vidiio.log"},
-    {"vidiio-anime.prev.log", "vidiio-anime.prev.log"},
-    {"vidiio-anime.log", "vidiio-anime.log"},
-    {"vidiio_theme.txt", "theme.txt"},
-    {"vidiio_anime_theme.txt", "anime_theme.txt"},
-    {"vidiio_progress.json", "progress.json"},
-    {"vidiio_favorites.json", "favorites.json"},
-    {"vidiio_anime_matches.json", "anime_matches.json"},
-    {"vidiio_anime_arcs.json", "anime_arcs.json"},
-};
-
 bool pathExists(const std::string& path) {
     struct stat st;
     return stat(path.c_str(), &st) == 0;
@@ -121,25 +103,6 @@ bool moveFolder(const std::string& from, const std::string& to) {
     return moved;
 }
 
-// Remove temporary subtitle files (vidiio_sub_a.srt, ...) old builds left in sdmc:/switch/.
-int removeOldSubtitleFiles() {
-    DIR* dir = opendir(kSwitchDir);
-    if (!dir) return 0;
-    std::vector<std::string> names;
-    struct dirent* ent = nullptr;
-    while ((ent = readdir(dir)) != nullptr) {
-        const std::string name = ent->d_name;
-        if (name.compare(0, 11, "vidiio_sub_") == 0) names.push_back(name);
-    }
-    closedir(dir);
-    int removed = 0;
-    for (const std::string& name : names) {
-        const std::string path = std::string(kSwitchDir) + "/" + name;
-        if (!isDirectory(path) && std::remove(path.c_str()) == 0) ++removed;
-    }
-    return removed;
-}
-
 }  // namespace
 
 std::string run() {
@@ -148,12 +111,48 @@ std::string run() {
     if (!isDirectory(dataDir)) mkdir(dataDir.c_str(), 0777);
 
     int moved = 0;
-    for (const FileMove& f : kOldFiles) {
-        if (moveFile(std::string(kSwitchDir) + "/" + f.from, dataDir + "/" + f.to)) ++moved;
-    }
+    // Old folders first, so old poster files land in the moved posters folder.
     if (moveFolder(std::string(kSwitchDir) + "/vidiio_posters", dataDir + "/posters")) ++moved;
     if (moveFolder(std::string(kSwitchDir) + "/vidiio_downloads", dataDir + "/downloads")) ++moved;
-    moved += removeOldSubtitleFiles();
+
+    // Collect the names first: moving files changes the folder while it is read.
+    std::vector<std::string> leftovers;
+    DIR* dir = opendir(kSwitchDir);
+    if (dir) {
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(dir)) != nullptr) {
+            const std::string name = ent->d_name;
+            if (name == "." || name == "..") continue;
+            leftovers.push_back(name);
+        }
+        closedir(dir);
+    }
+
+    const std::string postersDir = dataDir + "/posters";
+    bool postersDirReady = false;
+    for (const std::string& name : leftovers) {
+        const std::string path = std::string(kSwitchDir) + "/" + name;
+        if (isDirectory(path)) continue;  // the data folder and other apps' folders stay
+        if (const char* target = legacy::knownTarget(name)) {
+            if (moveFile(path, dataDir + "/" + target)) ++moved;
+            continue;
+        }
+        if (legacy::isOldPoster(name)) {
+            if (!postersDirReady) {
+                if (!isDirectory(postersDir)) mkdir(postersDir.c_str(), 0777);
+                postersDirReady = true;
+            }
+            if (moveFile(path, postersDir + "/" + name)) ++moved;
+            continue;
+        }
+        if (legacy::isSubtitleTemp(name)) {
+            if (std::remove(path.c_str()) == 0) ++moved;
+            continue;
+        }
+        // Any other leftover Vidiio or Vidiio Anime file goes into the data folder.
+        // The NROs are skipped by isVidiioFile, so the homebrew menu can launch them.
+        if (legacy::isVidiioFile(name) && moveFile(path, dataDir + "/" + name)) ++moved;
+    }
 
     if (moved == 0) return std::string();
     return "moved " + std::to_string(moved) + " old SD card item(s) into " + dataDir;

@@ -327,8 +327,10 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
     poster should show it at once without fading in again.
 14. **Data folder**: startup logs `storage: data folder: sdmc:/switch/vidiio`. After
     updating from an older build, `storage: moved N old SD card item(s) into
-    sdmc:/switch/vidiio` appears, and `sdmc:/switch/` holds only the NROs plus the `vidiio`
-    folder.
+    sdmc:/switch/vidiio` appears, and `sdmc:/switch/` holds only the two NROs plus the
+    `vidiio` folder. Old poster cache files (`vidiio_poster_*.bin` from very old builds)
+    and any other leftover file whose name starts with `vidiio` are moved into the folder
+    too; only `vidiio.nro` and `vidiio-anime.nro` stay in `sdmc:/switch/`.
 
 ## Controls
 
@@ -522,11 +524,15 @@ are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed befor
 Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failure) to
 report a problem.
 
-All app files live in the `sdmc:/switch/vidiio/` data folder, so `sdmc:/switch/` holds only
-the two NROs. The app creates the folder itself. On the first start after the update the
-old files are moved into it automatically (the log shows `storage: moved N old SD card
-item(s) into sdmc:/switch/vidiio`; every start logs `storage: data folder:
-sdmc:/switch/vidiio`); leftover temporary subtitle files from older builds are removed.
+All app files for both Vidiio and Vidiio Anime live in the `sdmc:/switch/vidiio/` data
+folder, so `sdmc:/switch/` holds only the two NROs. The app creates the folder itself. On
+every start it moves old Vidiio files left directly in `sdmc:/switch/` into the folder:
+the old logs, theme, progress, favorites, anime matches/arcs, the old posters and
+downloads folders, old poster cache files (`vidiio_poster_*.bin`, moved into `posters/`)
+and any other leftover file whose name starts with `vidiio`. The two NROs stay in
+`sdmc:/switch/`. The log shows `storage: moved N old SD card item(s) into
+sdmc:/switch/vidiio`; every start logs `storage: data folder: sdmc:/switch/vidiio`.
+Leftover temporary subtitle files from older builds are removed.
 Files the app writes on the SD card: `sdmc:/switch/vidiio/favorites.json` (My List
 favorites), `sdmc:/switch/vidiio/progress.json` (watch progress),
 `sdmc:/switch/vidiio/anime_matches.json` (chosen anime stream matches from "Change match"),
@@ -546,7 +552,8 @@ The tests cover manifest parsing, the stream-to-source mapping (including HDHub 
 Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
 retry behaviour, the log, frame-time statistics, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
-Skip Intro logic, the poster cache helpers (including the prefetch ranges), the
+Skip Intro logic, the poster cache helpers (including the prefetch ranges), the SD card
+migration name rules (the NROs stay in sdmc:/switch/, old Vidiio and Vidiio Anime files move), the
 AniList anime client (catalogues, search, detail with episode lists and official watch
 links, add-on manifest), the Cinemeta matcher, the TMDB fallback and "Change match"
 search, the saved anime match store, anime episode rows merged from Cinemeta seasons
