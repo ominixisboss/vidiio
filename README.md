@@ -48,7 +48,7 @@
 * **Profile Switcher UI:** Convenient profile selection and creation dialogs with custom avatar colors.
 
 ### ℹ️ About Vidiio & Build Info
-* **Main Settings Category:** Dedicated **About Vidiio** card displaying build status **`v2.1.0 (Build 25)`** and interactive app info dialog.
+* **Main Settings Category:** Dedicated **About Vidiio** card displaying build status **`v2.1.1 (Build 26)`** and interactive app info dialog.
 
 ---
 
@@ -56,9 +56,10 @@
 
 Pre-compiled production APKs are available on the [GitHub Releases](https://github.com/ominixisboss/vidiio/releases) page:
 
-* **`vidiio-v2.1.0-universal.apk`** — Universal APK compatible with all Fire TV Sticks, Google TV, Android TV boxes, and phones.
-* **`vidiio-v2.1.0-arm64-v8a.apk`** — 64-bit APK for Fire TV 4K, Shield TV, and modern Android TV devices.
-* **`vidiio-v2.1.0-armeabi-v7a.apk`** — 32-bit APK for Fire TV Stick Lite and legacy devices.
+* **`vidiio-v2.1.1-universal.apk`** — Universal APK compatible with all Fire TV Sticks, Google TV, Android TV boxes, and phones.
+* **`vidiio-v2.1.1-arm64-v8a.apk`** — 64-bit APK for Fire TV 4K, Shield TV, and modern Android TV devices.
+* **`vidiio-v2.1.1-armeabi-v7a.apk`** — 32-bit APK for Fire TV Stick Lite and legacy devices.
+* **`vidiio-v2.1.1-x86_64.apk`** — x86_64 APK for Android TV emulators and PC Android builds.
 
 ---
 
