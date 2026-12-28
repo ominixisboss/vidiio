@@ -67,6 +67,28 @@ inline std::string textureKey(const std::string& url, int w, int h, bool cover =
     return url + "|" + std::to_string(w) + "x" + std::to_string(h) + (cover ? "|cover" : "");
 }
 
+// How many posters to prefetch past the visible cards: a few cards ahead on a Home
+// rail, and two rows ahead in a poster grid (Browse, Anime, Search, My List).
+constexpr int kRailPrefetch = 4;
+constexpr int kGridPrefetchRows = 2;
+
+// Item indices [begin, end) to prefetch after a visible range: up to `ahead` items that
+// come right after the `shown` items starting at `first`, clamped to `count` items.
+// begin == end when the visible range already reaches the end of the list.
+inline void prefetchAhead(int first, int shown, int count, int ahead, int& begin, int& end) {
+    begin = 0;
+    end = 0;
+    if (count <= 0 || shown <= 0 || ahead <= 0) return;
+    int start = first + shown;
+    if (start < 0) start = 0;
+    if (start >= count) return;
+    int stop = start + ahead;
+    if (stop > count) stop = count;
+    if (stop <= start) return;
+    begin = start;
+    end = stop;
+}
+
 // On-card cache blob: "VP01" + little-endian u32 width + u32 height + RGBA bytes.
 // Posters are shrunk to at most 400x600 before they are stored.
 constexpr uint32_t kMaxCacheWidth = 400;
@@ -197,12 +219,15 @@ public:
     // With cover = true the image fills w x h and the middle is cropped (no stretching).
     // Queues the download itself when nobody called request() yet. The texture stays
     // owned by the cache: do not destroy it; it is reused every frame and released when
-    // the least recently used one is evicted or on shutdown().
+    // the least recently used one is evicted or on shutdown(). Many textures are kept
+    // (see kMaxTextures in posters.cpp), so scrolling back reuses them.
     SDL_Texture* texture(const std::string& url, int w, int h, bool cover = false);
 
-    // Draw url at x, y, w, h. A texture fades in over about 0.22 s after it is made, so a
-    // poster appears smoothly instead of popping in. Returns the texture, or nullptr while
-    // the image is still loading (the caller can draw a placeholder).
+    // Draw url at x, y, w, h. A texture fades in over about 0.22 s the first time it is
+    // shown, so a poster appears smoothly instead of popping in. When the same poster and
+    // size is shown again later (still cached, or reloaded after eviction) it draws at
+    // once without a second fade. Returns the texture, or nullptr while the image is still
+    // loading (the caller can draw a placeholder).
     SDL_Texture* draw(const std::string& url, int x, int y, int w, int h, bool cover = false);
 
     // Call once per frame; drops the least recently used textures over the cap.

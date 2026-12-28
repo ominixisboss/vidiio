@@ -78,8 +78,8 @@ bool decodePosterImage(const std::string& body, int& w, int& h, std::vector<uint
 }
 
 constexpr size_t kMaxQueued = 64;    // pending downloads; the oldest is dropped over this
-constexpr size_t kMaxReady = 24;     // decoded images waiting for the UI thread
-constexpr size_t kMaxTextures = 48;  // SDL textures kept in the LRU
+constexpr size_t kMaxReady = 32;     // decoded images waiting for the UI thread
+constexpr size_t kMaxTextures = 160;  // SDL textures kept in the LRU (about 20 MB of cards)
 constexpr size_t kMaxDownloadBytes = 3u * 1024u * 1024u;
 constexpr int kWorkerCount = 2;      // parallel poster downloads (one slow host cannot stall the rest)
 constexpr uint64_t kFadeMs = 220;    // fade-in time of a new poster texture
@@ -202,7 +202,7 @@ struct PosterCache::Impl {
     struct Tex {
         SDL_Texture* tex = nullptr;
         uint64_t used = 0;
-        uint64_t bornMs = 0;  // when the texture was made (for the fade-in)
+        uint64_t bornMs = 0;  // when the first fade-in started (0 = draw at once)
     };
 
     SDL_Renderer* renderer = nullptr;
@@ -224,6 +224,7 @@ struct PosterCache::Impl {
     std::map<std::string, Tex> textures;
     uint64_t tick = 0;
     std::set<std::string> textureFailed;
+    std::set<std::string> faded;  // texture keys that already played their fade-in
     bool loggedStart = false;
 
     void enqueue(const std::string& url, bool allowReload);
@@ -431,6 +432,7 @@ void PosterCache::shutdown() {
     im->done.clear();
     im->failed.clear();
     im->textureFailed.clear();
+    im->faded.clear();
     im->renderer = nullptr;
 }
 
@@ -512,7 +514,9 @@ SDL_Texture* PosterCache::texture(const std::string& url, int w, int h, bool cov
         Impl::Tex entry;
         entry.tex = tex;
         entry.used = ++im->tick;
-        entry.bornMs = SDL_GetTicks();
+        // Fade only the first time this poster at this size is shown. A texture made
+        // again after eviction keeps bornMs = 0, so scrolling back does not flash it.
+        if (im->faded.insert(key).second) entry.bornMs = SDL_GetTicks();
         im->textures[key] = entry;
     }
     im->evictTextures();
@@ -522,7 +526,8 @@ SDL_Texture* PosterCache::texture(const std::string& url, int w, int h, bool cov
 SDL_Texture* PosterCache::draw(const std::string& url, int x, int y, int w, int h, bool cover) {
     SDL_Texture* tex = texture(url, w, h, cover);
     if (!tex || !impl_) return tex;
-    // Fade a freshly made texture in: alpha grows from 0 to 255 over kFadeMs.
+    // Fade a texture in only on its first show: alpha grows from 0 to 255 over kFadeMs.
+    // Later draws (and textures remade after eviction) have bornMs = 0 and draw at once.
     const std::string key = posterutil::textureKey(url, w, h, cover);
     uint64_t born = 0;
     {

@@ -96,13 +96,16 @@ What it does:
   - purple to pink on deep violet - and HiDive - orange to gold on navy) and starts on
   Straw Hat. The Settings theme row shows a two-tone swatch for each theme (accent and
   second accent).
-- **Smooth loading**: posters fade in over about 0.22 s when they arrive instead of
-  popping in, and a poster that is still loading shows a soft pulsing placeholder in the
-  theme colours. Two poster workers download images in parallel. Lists show poster-shaped
-  loading placeholders (skeletons) with a sliding accent bar, and short loads use the same
-  sliding bar under the text (episodes, anime details, TMDB results, stream start). Labels
-  go through a text texture cache: each label is drawn once and reused, so scrolling and
-  animations do not rebuild text on every frame.
+- **Smooth loading**: posters fade in over about 0.22 s the first time they are shown
+  instead of popping in, and a poster that is still loading shows a soft pulsing
+  placeholder in the theme colours. The poster cache prefetches posters a few cards ahead
+  on the Home rails and two rows ahead in poster grids (Browse, Anime, Search, My List),
+  keeps up to 160 poster textures in memory, and does not fade a poster a second time
+  when you scroll back to it. Two poster workers download images in parallel. Lists show
+  poster-shaped loading placeholders (skeletons) with a sliding accent bar, and short loads
+  use the same sliding bar under the text (episodes, anime details, TMDB results, stream
+  start). Labels go through a text texture cache: each label is drawn once and reused, so
+  scrolling and animations do not rebuild text on every frame.
 - **Controller-friendly menus**: Left/Right repeats while held (long rails and grids),
   lists and the Home rails glide between cards instead of jumping, screens fade in softly,
   and the hint line shows a small badge for each button (A, B, X, Y, Minus, LB/RB,
@@ -319,7 +322,9 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
 13. **Smoothness log**: every 5 s the log shows a `ui: frames:` line, for example
     `ui: frames: 5.0 s, 300 frames, avg 10.4 ms (96 fps), worst 38.0 ms, 2 slow (over 33 ms), screen Home`.
     Scroll Home and a long anime grid and play a stream: fewer `slow` frames and a lower
-    `worst` value mean smoother scrolling.
+    `worst` value mean smoother scrolling. On the Home rails and in poster grids, posters a
+    few cards ahead should already be loaded when they scroll in, and scrolling back to a
+    poster should show it at once without fading in again.
 14. **Data folder**: startup logs `storage: data folder: sdmc:/switch/vidiio`. After
     updating from an older build, `storage: moved N old SD card item(s) into
     sdmc:/switch/vidiio` appears, and `sdmc:/switch/` holds only the NROs plus the `vidiio`
@@ -541,7 +546,7 @@ The tests cover manifest parsing, the stream-to-source mapping (including HDHub 
 Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
 retry behaviour, the log, frame-time statistics, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
-Skip Intro logic, the poster cache helpers, the
+Skip Intro logic, the poster cache helpers (including the prefetch ranges), the
 AniList anime client (catalogues, search, detail with episode lists and official watch
 links, add-on manifest), the Cinemeta matcher, the TMDB fallback and "Change match"
 search, the saved anime match store, anime episode rows merged from Cinemeta seasons

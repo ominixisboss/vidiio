@@ -1096,6 +1096,7 @@ struct App::Impl {
     bool homeShelfAvailable(int kind) const;
     std::vector<MediaItem> homeShelfItems(int kind);
     std::vector<ProgressEntry> continueEntries() const;
+    std::string continuePoster(const ProgressEntry& e);
     std::vector<SearchResult> visibleSearchResults() const;
     std::vector<FavoriteEntry> filteredFavorites() const;
     int editionFavoriteCount() const;
@@ -6126,6 +6127,11 @@ void App::Impl::drawPosterGrid(const std::vector<MediaItem>& items, int& sel, in
             }
         }
     }
+    // Prefetch the next rows so cards are loaded before they scroll into view.
+    int pb = 0;
+    int pe = 0;
+    posterutil::prefetchAhead(lastRow * cols, cols, total, posterutil::kGridPrefetchRows * cols, pb, pe);
+    for (int i = pb; i < pe; ++i) posters.request(items[static_cast<size_t>(i)].poster);
     SDL_RenderSetClipRect(renderer, nullptr);
 }
 
@@ -6369,6 +6375,11 @@ void App::Impl::renderHome() {
                 const int hs = std::max(0, std::min(count - 1, homeSel[0]));
                 renderHero(items[static_cast<size_t>(hs)], k == homeRowKind, 28, y, kScreenW - 56, h, count, hs,
                            fullyVisible(y, h));
+                // Prefetch the next featured banners so changing slides shows them at once.
+                for (int d = 1; d <= 2 && d < count; ++d) {
+                    posters.request(items[static_cast<size_t>((hs + d) % count)].poster);
+                }
+                if (count > 2) posters.request(items[static_cast<size_t>((hs + count - 1) % count)].poster);
             }
         } else {
             const bool isCont = (k == 1);
@@ -6409,6 +6420,13 @@ void App::Impl::renderHome() {
                         renderContinueCard(recent[static_cast<size_t>(i)], i == sel && k == homeRowKind, cx,
                                            railY, cardW, cardH, i, fullyVisible(railY, cardH));
                     }
+                    // Prefetch a few posters ahead on the rail.
+                    int pb = 0;
+                    int pe = 0;
+                    posterutil::prefetchAhead(scroll, maxCards, count, posterutil::kRailPrefetch, pb, pe);
+                    for (int i = pb; i < pe && i < static_cast<int>(recent.size()); ++i) {
+                        posters.request(continuePoster(recent[static_cast<size_t>(i)]));
+                    }
                 }
             } else {
                 for (int c = -1; c <= maxCards; ++c) {
@@ -6438,6 +6456,11 @@ void App::Impl::renderHome() {
                                 on ? colors::text : SDL_Color{205, 205, 205, 255}, 15, on);
                     }
                 }
+                // Prefetch a few posters ahead on the rail so they are ready before they scroll in.
+                int pb = 0;
+                int pe = 0;
+                posterutil::prefetchAhead(scroll, maxCards, count, posterutil::kRailPrefetch, pb, pe);
+                for (int i = pb; i < pe; ++i) posters.request(items[static_cast<size_t>(i)].poster);
             }
         }
         sy += h + gap;
@@ -6522,10 +6545,9 @@ void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int
     if (touchable) registerTouch(x - 4, y - 4, w + 8, h + 8, TA_HomeCard, activeDot, 0);
 }
 
-void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index,
-                                   bool touchable) {
-    if (selected) ui.roundRect(x - 3, y - 3, w + 6, h + 6, 16, colors::accent);
-    ui.roundRect(x, y, w, h, 12, colors::row);
+// Poster URL for a Continue Watching entry: from My List, the One Pace catalogue, or the
+// loaded browse lists. Shared by the card drawing and the rail prefetch.
+std::string App::Impl::continuePoster(const ProgressEntry& e) {
     std::string id = e.key;
     std::string seriesId;
     int season = 0, episode = 0;
@@ -6559,7 +6581,18 @@ void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x,
             }
         }
     }
-        if (!poster.empty() && posters.draw(poster, x, y, w, h, true)) {
+    return poster;
+}
+
+void App::Impl::renderContinueCard(const ProgressEntry& e, bool selected, int x, int y, int w, int h, int index,
+                                   bool touchable) {
+    if (selected) ui.roundRect(x - 3, y - 3, w + 6, h + 6, 16, colors::accent);
+    ui.roundRect(x, y, w, h, 12, colors::row);
+    std::string seriesId;
+    int season = 0, episode = 0;
+    parseEpisodeKey(e.key, seriesId, season, episode);
+    const std::string poster = continuePoster(e);
+    if (!poster.empty() && posters.draw(poster, x, y, w, h, true)) {
         ui.rect(x + 1, y + 1, w - 2, h - 2, {0, 0, 0, 70});
     } else {
         if (!poster.empty()) drawLoadingCard(x, y, w, h);

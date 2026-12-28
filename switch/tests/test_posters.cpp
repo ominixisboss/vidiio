@@ -126,6 +126,51 @@ static void testCacheBlob() {
                  12 + maxSized.size());
 }
 
+static void testPrefetchAhead() {
+    std::printf("[test] prefetch range\n");
+    int b = -1, e = -1;
+    // Home rail: window of 8 cards, 4 cards ahead.
+    posterutil::prefetchAhead(0, 8, 20, posterutil::kRailPrefetch, b, e);
+    CHECK_EQ_INT(b, 8);
+    CHECK_EQ_INT(e, 12);
+    // Near the end: stops at the list size.
+    posterutil::prefetchAhead(10, 8, 20, 4, b, e);
+    CHECK_EQ_INT(b, 18);
+    CHECK_EQ_INT(e, 20);
+    // At the end: nothing to prefetch.
+    posterutil::prefetchAhead(12, 8, 20, 4, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 0);
+    // Browse grid of 6 columns: next two rows after the visible row 3.
+    posterutil::prefetchAhead(3 * 6, 6, 40, posterutil::kGridPrefetchRows * 6, b, e);
+    CHECK_EQ_INT(b, 24);
+    CHECK_EQ_INT(e, 36);
+    // Row before a partial last row: only the two remaining cards of the list.
+    posterutil::prefetchAhead(5 * 6, 6, 38, 12, b, e);
+    CHECK_EQ_INT(b, 36);
+    CHECK_EQ_INT(e, 38);
+    // Last grid row: no next row, so nothing to prefetch.
+    posterutil::prefetchAhead(6 * 6, 6, 38, 12, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 0);
+    // A negative start clamps to the first card.
+    posterutil::prefetchAhead(-3, 2, 10, 4, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 4);
+    // Missing list, window or look-ahead: empty range.
+    posterutil::prefetchAhead(0, 0, 20, 4, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 0);
+    posterutil::prefetchAhead(0, 8, 0, 4, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 0);
+    posterutil::prefetchAhead(0, 8, 20, 0, b, e);
+    CHECK_EQ_INT(b, 0);
+    CHECK_EQ_INT(e, 0);
+    CHECK_EQ_INT(posterutil::kRailPrefetch, 4);
+    CHECK_EQ_INT(posterutil::kGridPrefetchRows, 2);
+}
+
 static void testResize() {
     std::printf("[test] resize\n");
     // RGBA: red, green, blue(128 a), dark
@@ -176,6 +221,7 @@ static void testResize() {
 int main() {
     testUrlsAndHash();
     testCacheBlob();
+    testPrefetchAhead();
     testResize();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
