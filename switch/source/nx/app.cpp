@@ -2046,6 +2046,9 @@ void App::Impl::playAnimeEpisode(int index) {
         // is not in the Cinemeta catalogue gets no stream instead of another season's episode.
         const Episode* hit = animeEpisodePlay(cine, ep, merged);
         if (!hit) {
+            applog::info("anime", "episode not in stream catalogue: " + resolved.id + ":" +
+                                      std::to_string(season) + ":" + std::to_string(epNo) +
+                                      " (AniList " + std::to_string(animeDetailItem().id) + ")");
             hudNotice = "This episode is not in the stream catalogue. See Official links.";
             hudNoticeTimer = 4.0f;
             return;

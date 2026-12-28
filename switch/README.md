@@ -472,7 +472,8 @@ the Vidiio Anime NRO). It records:
 - anime: each AniList section load, detail load (episode count, official links), title match
   result, TMDB fallback match (title, TMDB id, IMDb id, score), "Change match" picker
   (candidates, chosen match, saved choice), season expansion (season and episode counts,
-  opened season) and opened official links
+  opened season), episodes that are not in the stream catalogue (series id, season,
+  episode) and opened official links
 - animematch: saved anime stream matches loaded from and written to the SD card
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
