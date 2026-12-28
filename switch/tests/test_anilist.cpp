@@ -11,7 +11,9 @@
 #include "core/cinemeta.h"
 #include "core/json.hpp"
 #include "core/log.h"
+#include "core/progress.h"
 #include "core/strutil.h"
+#include "core/subtitles.h"
 #include "core/tmdb.h"
 #include "mock_http.h"
 
@@ -986,6 +988,212 @@ static void testBuildEpisodeList() {
     if (!full.empty()) CHECK_EQ_INT(full[0].season, 1);
 }
 
+static AddonManifest subtitleAddon(const std::string& id, const std::string& name, const std::string& baseUrl) {
+    AddonManifest m;
+    m.id = id;
+    m.name = name;
+    m.manifestUrl = baseUrl + "manifest.json";
+    m.baseUrl = baseUrl;
+    m.types = {"movie", "series"};
+    m.resources = {"subtitles"};
+    return m;
+}
+
+static void testAnimeEpisodePlaySubtitles() {
+    // Jujutsu Kaisen style show matched to tt12343534: Cinemeta specials plus seasons 1 (24),
+    // 2 (23) and 3 (12).
+    std::vector<Episode> cine;
+    cine.push_back(cinemetaEpisode(0, 1, "Special", "2021-01-01T00:00:00.000Z"));
+    for (int n = 1; n <= 24; ++n) {
+        cine.push_back(cinemetaEpisode(1, n, "S1 title " + std::to_string(n), "2020-10-03T00:00:00.000Z"));
+    }
+    for (int n = 1; n <= 23; ++n) {
+        cine.push_back(cinemetaEpisode(2, n, "Hidden " + std::to_string(n), "2023-07-05T00:00:00.000Z"));
+    }
+    for (int n = 1; n <= 12; ++n) {
+        cine.push_back(cinemetaEpisode(3, n, "S3 title " + std::to_string(n), "2026-01-01T00:00:00.000Z"));
+    }
+
+    // Opened AniList entry "Jujutsu Kaisen Season 2" (23 episodes).
+    AnimeDetail s2;
+    s2.valid = true;
+    s2.item.id = 145064;
+    s2.item.title = "JUJUTSU KAISEN Season 2";
+    s2.item.format = "TV";
+    s2.item.episodes = 23;
+    s2.item.year = 2023;
+    for (int n = 1; n <= 23; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "AniList S2E" + std::to_string(n);
+        s2.episodes.push_back(ep);
+    }
+    int opened = 0;
+    bool merged = false;
+    std::vector<AnimeEpisode> full = buildAnimeEpisodeList(s2, cine, &opened, &merged);
+    CHECK(merged);
+    CHECK_EQ_INT(opened, 2);
+    CHECK_EQ_INT(full.size(), 24 + 23 + 12);
+    // The season 2 episode 5 row plays Cinemeta tt12343534 season 2 episode 5.
+    const AnimeEpisode* row = nullptr;
+    for (const AnimeEpisode& ep : full) {
+        if (ep.season == 2 && ep.number == 5) row = &ep;
+    }
+    CHECK(row != nullptr);
+    if (row) {
+        const Episode* hit = animeEpisodePlay(cine, *row, merged);
+        CHECK(hit != nullptr);
+        if (hit) {
+            CHECK_EQ_INT(hit->season, 2);
+            CHECK_EQ_INT(hit->episode, 5);
+            CHECK_EQ_STR(hit->name, "Hidden 5");
+            const std::string key = ProgressStore::episodeKey("tt12343534", hit->season, hit->episode);
+            CHECK_EQ_STR(key, "tt12343534:2:5");
+
+            // The subtitle add-ons are asked for subtitles/series/tt12343534%3A2%3A5.json
+            // (same key as the streams), and an English track sorts first for auto-select.
+            MockHttpClient http;
+            const std::string osBase = "https://opensubtitles-v3.strem.io/";
+            const std::string subBase = "https://subsource.example/";
+            http.onGet(osBase + "subtitles/series/tt12343534%3A2%3A5.json", okResponse(R"JSON({
+                "subtitles": [
+                  {"url": "https://subs.example/es.srt", "lang": "spa", "id": "spanish-track"},
+                  {"url": "https://subs.example/en.srt", "lang": "eng", "id": "Jujutsu Kaisen S02E05"}
+                ]})JSON"));
+            http.onGet(subBase + "subtitles/series/tt12343534%3A2%3A5.json", okResponse(R"JSON({
+                "subtitles": [{"url": "https://subs.example/subs_en.srt", "lang": "en", "id": "subsource-english"}]})JSON"));
+            std::vector<AddonManifest> addons = {
+                subtitleAddon("org.stremio.opensubtitlesv3", "OpenSubtitles v3", osBase),
+                subtitleAddon("community.subsource", "SubSource", subBase),
+            };
+            int failed = -1;
+            const std::vector<SubtitleTrack> tracks =
+                fetchSubtitles(http, addons, "series", key, nullptr, &failed);
+            CHECK_EQ_INT(failed, 0);
+            CHECK_EQ_INT(tracks.size(), 3);
+            if (tracks.size() == 3) {
+                CHECK_EQ_STR(subtitleLanguageName(tracks[0].lang), "English");
+                CHECK_EQ_STR(tracks[0].addonName, "OpenSubtitles v3");
+                CHECK_EQ_STR(tracks[0].label, "Jujutsu Kaisen S02E05");
+                CHECK_EQ_STR(subtitleLanguageName(tracks[1].lang), "English");
+                CHECK_EQ_STR(tracks[1].addonName, "SubSource");
+                CHECK_EQ_STR(subtitleLanguageName(tracks[2].lang), "Spanish");
+            }
+            CHECK_EQ_INT(http.getCount(osBase + "subtitles/series/tt12343534%3A2%3A5.json"), 1);
+            CHECK_EQ_INT(http.getCount(subBase + "subtitles/series/tt12343534%3A2%3A5.json"), 1);
+        }
+    }
+
+    // AniList entry with more episodes than its Cinemeta season: the extra rows are not in
+    // the catalogue and must not play another season's episode (or a special).
+    AnimeDetail s1 = s2;
+    s1.item.title = "JUJUTSU KAISEN";
+    s1.item.year = 2020;
+    s1.item.episodes = 26;  // Cinemeta season 1 stops at 24
+    s1.episodes.clear();
+    for (int n = 1; n <= 26; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "AniList S1E" + std::to_string(n);
+        s1.episodes.push_back(ep);
+    }
+    merged = false;
+    full = buildAnimeEpisodeList(s1, cine, &opened, &merged);
+    CHECK(merged);
+    CHECK_EQ_INT(opened, 1);
+    CHECK_EQ_INT(full.size(), 26 + 23 + 12);
+    if (full.size() >= 26) {
+        CHECK_EQ_INT(full[24].season, 1);
+        CHECK_EQ_INT(full[24].number, 25);
+        CHECK(animeEpisodePlay(cine, full[24], merged) == nullptr);
+        const Episode* first = animeEpisodePlay(cine, full[0], merged);
+        CHECK(first != nullptr);
+        if (first) {
+            CHECK_EQ_INT(first->season, 1);
+            CHECK_EQ_INT(first->episode, 1);
+        }
+    }
+
+    // A new AniList season that Cinemeta does not list yet: its rows give nullptr (no
+    // stream and no subtitles) instead of another season's episode.
+    AnimeDetail s4 = s2;
+    s4.item.id = 172463;
+    s4.item.title = "JUJUTSU KAISEN Season 4";
+    s4.item.episodes = 2;
+    s4.episodes.clear();
+    for (int n = 1; n <= 2; ++n) {
+        AnimeEpisode ep;
+        ep.number = n;
+        ep.season = 1;
+        ep.title = "S4 AniList " + std::to_string(n);
+        s4.episodes.push_back(ep);
+    }
+    merged = false;
+    full = buildAnimeEpisodeList(s4, cine, &opened, &merged);
+    CHECK(merged);
+    CHECK_EQ_INT(opened, 4);
+    CHECK_EQ_INT(full.size(), 24 + 23 + 12 + 2);
+    if (full.size() == 61) {
+        CHECK_EQ_INT(full[59].season, 4);
+        CHECK_EQ_INT(full[59].number, 1);
+        CHECK(animeEpisodePlay(cine, full[59], merged) == nullptr);
+    }
+
+    // AniList-only list (no Cinemeta episodes): the title's season number is used for the
+    // episode key, so a "Season 2" entry asks the subtitle add-ons for tt...:2:N.
+    std::vector<Episode> none;
+    AnimeDetail s2Only = s2;
+    merged = true;
+    full = buildAnimeEpisodeList(s2Only, none, &opened, &merged);
+    CHECK(!merged);
+    CHECK_EQ_INT(opened, 2);
+    CHECK_EQ_INT(full.size(), 23);
+    if (!full.empty()) {
+        CHECK_EQ_INT(full[0].season, 2);
+        CHECK_EQ_INT(full[0].number, 1);
+    }
+    AnimeDetail plain = s2;
+    plain.item.title = "Frieren: Beyond Journey's End";
+    merged = true;
+    full = buildAnimeEpisodeList(plain, none, &opened, &merged);
+    CHECK(!merged);
+    CHECK_EQ_INT(opened, 1);
+    if (!full.empty()) CHECK_EQ_INT(full[0].season, 1);
+
+    // AniList-only fallback: season 1 first, then any real season by episode number, then
+    // by position; specials (season 0) are never picked.
+    std::vector<Episode> specialsOnly;
+    specialsOnly.push_back(cinemetaEpisode(0, 1, "Special 1", "2021-01-01T00:00:00.000Z"));
+    specialsOnly.push_back(cinemetaEpisode(0, 2, "Special 2", "2021-01-02T00:00:00.000Z"));
+    AnimeEpisode row1;
+    row1.season = 1;
+    row1.number = 1;
+    CHECK(animeEpisodePlay(specialsOnly, row1, false) == nullptr);
+    CHECK(animeEpisodePlay(specialsOnly, row1, true) == nullptr);
+    std::vector<Episode> onlyS2;
+    onlyS2.push_back(cinemetaEpisode(2, 1, "S2E1", "2023-07-05T00:00:00.000Z"));
+    onlyS2.push_back(cinemetaEpisode(2, 2, "S2E2", "2023-07-06T00:00:00.000Z"));
+    const Episode* fb = animeEpisodePlay(onlyS2, row1, false);
+    CHECK(fb != nullptr);
+    if (fb) {
+        CHECK_EQ_INT(fb->season, 2);
+        CHECK_EQ_INT(fb->episode, 1);
+    }
+    CHECK(animeEpisodePlay(onlyS2, row1, true) == nullptr);  // merged lists stay exact
+    std::vector<Episode> pos;
+    pos.push_back(cinemetaEpisode(0, 1, "Special", "2021-01-01T00:00:00.000Z"));
+    pos.push_back(cinemetaEpisode(2, 7, "A", "2023-07-05T00:00:00.000Z"));
+    pos.push_back(cinemetaEpisode(2, 8, "B", "2023-07-06T00:00:00.000Z"));
+    AnimeEpisode row2;
+    row2.season = 1;
+    row2.number = 2;
+    const Episode* byPos = animeEpisodePlay(pos, row2, false);
+    CHECK(byPos != nullptr);
+    if (byPos) CHECK_EQ_INT(byPos->episode, 8);  // second regular episode (specials skipped)
+}
+
 static void testTmdbFallback() {
     AnimeItem item;
     item.id = 154587;
@@ -1330,6 +1538,7 @@ int main() {
     testParseDetail();
     testFetchDetail();
     testBuildEpisodeList();
+    testAnimeEpisodePlaySubtitles();
     testTmdbFallback();
     testTmdbCandidates();
     testAnimeMatchStore();

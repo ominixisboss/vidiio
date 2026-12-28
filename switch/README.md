@@ -127,8 +127,13 @@ What it does:
   `socket()` fails, and asks only peers whose bitfield has the piece. The piece cache is
   32 MB (or three pieces when pieces are larger).
 - **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
-  addons (OpenSubtitles v3, SubSource). The best English add-on track is selected
-  automatically; when the addons offer none, the best embedded English track is selected.
+  addons (OpenSubtitles v3, SubSource). The subtitle addons get the same episode key as the
+  stream addons (`subtitles/series/tt12343534%3A2%3A5.json`). Anime rows in a list merged
+  from Cinemeta (IMDb) seasons use the Cinemeta season and episode numbers, so Season 2
+  Episode 5 asks for `tt12343534:2:5`; an anime row with no Cinemeta entry yet shows the
+  "not in the stream catalogue" notice instead of playing another season's episode. The
+  best English add-on track is selected automatically; when the addons offer none, the
+  best embedded English track is selected.
   Press **X** in the player to open the subtitle list and choose Off, an embedded track of
   the stream, or any track found by the addons. When no track can be listed, the notice
   says whether the addons are still searching, did not answer, or really found nothing.
@@ -252,7 +257,12 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
    AniList <id>: N seasons, M episodes (Cinemeta tt..., opened season K)` follows the detail
    line: open Jujutsu Kaisen and check the Details page shows Seasons 1, 2 and 3 with 24,
    23 and 12 episodes; open the Season 2 card and Season 2 is selected, and playing an
-   episode asks the add-ons for that season. `anime: official watch link: <site>
+   episode asks the add-ons for that season. The subtitle add-ons get the same season and
+   episode: playing Jujutsu Kaisen Season 2 Episode 5 logs `subtitles: request: series
+   tt12343534:2:5 | subtitle addons: 3` and `subtitles: found N subtitle tracks for
+   tt12343534:2:5 | addons failed: 0 of 3`, and the first English track plays automatically.
+   An AniList episode with no Cinemeta entry shows "This episode is not in the stream
+   catalogue..." instead of playing another season's episode. `anime: official watch link: <site>
    https://...` appears when a link on the Official links tab opens. A title with no match
    shows "No stream match..." and keeps the official links.
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
@@ -500,7 +510,10 @@ retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers, the
 AniList anime client (catalogues, search, detail with episode lists and official watch
-links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, search,
+links, add-on manifest), the Cinemeta matcher, the TMDB fallback and "Change match"
+search, the saved anime match store, anime episode rows merged from Cinemeta seasons
+(exact Cinemeta episode for streams and subtitles, AniList-only season numbers, no
+wrong-season fallback) and the subtitle request for a merged row, the One Pace client (catalogues, search,
 add-on labels, arc names from season names and from video id prefixes, episode meta, stream
 video ids) and its bundle, the bundled add-on list (all 16 manifests: the stream add-ons, the two One Pace add-ons and the subtitle add-ons), the colour themes (table, standard count, lookup, settings file
 and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, unmarking an episode and a whole arc, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc, arc name matching, finished / in progress arc states, and merged marks across several One Pace titles with the title to open for each arc), and the torrent

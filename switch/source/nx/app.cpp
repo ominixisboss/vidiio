@@ -358,6 +358,7 @@ struct AnimeDetailState {
     bool loading = true;
     AnimeDetail detail;
     int pendingSeason = 0;  // season number to open on (set when the full season list is ready)
+    bool mergedFromCinemeta = false;  // episode rows carry Cinemeta season/episode numbers
 };
 
 // A matched Cinemeta entry for an anime, kept for streams and My List (worker -> UI thread).
@@ -387,6 +388,7 @@ struct AnimeMatchApplyState {
     std::vector<Episode> episodes;       // Cinemeta episodes of the new match
     std::vector<AnimeEpisode> fullList;  // rebuilt episode list; empty keeps the current list
     int openedSeason = 1;
+    bool merged = false;  // true when fullList rows carry Cinemeta season/episode numbers
     std::string error;
 };
 
@@ -695,19 +697,6 @@ std::vector<SeasonGroup> seasonGroupsForEpisodes(const std::vector<Episode>& eps
         return a.season < b.season;
     });
     return groups;
-}
-
-// The Cinemeta episode an AniList-only episode (season 1) plays from: season 1 first, then
-// any season with that episode number, then by position. nullptr when nothing matches.
-const Episode* matchAnimeEpisode(const std::vector<Episode>& cine, int number) {
-    for (const Episode& c : cine) {
-        if (c.season == 1 && c.episode == number) return &c;
-    }
-    for (const Episode& c : cine) {
-        if (c.episode == number) return &c;
-    }
-    if (number >= 1 && number <= static_cast<int>(cine.size())) return &cine[static_cast<size_t>(number - 1)];
-    return nullptr;
 }
 
 // Season groups of an AniList episode list (each episode carries its season number, after
@@ -1748,12 +1737,14 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
         std::vector<Episode> eps;
         if (ok && !resolved.id.empty() && resolved.type == "series") eps = fetchEpisodes(http, resolved.id);
         // AniList has one entry per season (Jujutsu Kaisen Season 2 is its own entry), while
-        // the matched Cinemeta entry lists every season of the show. When the match has
-        // episodes, rebuild the list from all Cinemeta seasons and open the season of the
-        // AniList title that was picked.
-        if (ok && !resolved.id.empty() && resolved.type == "series" && !eps.empty() && !media.isMovie) {
+        // the matched Cinemeta entry lists every season of the show. Rebuild the list from all
+        // Cinemeta seasons and open the season of the AniList title that was picked. With no
+        // Cinemeta episodes the AniList list stays, numbered with the season in the title
+        // (else season 1), so the stream and subtitle add-ons get the right season.
+        if (ok && !resolved.id.empty() && resolved.type == "series" && !media.isMovie) {
             int openedSeason = 1;
-            std::vector<AnimeEpisode> full = buildAnimeEpisodeList(detail, eps, &openedSeason);
+            bool merged = false;
+            std::vector<AnimeEpisode> full = buildAnimeEpisodeList(detail, eps, &openedSeason, &merged);
             if (!full.empty()) {
                 const size_t fullCount = full.size();
                 int seasonCount = 0;
@@ -1768,6 +1759,7 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
                     std::lock_guard<std::mutex> lk(info->m);
                     info->detail.episodes = std::move(full);
                     info->pendingSeason = openedSeason > 1 ? openedSeason : 0;
+                    info->mergedFromCinemeta = merged;
                 }
                 applog::info("anime", "seasons for AniList " + std::to_string(media.id) + ": " +
                                           std::to_string(seasonCount) + " seasons, " +
@@ -1853,6 +1845,7 @@ void App::Impl::chooseAnimeMatchCandidate(const TmdbCandidate& candidate) {
         std::vector<Episode> eps;
         std::vector<AnimeEpisode> full;
         int openedSeason = 1;
+        bool merged = false;
         if (ok) {
             AnimeDetail detail;
             if (info) {
@@ -1860,9 +1853,10 @@ void App::Impl::chooseAnimeMatchCandidate(const TmdbCandidate& candidate) {
                 detail = info->detail;
             }
             if (item.type == "series") eps = fetchEpisodes(http, item.id);
-            // Same merge as startAnimeDetail: the new Cinemeta entry lists every season.
-            if (item.type == "series" && !eps.empty() && detail.valid && !detail.item.isMovie) {
-                full = buildAnimeEpisodeList(detail, eps, &openedSeason);
+            // Same merge as startAnimeDetail: the new Cinemeta entry lists every season, and
+            // with no Cinemeta episodes the AniList list keeps the title's season number.
+            if (item.type == "series" && detail.valid && !detail.item.isMovie) {
+                full = buildAnimeEpisodeList(detail, eps, &openedSeason, &merged);
             }
             applog::info("anime", "chosen match ready: " + item.type + " " + item.id + " (" +
                                       std::to_string(eps.size()) + " Cinemeta episodes)");
@@ -1874,6 +1868,7 @@ void App::Impl::chooseAnimeMatchCandidate(const TmdbCandidate& candidate) {
             result->episodes = std::move(eps);
             result->fullList = std::move(full);
             result->openedSeason = openedSeason;
+            result->merged = merged;
             result->error = ok ? std::string() : std::string("That TMDB entry has no IMDb id. Pick another result.");
             result->done = true;
         }
@@ -1883,7 +1878,7 @@ void App::Impl::chooseAnimeMatchCandidate(const TmdbCandidate& candidate) {
 void App::Impl::applyAnimeMatchResult() {
     std::shared_ptr<AnimeMatchApplyState> st = matchApplyState;
     if (!st) return;
-    bool done = false, ok = false;
+    bool done = false, ok = false, merged = false;
     MediaItem item;
     std::vector<Episode> eps;
     std::vector<AnimeEpisode> full;
@@ -1898,6 +1893,7 @@ void App::Impl::applyAnimeMatchResult() {
         eps = std::move(st->episodes);
         full = std::move(st->fullList);
         openedSeason = st->openedSeason;
+        merged = st->merged;
         error = st->error;
     }
     matchApplyState.reset();
@@ -1912,6 +1908,7 @@ void App::Impl::applyAnimeMatchResult() {
         std::lock_guard<std::mutex> lk(animeDetailState->m);
         animeDetailState->detail.episodes = std::move(full);
         animeDetailState->pendingSeason = openedSeason > 1 ? openedSeason : 0;
+        animeDetailState->mergedFromCinemeta = merged;
     }
     if (animeMatchState) {
         std::lock_guard<std::mutex> lk(animeMatchState->m);
@@ -2019,8 +2016,10 @@ void App::Impl::startAnimeMovieSources() {
 
 void App::Impl::playAnimeEpisode(int index) {
     AnimeEpisode ep;
+    bool merged = false;
     if (animeDetailState) {
         std::lock_guard<std::mutex> lk(animeDetailState->m);
+        merged = animeDetailState->mergedFromCinemeta;
         if (index >= 0 && index < static_cast<int>(animeDetailState->detail.episodes.size())) {
             ep = animeDetailState->detail.episodes[static_cast<size_t>(index)];
         }
@@ -2042,16 +2041,10 @@ void App::Impl::playAnimeEpisode(int index) {
     int epNo = ep.number;
     std::string epName = ep.title;
     if (!cine.empty()) {
-        // The merged list already uses Cinemeta season/episode numbers. An AniList-only list
-        // (before the match finishes) falls back to the old season-1 number match.
-        const Episode* hit = nullptr;
-        for (const Episode& c : cine) {
-            if (c.season == season && c.episode == epNo) {
-                hit = &c;
-                break;
-            }
-        }
-        if (!hit && season <= 1) hit = matchAnimeEpisode(cine, epNo);
+        // The merged list rows carry Cinemeta season/episode numbers, so the episode key
+        // (also used for the subtitle add-ons) is the matched Cinemeta episode. A row that
+        // is not in the Cinemeta catalogue gets no stream instead of another season's episode.
+        const Episode* hit = animeEpisodePlay(cine, ep, merged);
         if (!hit) {
             hudNotice = "This episode is not in the stream catalogue. See Official links.";
             hudNoticeTimer = 4.0f;

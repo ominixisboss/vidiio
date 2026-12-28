@@ -707,8 +707,15 @@ AnimeDetail fetchAnimeDetail(HttpClient& http, int anilistId) {
 
 std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
                                                 const std::vector<Episode>& cinemeta,
-                                                int* openedSeasonOut) {
+                                                int* openedSeasonOut,
+                                                bool* mergedOut) {
     if (openedSeasonOut) *openedSeasonOut = 1;
+    if (mergedOut) *mergedOut = false;
+
+    // Season number in the AniList title ("... Season 2", "... 2nd Season"); 0 when none.
+    int hint = 0;
+    if (detail.item.title != "Untitled") hint = seasonNumberFromTitle(detail.item.title);
+    if (hint == 0) hint = seasonNumberFromTitle(detail.item.romaji);
 
     // Cinemeta episodes by season then episode number (season 0 = specials, skipped).
     std::map<int, std::map<int, const Episode*>> seasonsMap;
@@ -725,8 +732,12 @@ std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
         }
     }
     if (seasonsMap.empty()) {
+        // AniList-only list: number the episodes with the season in the title ("... Season 2"
+        // -> season 2), else season 1, so the stream and subtitle add-ons get that season.
+        const int season = hint > 0 ? hint : 1;
         std::vector<AnimeEpisode> eps = detail.episodes;
-        for (AnimeEpisode& ep : eps) ep.season = 1;
+        for (AnimeEpisode& ep : eps) ep.season = season;
+        if (openedSeasonOut) *openedSeasonOut = season;
         return eps;
     }
 
@@ -735,10 +746,6 @@ std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
                                  : static_cast<int>(detail.episodes.size());
     std::map<int, const AnimeEpisode*> anilistEps;
     for (const AnimeEpisode& ep : detail.episodes) anilistEps[ep.number] = &ep;
-
-    int hint = 0;
-    if (detail.item.title != "Untitled") hint = seasonNumberFromTitle(detail.item.title);
-    if (hint == 0) hint = seasonNumberFromTitle(detail.item.romaji);
 
     // Which Cinemeta season is the opened AniList entry? A season suffix in its title wins;
     // otherwise its year and episode count pick the season (season 1 when nothing matches).
@@ -819,7 +826,37 @@ std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
         if (out.size() >= static_cast<size_t>(kMaxDetailEpisodes)) break;
     }
     if (openedSeasonOut) *openedSeasonOut = openedSeason;
+    if (mergedOut) *mergedOut = true;
     return out;
+}
+
+const Episode* animeEpisodePlay(const std::vector<Episode>& cinemeta,
+                                const AnimeEpisode& episode,
+                                bool mergedFromCinemeta) {
+    if (cinemeta.empty() || episode.number <= 0) return nullptr;
+    const int season = episode.season > 0 ? episode.season : 1;
+    // Exact match: rows of a merged list carry their Cinemeta season and episode numbers.
+    for (const Episode& c : cinemeta) {
+        if (c.season == season && c.episode == episode.number) return &c;
+    }
+    // A list built from Cinemeta seasons only plays rows that are in the catalogue: an
+    // AniList episode with no Cinemeta entry must not play another season's episode.
+    if (mergedFromCinemeta) return nullptr;
+    // AniList-only list: season 1 first, then any season with that episode number, then
+    // by position. Specials (season 0) are never picked for a regular AniList episode.
+    for (const Episode& c : cinemeta) {
+        if (c.season == 1 && c.episode == episode.number) return &c;
+    }
+    for (const Episode& c : cinemeta) {
+        if (c.season > 1 && c.episode == episode.number) return &c;
+    }
+    int regular = 0;
+    for (const Episode& c : cinemeta) {
+        if (c.season <= 0) continue;
+        ++regular;
+        if (regular == episode.number) return &c;
+    }
+    return nullptr;
 }
 
 AddonManifest anilistAddonManifest() {

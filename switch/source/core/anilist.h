@@ -105,12 +105,28 @@ struct AnimeDetail {
 // season of the show. Each Cinemeta season (season >= 1) becomes one season group; the
 // opened AniList entry fills missing titles and its official episode links on the season
 // its title suffix, year and episode count point at (else season 1), and its episode count
-// extends that season when AniList lists more episodes. With no Cinemeta episodes the
-// AniList episodes are returned as season 1. `openedSeasonOut` (optional) receives the
-// season number of the opened AniList entry.
+// extends that season when AniList lists more episodes. With no usable Cinemeta seasons
+// the AniList episodes are kept: numbered with the season in the title ("... Season 2"
+// -> season 2), else season 1, so stream and subtitle add-on keys use that season.
+// `openedSeasonOut` (optional) receives the season number of the opened AniList entry.
+// `mergedOut` (optional) receives true when the rows carry Cinemeta season and episode
+// numbers, false for an AniList-only list.
 std::vector<AnimeEpisode> buildAnimeEpisodeList(const AnimeDetail& detail,
                                                 const std::vector<Episode>& cinemeta,
-                                                int* openedSeasonOut = nullptr);
+                                                int* openedSeasonOut = nullptr,
+                                                bool* mergedOut = nullptr);
+
+// The Cinemeta (IMDb) episode to play for one anime episode row. An exact season and
+// episode match always wins: a merged list row plays that episode, so the stream and
+// subtitle add-ons get its "tt...:season:episode" key. A list merged from Cinemeta
+// seasons only plays exact matches: an AniList episode with no Cinemeta entry (not aired
+// there yet, or Cinemeta lags) returns nullptr instead of another season's stream and
+// subtitles. Only an AniList-only list (mergedFromCinemeta false) falls back to a
+// season-1 number match, then any season with that episode number, then by position.
+// Returns a pointer into `cinemeta`, or nullptr. Never throws.
+const Episode* animeEpisodePlay(const std::vector<Episode>& cinemeta,
+                                const AnimeEpisode& episode,
+                                bool mergedFromCinemeta);
 
 // Parse {"data":{"Media":{...}}}. Adult titles, missing ids, unwatchable formats and
 // GraphQL errors return false. Never throws.
