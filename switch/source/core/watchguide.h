@@ -9,6 +9,8 @@
 // Plain data: no SDL, no libnx, no libcurl.
 #pragma once
 
+#include "arcprogress.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -51,3 +53,27 @@ std::string watchGuideEpisodeText(const WatchGuideArc& arc);
 
 // "One Pace", "One Pace: in progress" or "Not in One Pace".
 std::string watchGuideCoverageLabel(OnePaceCoverage coverage);
+
+// Guide arc that matches a One Pace arc (season) name, ignoring case and extra spaces:
+// the 0-based index in watchGuideArcs(), or -1 when the name is not a story arc
+// ("Specials", "Gaimon", "Season 3", ""). Links One Pace seasons and the arc progress
+// store to the guide rows.
+int watchGuideArcIndexByName(const std::string& name);
+
+// Watch state of one guide arc, from the finished episode store.
+enum class WatchGuideState {
+    None,        // no finished One Pace episodes for the arc
+    InProgress,  // some One Pace episodes of the arc are finished, not all
+    Finished,    // every One Pace episode of the arc is finished
+};
+
+struct WatchGuideArcState {
+    WatchGuideState state = WatchGuideState::None;
+    int finishedEpisodes = 0;  // finished One Pace episodes of the arc
+    int episodeCount = 0;      // One Pace episodes of the arc (0: arc not in One Pace)
+};
+
+// Per guide arc (same order as watchGuideArcs()): finished / in progress state worked out
+// from a One Pace title's arc list (arcProgressFor). One Pace seasons that are not story
+// arcs ("Specials", ...) are ignored. An empty list gives every arc state None.
+std::vector<WatchGuideArcState> watchGuideStates(const std::vector<ArcProgress>& onePaceArcs);

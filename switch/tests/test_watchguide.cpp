@@ -201,12 +201,100 @@ static void testStartAndContinue() {
     }
 }
 
+static void testNameMatching() {
+    std::printf("[test] arc name matching\n");
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    // Every story arc name matches its own row (no case, extra spaces are ignored).
+    bool all = true;
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        if (watchGuideArcIndexByName(arcs[i].name) != static_cast<int>(i)) all = false;
+    }
+    CHECK(all);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Romance Dawn"), 0);
+    CHECK_EQ_INT(watchGuideArcIndexByName("  romance   dawn "), 0);
+    CHECK_EQ_INT(watchGuideArcIndexByName("WATER SEVEN"), 14);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Egghead"), 31);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Elbaph"), 32);
+    // One Pace seasons that are not story arcs do not open a guide row.
+    CHECK_EQ_INT(watchGuideArcIndexByName("Specials"), -1);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Gaimon"), -1);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Season 1"), -1);
+    CHECK_EQ_INT(watchGuideArcIndexByName(""), -1);
+    CHECK_EQ_INT(watchGuideArcIndexByName("   "), -1);
+    CHECK_EQ_INT(watchGuideArcIndexByName("Romance"), -1);
+}
+
+static ArcProgress paceArc(int season, const std::string& name, int count, int finished) {
+    ArcProgress a;
+    a.season = season;
+    a.name = name;
+    a.episodeCount = count;
+    a.finishedCount = finished;
+    a.finished = count > 0 && finished == count;
+    return a;
+}
+
+static void testArcStates() {
+    std::printf("[test] arc progress states\n");
+    const size_t n = watchGuideArcs().size();
+    // Empty arc list: every guide arc is None with no counts.
+    std::vector<WatchGuideArcState> states = watchGuideStates({});
+    CHECK_EQ_INT(states.size(), n);
+    bool none = true;
+    for (const WatchGuideArcState& s : states) {
+        if (s.state != WatchGuideState::None || s.finishedEpisodes != 0 || s.episodeCount != 0) none = false;
+    }
+    CHECK(none);
+    // Episodes count but none finished: still None.
+    states = watchGuideStates({paceArc(1, "Romance Dawn", 3, 0)});
+    if (states.size() == n) {
+        CHECK(states[0].state == WatchGuideState::None);
+        CHECK_EQ_INT(states[0].episodeCount, 3);
+        CHECK_EQ_INT(states[0].finishedEpisodes, 0);
+    }
+
+    // Finished, in progress and not started arcs; Specials and non-story seasons are ignored.
+    const std::vector<ArcProgress> pace = {
+        paceArc(0, "Specials", 2, 2),      paceArc(1, "Romance Dawn", 3, 3),  paceArc(2, "orange town", 2, 1),
+        paceArc(3, "Gaimon", 1, 1),         paceArc(4, "Syrup Village", 2, 0), paceArc(31, "Egghead", 4, 2),
+        paceArc(32, "Elbaph", 0, 0),
+    };
+    states = watchGuideStates(pace);
+    CHECK_EQ_INT(states.size(), n);
+    if (states.size() != n) return;
+    CHECK(states[0].state == WatchGuideState::Finished);
+    CHECK_EQ_INT(states[0].episodeCount, 3);
+    CHECK_EQ_INT(states[0].finishedEpisodes, 3);
+    CHECK(states[1].state == WatchGuideState::InProgress);
+    CHECK_EQ_INT(states[1].episodeCount, 2);
+    CHECK_EQ_INT(states[1].finishedEpisodes, 1);
+    CHECK(states[2].state == WatchGuideState::None);
+    CHECK_EQ_INT(states[2].episodeCount, 2);
+    CHECK_EQ_INT(states[2].finishedEpisodes, 0);
+    CHECK(states[3].state == WatchGuideState::None);  // Baratie: no One Pace data
+    CHECK_EQ_INT(states[3].episodeCount, 0);
+    CHECK(states[31].state == WatchGuideState::InProgress);  // Egghead (arc 32)
+    CHECK_EQ_INT(states[31].episodeCount, 4);
+    CHECK_EQ_INT(states[31].finishedEpisodes, 2);
+    CHECK(states[32].state == WatchGuideState::None);  // Elbaph: not in One Pace
+
+    // Two One Pace seasons with the same story arc name (case no matter) add up.
+    states = watchGuideStates({paceArc(1, "Romance Dawn", 2, 2), paceArc(5, "ROMANCE DAWN", 2, 0)});
+    if (states.size() == n) {
+        CHECK(states[0].state == WatchGuideState::InProgress);
+        CHECK_EQ_INT(states[0].episodeCount, 4);
+        CHECK_EQ_INT(states[0].finishedEpisodes, 2);
+    }
+}
+
 int main() {
     testTable();
     testSagas();
     testEpisodes();
     testCoverage();
     testStartAndContinue();
+    testNameMatching();
+    testArcStates();
     std::printf("test_watchguide: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -294,6 +294,17 @@ struct OnePaceCatalogState {
     std::vector<OnePaceTitle> items;
 };
 
+// One Pace meta for the One Piece Watch Guide (Vidiio Anime): the arc episode lists behind
+// the finished / in progress marks and the arc season opened from the guide.
+struct GuidePaceState {
+    std::mutex m;
+    bool done = false;
+    std::string error;
+    std::string seriesId;  // One Pace title the meta came from ("pp_onepace" or "pp_onepacee")
+    std::vector<Episode> episodes;
+    std::vector<std::pair<int, std::string>> seasonNames;
+};
+
 struct SearchResult {
     bool anime = false;
     MediaItem item;
@@ -753,6 +764,9 @@ struct App::Impl {
     // One Piece watch guide (Vidiio Anime NRO): selected story arc and list scroll in pixels.
     int guideSel = 0;
     int guideScroll = 0;
+    std::shared_ptr<GuidePaceState> guidePace;    // One Pace meta for the guide's arc states
+    std::vector<WatchGuideArcState> guideStates;  // finished / in progress per guide arc
+    bool guideStatesDirty = true;                 // recompute from the finished store on next draw
 
     // Anime detail page: AniList info + a Cinemeta match in the background.
     bool detailAnime = false;
@@ -770,6 +784,8 @@ struct App::Impl {
     bool detailOnePace = false;
     bool detailOnePaceApplied = false;  // loaded meta copied into detailItem (clean title, poster)
     std::string detailOnePaceAddon;     // label of the One Pace addon that serves the title
+    int detailPendingArc = -1;          // Vidiio Anime: guide arc to select as the season (-1 none)
+    bool detailArcApplied = false;      // Vidiio Anime: pending arc handled (or not found)
 
     // Search
     std::shared_ptr<SearchState> searchState;
@@ -928,7 +944,7 @@ struct App::Impl {
     void startAnime(int tab);
     void startOnePaceCatalog();
     bool onePaceSourceEnabled(const std::string& baseUrl) const;
-    void openOnePace(const OnePaceTitle& title);
+    void openOnePace(const OnePaceTitle& title, int startArc = -1);
     void startOnePaceDetail(const OnePaceTitle& title);
     void retryOnePaceDetail();
     std::vector<SeasonGroup> detailSeasonGroups(bool* loadingOut = nullptr, std::string* errorOut = nullptr,
@@ -1055,6 +1071,9 @@ struct App::Impl {
     void renderAnime();
     void renderGuide();
     void openGuide();
+    void startGuidePace();
+    void refreshGuideStates();
+    void guideOpenArc(int index);
     void renderLibrary();
     void renderDownloads();
     void renderSettings();
@@ -1392,7 +1411,7 @@ void App::Impl::startOnePaceDetail(const OnePaceTitle& title) {
     });
 }
 
-void App::Impl::openOnePace(const OnePaceTitle& title) {
+void App::Impl::openOnePace(const OnePaceTitle& title, int startArc) {
     if (title.item.id.empty()) return;
     if (!onePaceSourceEnabled(title.baseUrl)) {
         hudNotice = "The " + title.addonName + " add-on is off. Turn it on in Library > Add-ons.";
@@ -1424,6 +1443,8 @@ void App::Impl::openOnePace(const OnePaceTitle& title) {
     detailScroll = 0;
     detailSeason = 0;
     detailSeasonFocus = false;
+    detailPendingArc = startArc;
+    detailArcApplied = false;
     detailState.reset();
     screen = Screen::Detail;
     startOnePaceDetail(title);
@@ -1436,6 +1457,7 @@ void App::Impl::retryOnePaceDetail() {
     t.baseUrl = onePaceBaseUrlFor(detailItem.id);
     t.addonName = detailOnePaceAddon;
     detailOnePaceApplied = false;
+    detailArcApplied = false;  // keep detailPendingArc: a guide arc still selects its season
     detailSeason = 0;
     detailSel = 0;
     detailScroll = 0;
@@ -1560,6 +1582,8 @@ void App::Impl::openAnime(const AnimeItem& item) {
     detailAnime = true;
     detailOnePace = false;
     detailOnePaceApplied = false;
+    detailPendingArc = -1;
+    detailArcApplied = false;
     detailAnimeInfo = item;
     detailItem = MediaItem();
     detailItem.name = animeTitle(item);
@@ -2014,6 +2038,8 @@ void App::Impl::openItem(const MediaItem& item) {
     detailAnime = false;
     detailOnePace = false;
     detailOnePaceApplied = false;
+    detailPendingArc = -1;
+    detailArcApplied = false;
     detailAnimeInfo = AnimeItem();
     animeDetailState.reset();
     animeMatchState.reset();
@@ -2816,7 +2842,14 @@ void App::Impl::handleTap(float tx, float ty) {
                 openGuide();
                 return;
             case TA_GuideRow:
-                if (kAnimeEdition && t.a >= 0 && t.a < watchGuideArcCount()) guideSel = t.a;
+                if (kAnimeEdition && t.a >= 0 && t.a < watchGuideArcCount()) {
+                    // First tap selects the arc; a tap on the selected arc opens it, like A.
+                    if (t.a == guideSel) {
+                        guideOpenArc(t.a);
+                    } else {
+                        guideSel = t.a;
+                    }
+                }
                 return;
             case TA_GuideStart:
                 if (kAnimeEdition) {
@@ -3658,6 +3691,7 @@ std::vector<ArcProgress> App::Impl::onePaceArcs(
 void App::Impl::markOnePaceFinished(const std::string& key) {
     if (!kAnimeEdition || !isOnePaceEpisodeKey(key)) return;
     if (!finishedEpisodes.mark(key)) return;
+    guideStatesDirty = true;  // the Watch Guide marks refresh on the next draw
     if (finishedEpisodes.save(kArcProgressPath)) {
         applog::info("onepace", "arc progress: finished " + key + " (" +
                                     std::to_string(finishedEpisodes.size()) + " finished episodes)");
@@ -4310,6 +4344,7 @@ void App::Impl::update(float dt) {
                     }
                     guideSel = std::max(0, std::min(count - 1, i));
                 }
+                if (a) guideOpenArc(guideSel);
             }
             if (b || y) screen = Screen::Anime;
             break;
@@ -4634,6 +4669,37 @@ void App::Impl::update(float dt) {
             const int groupCount = static_cast<int>(groups.size());
             const bool hasSelect = groupCount > 1;
             detailSeason = groupCount > 0 ? std::max(0, std::min(groupCount - 1, detailSeason)) : 0;
+            // Vidiio Anime: the Watch Guide opened this One Pace title for one arc. Select
+            // that arc's season once the meta is in, or say that the title lacks the arc.
+            if (kAnimeEdition && detailOnePace && !loading && error.empty() && groupCount > 0 &&
+                !detailArcApplied && detailPendingArc >= 0) {
+                detailArcApplied = true;
+                int match = -1;
+                for (int gi = 0; gi < groupCount; ++gi) {
+                    if (watchGuideArcIndexByName(groups[static_cast<size_t>(gi)].name) == detailPendingArc) {
+                        match = gi;
+                        break;
+                    }
+                }
+                const std::vector<WatchGuideArc>& guide = watchGuideArcs();
+                const bool known = detailPendingArc < static_cast<int>(guide.size());
+                if (match >= 0) {
+                    detailSeason = match;
+                    detailSel = 0;
+                    detailScroll = 0;
+                    detailSeasonFocus = false;
+                    if (known) {
+                        applog::info("guide", "arc season selected: " +
+                                                  guide[static_cast<size_t>(detailPendingArc)].name + " (season " +
+                                                  std::to_string(groups[static_cast<size_t>(match)].season) + ")");
+                    }
+                } else if (known) {
+                    hudNotice = guide[static_cast<size_t>(detailPendingArc)].name +
+                                " is not in this One Pace title yet.";
+                    hudNoticeTimer = 3.5f;
+                }
+                detailPendingArc = -1;
+            }
             const int groupSize =
                 groupCount > 0 ? static_cast<int>(groups[static_cast<size_t>(detailSeason)].episodeIndexes.size()) : 0;
             if (a && !loading && !error.empty() && groupCount == 0) {
@@ -6002,8 +6068,130 @@ void App::Impl::renderAnime() {
     drawHint(guideHint + "A Open   Left/Right Move   Up/Down Row/Filter   LB/RB Sections   X Search");
 }
 
+// Vidiio Anime: fetch the main One Pace meta for the Watch Guide (the episode counts of
+// every arc behind the finished / in progress marks). One fetch per run; opening the
+// guide again retries after a failed fetch.
+void App::Impl::startGuidePace() {
+    if (guidePace) {
+        bool retry = false;
+        {
+            std::lock_guard<std::mutex> lk(guidePace->m);
+            retry = guidePace->done && !guidePace->error.empty();
+        }
+        if (!retry) return;
+    }
+    std::shared_ptr<GuidePaceState> state = std::make_shared<GuidePaceState>();
+    guidePace = state;
+    launch([this, state]() {
+        const std::vector<OnePaceSource>& sources = onePaceSources();
+        OnePaceMeta meta;
+        std::string id;
+        if (!sources.empty()) {
+            id = "pp_onepace";
+            meta = fetchOnePaceMeta(http, sources[0].baseUrl, id);
+        }
+        if ((!meta.valid || meta.episodes.empty()) && sources.size() > 1) {
+            id = "pp_onepacee";  // Source Two's One Pace when Source One has no meta
+            meta = fetchOnePaceMeta(http, sources[1].baseUrl, id);
+        }
+        std::lock_guard<std::mutex> lk(state->m);
+        if (meta.valid && !meta.episodes.empty()) {
+            state->seriesId = id;
+            state->episodes = std::move(meta.episodes);
+            state->seasonNames = std::move(meta.seasonNames);
+            applog::info("guide", "arc progress: One Pace meta " + id + ", " +
+                                      std::to_string(state->episodes.size()) + " episodes, " +
+                                      std::to_string(state->seasonNames.size()) + " arcs");
+        } else {
+            state->error = "no One Pace meta";
+            applog::warn("guide", "arc progress: could not load the One Pace meta");
+        }
+        state->done = true;
+    });
+}
+
+// Vidiio Anime: finished / in progress state of every guide arc, from the finished episode
+// store and the One Pace meta fetched by startGuidePace.
+void App::Impl::refreshGuideStates() {
+    guideStates.clear();
+    std::shared_ptr<GuidePaceState> gs = guidePace;
+    if (!gs) {
+        guideStatesDirty = true;
+        return;
+    }
+    std::string seriesId;
+    std::vector<Episode> episodes;
+    std::vector<std::pair<int, std::string>> seasonNames;
+    bool done = false;
+    {
+        std::lock_guard<std::mutex> lk(gs->m);
+        done = gs->done;
+        if (done) {
+            seriesId = gs->seriesId;
+            episodes = gs->episodes;
+            seasonNames = gs->seasonNames;
+        }
+    }
+    if (done && !episodes.empty() && !seriesId.empty()) {
+        guideStates = watchGuideStates(arcProgressFor(seriesId, episodes, seasonNames, finishedEpisodes));
+    }
+    guideStatesDirty = !done;  // still loading: compute again on the next draw
+}
+
+// Vidiio Anime: A on a guide arc. Arcs One Pace covers (One Pace, or One Pace in progress)
+// open the One Pace title's Details page with the arc as the selected season; arcs One
+// Pace has not covered yet only show a short notice.
+void App::Impl::guideOpenArc(int index) {
+    if (!kAnimeEdition) return;
+    const std::vector<WatchGuideArc>& list = watchGuideArcs();
+    if (index < 0 || index >= static_cast<int>(list.size())) return;
+    const WatchGuideArc& arc = list[static_cast<size_t>(index)];
+    if (arc.onePace == OnePaceCoverage::NotCovered) {
+        hudNotice = arc.name + " is not in One Pace yet.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    // Open the title the guide progress was read from ("One Pace" from Source One, or
+    // Source Two's "One Pace" when Source One has no meta), else the main One Pace title.
+    std::string id = "pp_onepace";
+    {
+        std::shared_ptr<GuidePaceState> gs = guidePace;
+        if (gs) {
+            std::lock_guard<std::mutex> lk(gs->m);
+            if (!gs->seriesId.empty()) id = gs->seriesId;
+        }
+    }
+    OnePaceTitle title;
+    bool found = false;
+    std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+    if (pc) {
+        std::lock_guard<std::mutex> lk(pc->m);
+        for (const OnePaceTitle& t : pc->items) {
+            if (t.item.id == id) {
+                title = t;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        title.item.id = id;
+        title.item.type = "series";
+        title.baseUrl = onePaceBaseUrlFor(id);
+        for (const OnePaceSource& s : onePaceSources()) {
+            if (s.baseUrl == title.baseUrl) {
+                title.addonName = s.label;
+                title.item.name = "One Pace - " + s.shortLabel;
+            }
+        }
+        if (title.addonName.empty()) title.addonName = "One Pace";
+    }
+    applog::info("guide", "open arc: " + arc.name + " (arc " + std::to_string(arc.number) + ") in " + id);
+    openOnePace(title, index);
+}
+
 // Vidiio Anime: open / draw the One Piece watch guide (arcs in order, One Pace coverage,
-// and where to start watching).
+// finished / in progress marks from the arc progress store, and where to start watching).
 void App::Impl::openGuide() {
     if (!kAnimeEdition) return;
     applog::info("guide", "open One Piece watch guide: " + std::to_string(watchGuideArcCount()) + " arcs");
@@ -6011,13 +6199,17 @@ void App::Impl::openGuide() {
         guideSel = 0;
         guideScroll = 0;
     }
+    startGuidePace();
+    guideStatesDirty = true;
     screen = Screen::Guide;
 }
 
 void App::Impl::renderGuide() {
     drawHeader("One Piece Watch Guide", false);
+    if (guideStatesDirty) refreshGuideStates();
     const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
     const int total = static_cast<int>(arcs.size());
+    const bool haveStates = guideStates.size() == arcs.size();
     const WatchGuideArc* start = watchGuideStartArc();
     const WatchGuideArc* cont = watchGuideContinueArc();
 
@@ -6127,6 +6319,30 @@ void App::Impl::renderGuide() {
         ui.roundRect(bx, ry + 13, covW, 24, 12, covBg);
         ui.text(covLabel, bx + 12, ry + 16, covFg, 14, true);
         bx -= 8;
+        // Arc progress store: finished arcs get a green tick and tag, arcs with some
+        // finished episodes an amber "In progress X/Y" tag.
+        if (haveStates) {
+            const WatchGuideArcState& st = guideStates[idx];
+            if (st.state == WatchGuideState::Finished) {
+                const std::string tag = "Finished";
+                const int tw = 12 + 16 + 4 + ui.textWidth(tag, 14, true) + 12;
+                bx -= tw;
+                ui.roundRect(bx, ry + 13, tw, 24, 12, withAlpha(colors::good, 40));
+                const int cy = ry + 25;
+                ui.line(bx + 14, cy, bx + 18, cy + 5, 3, colors::good);
+                ui.line(bx + 18, cy + 5, bx + 26, cy - 6, 3, colors::good);
+                ui.text(tag, bx + 32, ry + 16, colors::good, 14, true);
+                bx -= 8;
+            } else if (st.state == WatchGuideState::InProgress) {
+                const std::string tag =
+                    "In progress " + std::to_string(st.finishedEpisodes) + "/" + std::to_string(st.episodeCount);
+                const int tw = ui.textWidth(tag, 14, true) + 24;
+                bx -= tw;
+                ui.roundRect(bx, ry + 13, tw, 24, 12, withAlpha(colors::warn, 40));
+                ui.text(tag, bx + 12, ry + 16, colors::warn, 14, true);
+                bx -= 8;
+            }
+        }
         if (start && arc.number == start->number) {
             const std::string tag = "START HERE";
             const int tw = ui.textWidth(tag, 13, true) + 22;
@@ -6152,7 +6368,7 @@ void App::Impl::renderGuide() {
 
     // Tapping the card jumps back to the first arc (where to start).
     registerTouch(cardX, cardY, cardW, cardH, TA_GuideStart);
-    drawHint("Up/Down Scroll   Left/Right Saga   B Back   Plus Quit");
+    drawHint("A Open   Up/Down Scroll   Left/Right Saga   B Back   Plus Quit");
 }
 
 void App::Impl::renderLibrary() {

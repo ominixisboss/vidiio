@@ -1,6 +1,31 @@
 // One Piece watch guide table. See watchguide.h.
 #include "watchguide.h"
 
+#include "strutil.h"
+
+#include <cctype>
+
+namespace {
+
+// Matching key for an arc name: trimmed, lower case, single spaces between words.
+std::string arcKey(const std::string& name) {
+    const std::string s = strutil::trim(name);
+    std::string out;
+    bool gap = false;
+    for (char c : s) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            gap = true;
+            continue;
+        }
+        if (gap && !out.empty()) out.push_back(' ');
+        gap = false;
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+}  // namespace
+
 const std::vector<WatchGuideArc>& watchGuideArcs() {
     // Story arcs in order (manga order), with the anime episode range of each arc. The gaps
     // between ranges are anime-only filler episodes. One Pace coverage is marked per arc.
@@ -81,4 +106,36 @@ std::string watchGuideCoverageLabel(OnePaceCoverage coverage) {
         case OnePaceCoverage::NotCovered: return "Not in One Pace";
     }
     return "Not in One Pace";
+}
+
+int watchGuideArcIndexByName(const std::string& name) {
+    const std::string key = arcKey(name);
+    if (key.empty()) return -1;
+    const std::vector<WatchGuideArc>& arcs = watchGuideArcs();
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        if (arcKey(arcs[i].name) == key) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+std::vector<WatchGuideArcState> watchGuideStates(const std::vector<ArcProgress>& onePaceArcs) {
+    std::vector<WatchGuideArcState> out(watchGuideArcs().size());
+    for (const ArcProgress& a : onePaceArcs) {
+        if (a.episodeCount <= 0) continue;
+        const int index = watchGuideArcIndexByName(a.name);
+        if (index < 0 || index >= static_cast<int>(out.size())) continue;
+        WatchGuideArcState& st = out[static_cast<size_t>(index)];
+        st.episodeCount += a.episodeCount;
+        if (a.finishedCount > 0) st.finishedEpisodes += a.finishedCount;
+    }
+    for (WatchGuideArcState& st : out) {
+        if (st.episodeCount <= 0 || st.finishedEpisodes <= 0) {
+            st.state = WatchGuideState::None;
+        } else if (st.finishedEpisodes >= st.episodeCount) {
+            st.state = WatchGuideState::Finished;
+        } else {
+            st.state = WatchGuideState::InProgress;
+        }
+    }
+    return out;
 }
