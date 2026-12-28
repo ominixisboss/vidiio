@@ -55,6 +55,21 @@ public:
     // Select a subtitle track by its mpv track id. id < 0 turns subtitles off.
     bool selectSubtitle(int id);
 
+    // One audio track of the loaded stream (mpv track-list).
+    struct AudioTrackInfo {
+        int id = -1;
+        std::string lang;   // "jpn", "eng", "und", ... (may be empty)
+        std::string title;  // track title, e.g. "English 5.1"
+        bool selected = false;
+    };
+    // Audio tracks of the loaded stream, in mpv order. Empty before a file is loaded.
+    std::vector<AudioTrackInfo> audioTracks() const;
+
+    // Vidiio Anime: Subbed = Japanese audio first with English subtitles picked as usual;
+    // Dubbed = English audio first with no subtitle picked on load. Stays in effect for
+    // every later load(); call it before load().
+    void setAnimeLanguageMode(bool subbed);
+
     bool isPaused() const;
     double position() const;  // seconds
     double duration() const;  // seconds, 0 while unknown

@@ -44,6 +44,7 @@ struct PlayerImpl {
     bool loggedAudioReconfig = false;
     int lastVolume = -1;
     int externalSubId = -1;  // mpv track id of the external subtitle we added
+    int animeLanguageMode = -1;  // Vidiio Anime: -1 default, 0 dubbed, 1 subbed
     double pendingSeekOnLoad = -1.0;  // resume seek if mpv rejected the "start" option
     // Stall watchdog: a stream can load with a video track and still show no frame (for
     // example a codec the NVTEGRA decoder cannot output). Retry once with hwdec=no.
@@ -311,6 +312,25 @@ void drainEvents(PlayerImpl* impl) {
     }
 }
 
+// Vidiio Anime audio/subtitle defaults, applied before every loadfile. Subbed prefers
+// Japanese audio (then English) and lets mpv pick the English subtitle. Dubbed prefers
+// English audio (then Japanese) and selects no subtitle: sid=no until the viewer picks
+// one in the subtitle menu.
+void applyAnimeLanguage(PlayerImpl* impl) {
+#ifdef VIDIIO_ANIME_EDITION
+    if (!impl || !impl->mpv || impl->animeLanguageMode < 0) return;
+    const bool subbed = impl->animeLanguageMode == 1;
+    mpv_set_property_string(impl->mpv, "alang", subbed ? "jpn,ja,eng,en" : "eng,en,jpn,ja");
+    mpv_set_property_string(impl->mpv, "slang", "eng,en");
+    const int rc = mpv_set_property_string(impl->mpv, "sid", subbed ? "auto" : "no");
+    if (rc < 0) {
+        applog::warn("player", std::string("sid option rejected: ") + mpv_error_string(rc));
+    }
+#else
+    (void)impl;
+#endif
+}
+
 }  // namespace
 
 Player::Player() {
@@ -526,6 +546,7 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
 
     applog::info("player", "load: " + url + " | headers: " +
                                (headerNames.empty() ? std::string("none") : headerNames));
+    applyAnimeLanguage(impl);
     const char* cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
     const int rc = mpv_command(impl->mpv, cmd);
     if (rc < 0) {
@@ -836,6 +857,57 @@ bool Player::isPaused() const {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return false;
     return getFlag(impl->mpv, "pause");
+}
+
+void Player::setAnimeLanguageMode(bool subbed) {
+#ifdef VIDIIO_ANIME_EDITION
+    PlayerImpl* impl = findImpl(this);
+    if (!impl) return;
+    const int mode = subbed ? 1 : 0;
+    if (impl->animeLanguageMode == mode) return;
+    impl->animeLanguageMode = mode;
+    applog::info("player", std::string("anime language mode: ") +
+                               (subbed ? "Subbed (Japanese audio first, English subtitles)"
+                                       : "Dubbed (English audio first, subtitles off)"));
+#else
+    (void)subbed;
+#endif
+}
+
+std::vector<Player::AudioTrackInfo> Player::audioTracks() const {
+    std::vector<AudioTrackInfo> out;
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return out;
+    mpv_node node;
+    std::memset(&node, 0, sizeof(node));
+    if (mpv_get_property(impl->mpv, "track-list", MPV_FORMAT_NODE, &node) < 0) return out;
+    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node& item = node.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
+            AudioTrackInfo t;
+            std::string type;
+            for (int k = 0; k < item.u.list->num; ++k) {
+                const char* key = item.u.list->keys ? item.u.list->keys[k] : nullptr;
+                const mpv_node& v = item.u.list->values[k];
+                if (!key) continue;
+                if (std::strcmp(key, "type") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    type = v.u.string;
+                } else if (std::strcmp(key, "id") == 0 && v.format == MPV_FORMAT_INT64) {
+                    t.id = static_cast<int>(v.u.int64);
+                } else if (std::strcmp(key, "lang") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    t.lang = v.u.string;
+                } else if (std::strcmp(key, "title") == 0 && v.format == MPV_FORMAT_STRING && v.u.string) {
+                    t.title = v.u.string;
+                } else if (std::strcmp(key, "selected") == 0 && v.format == MPV_FORMAT_FLAG) {
+                    t.selected = v.u.flag != 0;
+                }
+            }
+            if (type == "audio" && t.id >= 0) out.push_back(std::move(t));
+        }
+    }
+    mpv_free_node_contents(&node);
+    return out;
 }
 
 double Player::position() const {

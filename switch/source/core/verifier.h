@@ -1,6 +1,7 @@
 // Source verification and ranking. Port of the Android SourceVerifier rules, without Android.
 #pragma once
 
+#include "animeprefs.h"
 #include "http.h"
 #include "models.h"
 #include <functional>
@@ -26,8 +27,20 @@ SourceHealth judgeTorrent(int seeders);
 // higher quality first; lower latency first.
 void sortSources(std::vector<StreamSource>& sources);
 
+// Vidiio Anime: the same order as sortSources(), with the chosen audio first within the
+// same health / direct / quality tier. Releases tagged for the other audio (or another
+// language) go last, so page 1 of the source list holds the best links for the sub/dub
+// choice.
+void sortSourcesForAudio(std::vector<StreamSource>& sources, AnimeAudio audio);
+
 // Probe every direct source concurrently (at most 6 at a time), one retry for inconclusive
 // results after 600 ms, judge torrents by seeders, then sortSources().
 void verifySources(HttpClient& http,
                    std::vector<StreamSource>& sources,
                    const std::function<void(int done, int total)>& progress = nullptr);
+
+// verifySources() with the Vidiio Anime audio sort (sortSourcesForAudio at the end).
+void verifySourcesForAudio(HttpClient& http,
+                           std::vector<StreamSource>& sources,
+                           AnimeAudio audio,
+                           const std::function<void(int done, int total)>& progress = nullptr);

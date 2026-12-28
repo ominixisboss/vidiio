@@ -126,32 +126,58 @@ SourceHealth judgeTorrent(int seeders) {
     return SourceHealth::working(-1, std::to_string(seeders) + " seeders");
 }
 
+namespace {
+
+bool sourceComesBefore(const StreamSource& a, const StreamSource& b, bool useAudio, AnimeAudio audio) {
+    int ta = static_cast<int>(a.health.status);
+    int tb = static_cast<int>(b.health.status);
+    if (ta != tb) return ta < tb;
+
+    if (a.isTorrent != b.isTorrent) return !a.isTorrent;
+
+    // Vidiio Anime: releases for the chosen audio first, untagged next, the other audio
+    // and other languages last, inside the same health / direct tier.
+    if (useAudio) {
+        const int ra = releaseAudioRank(releaseAudioTag(a.serverName), audio);
+        const int rb = releaseAudioRank(releaseAudioTag(b.serverName), audio);
+        if (ra != rb) return ra < rb;
+    }
+
+    int qa = qualityRank(a.quality);
+    int qb = qualityRank(b.quality);
+    if (qa != qb) return qa > qb;
+
+    bool aHas = a.health.latencyMs >= 0;
+    bool bHas = b.health.latencyMs >= 0;
+    if (aHas != bHas) return aHas;
+    if (aHas && a.health.latencyMs != b.health.latencyMs) {
+        return a.health.latencyMs < b.health.latencyMs;
+    }
+
+    return a.serverName < b.serverName;
+}
+
+}  // namespace
+
 void sortSources(std::vector<StreamSource>& sources) {
     std::stable_sort(sources.begin(), sources.end(), [](const StreamSource& a, const StreamSource& b) {
-        int ta = static_cast<int>(a.health.status);
-        int tb = static_cast<int>(b.health.status);
-        if (ta != tb) return ta < tb;
-
-        if (a.isTorrent != b.isTorrent) return !a.isTorrent;
-
-        int qa = qualityRank(a.quality);
-        int qb = qualityRank(b.quality);
-        if (qa != qb) return qa > qb;
-
-        bool aHas = a.health.latencyMs >= 0;
-        bool bHas = b.health.latencyMs >= 0;
-        if (aHas != bHas) return aHas;
-        if (aHas && a.health.latencyMs != b.health.latencyMs) {
-            return a.health.latencyMs < b.health.latencyMs;
-        }
-
-        return a.serverName < b.serverName;
+        return sourceComesBefore(a, b, false, AnimeAudio::Subbed);
     });
 }
 
-void verifySources(HttpClient& http,
-                   std::vector<StreamSource>& sources,
-                   const std::function<void(int, int)>& progress) {
+void sortSourcesForAudio(std::vector<StreamSource>& sources, AnimeAudio audio) {
+    std::stable_sort(sources.begin(), sources.end(), [audio](const StreamSource& a, const StreamSource& b) {
+        return sourceComesBefore(a, b, true, audio);
+    });
+}
+
+namespace {
+
+void verifySourcesImpl(HttpClient& http,
+                       std::vector<StreamSource>& sources,
+                       const std::function<void(int, int)>& progress,
+                       bool useAudio,
+                       AnimeAudio audio) {
     const int total = static_cast<int>(sources.size());
     if (total == 0) return;
 
@@ -228,5 +254,21 @@ void verifySources(HttpClient& http,
         for (auto& t : threads) t.join();
     }
 
-    sortSources(sources);
+    if (useAudio) sortSourcesForAudio(sources, audio);
+    else sortSources(sources);
+}
+
+}  // namespace
+
+void verifySources(HttpClient& http,
+                   std::vector<StreamSource>& sources,
+                   const std::function<void(int, int)>& progress) {
+    verifySourcesImpl(http, sources, progress, false, AnimeAudio::Subbed);
+}
+
+void verifySourcesForAudio(HttpClient& http,
+                           std::vector<StreamSource>& sources,
+                           AnimeAudio audio,
+                           const std::function<void(int, int)>& progress) {
+    verifySourcesImpl(http, sources, progress, true, audio);
 }

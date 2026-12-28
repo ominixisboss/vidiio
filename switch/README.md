@@ -225,6 +225,25 @@ anime titles play (the app still only browses anime):
   saved on the SD card and used the next time. **Minus** saves
   the title to My List by its AniList id. Continue Watching in Vidiio Anime still lists One
   Pace progress only.
+- **Subbed or Dubbed (Settings)**: Library > Settings has two working choices for anime.
+  **Audio** switches between **Subbed** (Japanese audio first, English subtitles) and
+  **Dubbed** (English audio first, no subtitles on load; press **X** to turn subtitles on).
+  The player prefers the matching audio track of the stream and checks the audio language
+  tags the stream carries. **Best stream** switches auto-play on or off: when it is on,
+  pressing **A** on an anime episode (or a film's Find sources) finds and plays the best
+  working direct stream for the chosen audio. If that stream fails to load, or its audio
+  tracks do not match the choice (for example an English-only file when Subbed is chosen),
+  the app tries the next best stream and returns to the Sources list with a notice when
+  none is left. Both choices are saved in `sdmc:/switch/vidiio/anime_settings.txt`.
+  **Left/Right** or **A** changes the selected row. The settings screen of `vidiio.nro` is
+  unchanged.
+- **Sources pages**: in Vidiio Anime the Sources list is paged, 10 links per page. Links
+  are sorted with the working ones first and releases tagged for the chosen audio first
+  (SUB, DUB, DUAL and other language tags show as a small chip on the right of each row),
+  so page 1 holds the top 10 working links (all working when 10 or more links work).
+  **Left/Right**, **LB/RB**, a left/right swipe, or the arrows on the **Page 1 / 3** pill
+  change the page; **Up/Down** moves through the links and follows the selection to its
+  page. Unverified, wrong-audio and dead links stay on later pages.
 - **Themes**: all 10 Vidiio themes plus 6 Switch-only themes: Straw Hat (the default),
   Grand Line, Gear Five, Sunny, Funimation and HiDive. The choice is saved to
   `sdmc:/switch/vidiio/anime_theme.txt` and loaded at the next start.
@@ -234,7 +253,8 @@ anime titles play (the app still only browses anime):
 - **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo. The icon has black rounded corners in the same style as the main Vidiio icon (`switch/icon.jpg`); the old white corners are gone.
 - **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top, for 17 add-ons in all), and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found).
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
-  touch and the controller layout are the same code as `vidiio.nro`.
+  touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
+  Anime audio choice, best-stream auto-play and paged Sources list above.
 
 ### Check list on the Switch
 

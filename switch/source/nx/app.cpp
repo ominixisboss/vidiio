@@ -12,6 +12,7 @@
 
 #include "core/addons.h"
 #include "core/anime_matches.h"
+#include "core/animeprefs.h"
 #include "core/anilist.h"
 #include "core/arcprogress.h"
 #include "core/cinemeta.h"
@@ -81,6 +82,7 @@ constexpr const char* kProgressPath = "sdmc:/switch/vidiio/progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio/favorites.json";
 constexpr const char* kAnimeMatchesPath = "sdmc:/switch/vidiio/anime_matches.json";  // chosen anime stream matches
 constexpr const char* kArcProgressPath = "sdmc:/switch/vidiio/anime_arcs.json";  // Vidiio Anime: finished One Pace episodes
+constexpr const char* kAnimePrefsPath = "sdmc:/switch/vidiio/anime_settings.txt";  // Vidiio Anime: Subbed/Dubbed + best-stream auto-play
 // The theme file path comes from core/edition.h: each NRO keeps its own theme file.
 
 constexpr float kScreenFadeSec = 0.16f;  // short fade-in after a screen change
@@ -153,6 +155,7 @@ enum TouchAction : int {
     TA_DlRow,
     TA_AddonRow,
     TA_SourcesCard,
+    TA_SourcesPage,
     TA_RefreshSources,
     TA_SettingsRow,
     TA_ThemePick,
@@ -888,6 +891,7 @@ struct App::Impl {
     int themeIndex = 0;
     int settingsSel = 0;
     int settingsScroll = 0;
+    AnimePrefs animePrefs;  // Vidiio Anime: audio choice (Subbed / Dubbed) and auto-play best stream
 
     std::string sourceType;
     std::string sourceId;
@@ -901,6 +905,11 @@ struct App::Impl {
     std::shared_ptr<SourcesState> sourcesState;
     int sourcesSel = 0;
     int sourcesScroll = 0;
+    int sourcesPage = 0;                     // Vidiio Anime: source list page (10 links per page)
+    bool animeAutoPending = false;           // Vidiio Anime: auto-play the best stream when the checks finish
+    bool animeAutoTrying = false;            // Vidiio Anime: auto-play is loading / testing a stream
+    bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
+    std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
 
     std::string playerTitle;
     std::string playerSub;
@@ -1086,6 +1095,12 @@ struct App::Impl {
     std::vector<SettingRow> settingsRows() const;
     void setThemeIndex(int index);
     void changeTheme(int delta);
+    // Vidiio Anime settings and best-stream auto-play.
+    void toggleAnimeAudio(int delta);
+    void toggleAnimeAutoPlay();
+    void applyPlayerLanguageMode();
+    bool tryNextAutoStream();
+    void autoPlayGiveUp(const std::string& notice);
 
     // Favorites, Continue Watching removal and home shelves.
     void saveFavoritesNow();
@@ -1181,6 +1196,11 @@ bool App::Impl::init() {
     if (themeIndex >= editionThemeCount()) themeIndex = kAnimeEdition && defaultTheme >= 0 ? defaultTheme : 0;
     applyTheme(themeIndex);
     applog::info("ui", std::string("theme: ") + themeAt(themeIndex).id);
+    if (kAnimeEdition) {
+        animePrefs = loadAnimePrefs(kAnimePrefsPath);
+        applog::info("app", std::string("anime audio: ") + animeAudioLabel(animePrefs.audio) +
+                               " | auto-play best stream: " + (animePrefs.autoPlayBest ? "on" : "off"));
+    }
     posters.init(renderer);
     if (kAnimeEdition) loadAnimeLogo();
 
@@ -2218,6 +2238,15 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     sourcesState = state;
     sourcesSel = 0;
     sourcesScroll = 0;
+    sourcesPage = 0;
+    // Vidiio Anime: auto-play the best working stream when the checks finish, and sort the
+    // list for the current Subbed / Dubbed choice.
+    animeAutoPending = kAnimeEdition && animePrefs.autoPlayBest;
+    animeAutoTrying = false;
+    animeAutoAudioChecked = false;
+    animeAutoTried.clear();
+    const bool animeSort = kAnimeEdition;
+    const AnimeAudio audioPref = animePrefs.audio;
 
     std::string onePaceSeries;
     if (type == "series") {
@@ -2243,7 +2272,7 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
                                 std::to_string(enabled.size()) + "): " +
                                 (enabledNames.empty() ? std::string("none") : enabledNames));
 
-    launch([this, state, enabled, type, id, streamId, onePaceSeries]() {
+    launch([this, state, enabled, type, id, streamId, onePaceSeries, animeSort, audioPref]() {
         // One Pace episodes: streams are requested with the add-on video id ("RO_1"), not the
         // progress key ("pp_onepace:1:1"). Resolve it from the One Pace meta when the caller
         // did not pass it (for example after a restart).
@@ -2277,7 +2306,8 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         if (streams.empty()) applog::warn("sources", "no sources returned by enabled addons");
 
         for (StreamSource& s : streams) s.health = SourceHealth::checking();
-        sortSources(streams);
+        if (animeSort) sortSourcesForAudio(streams, audioPref);
+        else sortSources(streams);
 
         {
             std::lock_guard<std::mutex> lk(state->m);
@@ -2291,11 +2321,13 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         // (The UI reads state->sources under the same mutex, so the worker must not hand
         // it a vector that other workers are still mutating.)
         std::vector<StreamSource> verified = streams;
-        verifySources(http, verified, [state](int done, int total) {
+        const auto onProgress = [state](int done, int total) {
             std::lock_guard<std::mutex> lk(state->m);
             state->progressDone = done;
             state->progressTotal = total;
-        });
+        };
+        if (animeSort) verifySourcesForAudio(http, verified, audioPref, onProgress);
+        else verifySources(http, verified, onProgress);
 
         int working = 0, unverified = 0, dead = 0, torrents = 0;
         for (const StreamSource& s : verified) {
@@ -2390,13 +2422,55 @@ void App::Impl::changeTheme(int delta) {
     hudNoticeTimer = 2.0f;
 }
 
+void App::Impl::toggleAnimeAudio(int delta) {
+#ifdef VIDIIO_ANIME_EDITION
+    (void)delta;  // two choices: Left/Right and A flip between Subbed and Dubbed
+    animePrefs.audio = animePrefs.audio == AnimeAudio::Subbed ? AnimeAudio::Dubbed : AnimeAudio::Subbed;
+    saveAnimePrefs(kAnimePrefsPath, animePrefs);
+    hudNotice = std::string("Anime audio: ") + animeAudioLabel(animePrefs.audio) + " (" +
+                animeAudioDetail(animePrefs.audio) + ")";
+    hudNoticeTimer = 3.0f;
+    applog::info("app", std::string("anime audio -> ") + animeAudioLabel(animePrefs.audio));
+#else
+    (void)delta;
+#endif
+}
+
+void App::Impl::toggleAnimeAutoPlay() {
+#ifdef VIDIIO_ANIME_EDITION
+    animePrefs.autoPlayBest = !animePrefs.autoPlayBest;
+    saveAnimePrefs(kAnimePrefsPath, animePrefs);
+    hudNotice = animePrefs.autoPlayBest ? "Best stream: auto-play on" : "Best stream: auto-play off";
+    hudNoticeTimer = 2.5f;
+    applog::info("app", std::string("anime auto-play best -> ") + (animePrefs.autoPlayBest ? "on" : "off"));
+#endif
+}
+
+void App::Impl::applyPlayerLanguageMode() {
+    if (kAnimeEdition) player.setAnimeLanguageMode(animePrefs.audio == AnimeAudio::Subbed);
+}
+
 std::vector<SettingRow> App::Impl::settingsRows() const {
     std::vector<SettingRow> rows;
     rows.push_back({"Theme", themeAt(themeIndex).name});
+    if (kAnimeEdition) {
+        rows.push_back({"Audio", animePrefs.audio == AnimeAudio::Subbed
+                                     ? "Subbed: Japanese audio, English subtitles"
+                                     : "Dubbed: English audio"});
+        rows.push_back({"Best stream", animePrefs.autoPlayBest
+                                           ? std::string("Auto-play: find and play the best working ") +
+                                                 (animePrefs.audio == AnimeAudio::Subbed ? "subbed" : "dubbed") +
+                                                 " stream"
+                                           : "Off: pick a source from the list (page 1 has the top working links)"});
+    }
     rows.push_back({"Mode", appletMode
                                 ? "Applet mode (no sound). Quit, hold R on a game, open Home Menu."
                                 : "Full mode (application)"});
-    rows.push_back({"Player", "mpv: hardware decode auto (nvtegra), audio ao_hos, stereo, English tracks first"});
+    rows.push_back({"Player", kAnimeEdition
+                                 ? std::string("mpv: hardware decode auto (nvtegra), audio ao_hos, stereo, ") +
+                                       (animePrefs.audio == AnimeAudio::Subbed ? "Japanese audio + English subtitles"
+                                                                                : "English audio, subtitles off")
+                                 : "mpv: hardware decode auto (nvtegra), audio ao_hos, stereo, English tracks first"});
     rows.push_back({"Video", "FFmpeg demuxers and decoders: MKV, MP4, AVI, MOV, MPEG-TS, FLV, WMV and more"});
     rows.push_back({"Fallback",
                     "No picture after 15 s (45 s torrent): retry with software decode; 60 s more, then error"});
@@ -3101,8 +3175,25 @@ void App::Impl::handleTap(float tx, float ty) {
                 }
                 if (ok && !src.url.empty()) {
                     sourcesSel = t.a;
+                    if (kAnimeEdition) {
+                        sourcesPage = sourcesSel / kAnimeSourcesPageSize;
+                        animeAutoPending = false;
+                        animeAutoTrying = false;
+                        animeAutoTried.clear();
+                    }
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
+                }
+                return;
+            }
+            case TA_SourcesPage: {
+                if (kAnimeEdition && sourcesState) {
+                    int count = 0;
+                    {
+                        std::lock_guard<std::mutex> lk(sourcesState->m);
+                        count = static_cast<int>(sourcesState->sources.size());
+                    }
+                    if (count > 0) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + (t.a < 0 ? -1 : 1));
                 }
                 return;
             }
@@ -3113,7 +3204,9 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             case TA_SettingsRow:
                 settingsSel = std::max(0, t.a);
-                if (t.a == 0) changeTheme(1);
+                if (kAnimeEdition && t.a == 1) toggleAnimeAudio(1);
+                else if (kAnimeEdition && t.a == 2) toggleAnimeAutoPlay();
+                else if (t.a == 0) changeTheme(1);
                 return;
             case TA_ThemePick:
                 settingsSel = 0;
@@ -3416,7 +3509,16 @@ void App::Impl::applySwipe(int sx, int sy) {
                 std::lock_guard<std::mutex> lk(st->m);
                 count = static_cast<int>(st->sources.size());
             }
-            if (dirY != 0 && count > 0) moveSel(sourcesSel, sourcesScroll, count, dirY, kRowsSources);
+            if (kAnimeEdition) {
+                // Vidiio Anime: 10 links per page. Up/Down moves (and follows the page),
+                // Left/Right swipes flip the page.
+                if (count > 0) {
+                    if (dirY != 0) moveSourceSelection(sourcesSel, sourcesPage, count, dirY);
+                    if (dirX != 0) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + dirX);
+                }
+            } else if (dirY != 0 && count > 0) {
+                moveSel(sourcesSel, sourcesScroll, count, dirY, kRowsSources);
+            }
             break;
         }
         case Screen::Downloads:
@@ -3456,9 +3558,12 @@ void App::Impl::beginPlay(const StreamSource& src) {
     applog::info("play", "start: " + src.serverName + " | addon=" + src.sourceName + " | quality=" +
                              src.quality + " | host=" + applog::urlHost(src.url) +
                              (src.isM3u8 ? " | HLS" : "") + " | headers=" +
-                             std::to_string(src.headers.size()));
+                             std::to_string(src.headers.size()) +
+                             (kAnimeEdition ? std::string(" | audio=") + animeAudioLabel(animePrefs.audio)
+                                            : std::string()));
     stopTorrent();
     playerReturn = Screen::Sources;
+    animeAutoAudioChecked = false;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -3498,6 +3603,7 @@ void App::Impl::beginPlay(const StreamSource& src) {
         hudNotice = "Resumed at " + fmtTime(resume);
         hudNoticeTimer = 4.0f;
     }
+    applyPlayerLanguageMode();
     if (!player.load(src.url, src.headers, resume)) {
         playerError = "Could not start playback.";
         applog::error("play", "loadfile failed");
@@ -3509,6 +3615,54 @@ void App::Impl::beginPlay(const StreamSource& src) {
     skipIntro.reset();
     startSubtitles();
     screen = Screen::Player;
+}
+
+// Vidiio Anime auto-play: try the next untried working direct source for the chosen audio.
+// Returns false when no candidate is left.
+bool App::Impl::tryNextAutoStream() {
+#ifdef VIDIIO_ANIME_EDITION
+    if (!animeAutoTrying) return false;
+    std::shared_ptr<SourcesState> st = sourcesState;
+    StreamSource src;
+    int idx = -1;
+    if (st) {
+        std::lock_guard<std::mutex> lk(st->m);
+        idx = pickBestStreamIndex(st->sources, animePrefs.audio, animeAutoTried);
+        if (idx >= 0) src = st->sources[static_cast<size_t>(idx)];
+    }
+    if (idx < 0 || src.url.empty()) return false;
+    animeAutoTried.push_back(src.url);
+    sourcesSel = idx;
+    sourcesPage = idx / kAnimeSourcesPageSize;
+    applog::info("play", "auto best: trying " + src.serverName + " | " +
+                             sourceStatusLabel(src.health.status) +
+                             (src.health.note.empty() ? std::string() : " " + src.health.note));
+    beginPlay(src);
+    return true;
+#else
+    return false;
+#endif
+}
+
+void App::Impl::autoPlayGiveUp(const std::string& notice) {
+#ifdef VIDIIO_ANIME_EDITION
+    animeAutoPending = false;
+    autoPlayNextSource = false;
+    animeAutoTrying = false;
+    animeAutoAudioChecked = false;
+    animeAutoTried.clear();
+    playerError.clear();
+    playerLocked = false;
+    unlockHold = 0.0f;
+    player.stop();
+    stopTorrent();
+    screen = Screen::Sources;
+    hudNotice = notice;
+    hudNoticeTimer = 4.0f;
+    applog::info("play", "auto best: stopped: " + notice);
+#else
+    (void)notice;
+#endif
 }
 
 void App::Impl::stopTorrent() {
@@ -3759,6 +3913,7 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     upNext.stop();
     upNextStarted = false;
     skipIntro.reset();
+    applyPlayerLanguageMode();
     if (!player.load(path, {}, 0.0)) {
         playerError = "Could not open the downloaded file.";
         applog::error("play", "local load failed: " + path);
@@ -3872,6 +4027,10 @@ void App::Impl::syncEmbeddedSubtitles() {
     if (!player.isFileLoaded()) return;  // wait until mpv has read the stream
     embeddedSynced = true;
     embeddedSubs.clear();
+    // Vidiio Anime Dubbed: English audio by default, so no subtitle on load. If mpv still
+    // picked an embedded track, turn it off until the viewer chooses one in the menu.
+    const bool noAutoSubs = kAnimeEdition && animePrefs.audio == AnimeAudio::Dubbed;
+    bool mpvPicked = false;
     for (const Player::SubtitleTrackInfo& t : player.subtitleTracks()) {
         if (t.external) continue;
         EmbeddedSubtitle e;
@@ -3880,8 +4039,12 @@ void App::Impl::syncEmbeddedSubtitles() {
         e.title = t.title;
         e.codec = t.codec;
         embeddedSubs.push_back(e);
-        if (t.selected && subtitleIndex < 0 && subtitlePending == -2) embeddedSubId = e.id;
+        if (t.selected && subtitleIndex < 0 && subtitlePending == -2) {
+            if (noAutoSubs) mpvPicked = true;
+            else embeddedSubId = e.id;
+        }
     }
+    if (mpvPicked) player.disableSubtitles();
     if (embeddedSubId >= 0) {
         for (const EmbeddedSubtitle& e : embeddedSubs) {
             if (e.id == embeddedSubId) {
@@ -4960,8 +5123,17 @@ void App::Impl::update(float dt) {
                 break;
             }
             // The theme changes from any Settings row; the new colours show at once.
-            if (stepX != 0) changeTheme(stepX);
-            if (a) changeTheme(1);
+            // Vidiio Anime: row 1 (Audio) and row 2 (Best stream) react to Left/Right and A.
+            if (stepX != 0) {
+                if (kAnimeEdition && settingsSel == 1) toggleAnimeAudio(stepX);
+                else if (kAnimeEdition && settingsSel == 2) toggleAnimeAutoPlay();
+                else changeTheme(stepX);
+            }
+            if (a) {
+                if (kAnimeEdition && settingsSel == 1) toggleAnimeAudio(1);
+                else if (kAnimeEdition && settingsSel == 2) toggleAnimeAutoPlay();
+                else changeTheme(1);
+            }
             break;
         }
 
@@ -5276,6 +5448,27 @@ void App::Impl::update(float dt) {
                 count = static_cast<int>(st->sources.size());
                 stageDone = (st->stage == SourcesState::Done);
             }
+            // Vidiio Anime: auto-play the best working stream for the Subbed / Dubbed choice
+            // once the source checks finish (and try the next one if a stream fails or has
+            // the wrong audio).
+            if (kAnimeEdition && animeAutoPending && st && stageDone) {
+                animeAutoPending = false;
+                autoPlayNextSource = false;
+                int totalNow = 0;
+                {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    totalNow = static_cast<int>(st->sources.size());
+                }
+                animeAutoTried.clear();
+                animeAutoTrying = totalNow > 0;
+                if (totalNow > 0 && !tryNextAutoStream()) {
+                    animeAutoTrying = false;
+                    hudNotice = std::string("No working ") + animeAudioLabel(animePrefs.audio) +
+                                " stream found. Pick one from the list.";
+                    hudNoticeTimer = 4.0f;
+                }
+                break;
+            }
             if (autoPlayNextSource && st && stageDone) {
                 autoPlayNextSource = false;
                 StreamSource src;
@@ -5308,10 +5501,22 @@ void App::Impl::update(float dt) {
                 break;
             }
             if (count > 0) {
-                moveSel(sourcesSel, sourcesScroll, count, stepY, kRowsSources);
+                if (kAnimeEdition) {
+                    // 10 links per page: Up/Down moves and follows the page; Left/Right and
+                    // LB/RB flip the page and select its first link.
+                    if (stepY != 0) moveSourceSelection(sourcesSel, sourcesPage, count, stepY);
+                    if (stepX != 0) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + stepX);
+                    if (lb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage - 1);
+                    if (rb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + 1);
+                    sourcesSel = std::max(0, std::min(count - 1, sourcesSel));
+                    sourcesPage = std::max(0, std::min(sourcePageCount(count) - 1, sourcesPage));
+                } else {
+                    moveSel(sourcesSel, sourcesScroll, count, stepY, kRowsSources);
+                }
             } else {
                 sourcesSel = 0;
                 sourcesScroll = 0;
+                sourcesPage = 0;
             }
             if (a && st && count > 0) {
                 StreamSource src;
@@ -5322,6 +5527,11 @@ void App::Impl::update(float dt) {
                     }
                 }
                 if (!src.url.empty()) {
+                    if (kAnimeEdition) {
+                        animeAutoPending = false;
+                        animeAutoTrying = false;
+                        animeAutoTried.clear();
+                    }
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -5368,11 +5578,16 @@ void App::Impl::update(float dt) {
             }
             if (y) {
                 autoPlayNextSource = false;
+                animeAutoTrying = false;
+                animeAutoTried.clear();
                 startSources(sourceType, sourceId, sourceTitle, sourceSeason, sourceEpisode, std::string(),
                              sourceStreamId);
             }
             if (b) {
                 autoPlayNextSource = false;
+                animeAutoPending = false;
+                animeAutoTrying = false;
+                animeAutoTried.clear();
                 screen = sourcesReturn;
             }
             break;
@@ -5380,6 +5595,15 @@ void App::Impl::update(float dt) {
 
         case Screen::Player: {
             std::string err = player.lastError();
+            // Vidiio Anime auto-play: a failed load is not an error card; try the next best
+            // stream instead.
+            if (kAnimeEdition && animeAutoTrying && (!err.empty() || !playerError.empty())) {
+                const std::string why = !err.empty() ? err : playerError;
+                applog::warn("play", "auto best: " + playerTitle + " failed: " + why);
+                if (tryNextAutoStream()) break;
+                autoPlayGiveUp("No stream loaded. Pick one from the list.");
+                break;
+            }
             if (!err.empty() && playerError.empty()) {
                 playerError = err;
                 applog::error("play", "playback failed: " + err);
@@ -5396,6 +5620,34 @@ void App::Impl::update(float dt) {
                     screen = playerReturn;
                 }
                 break;
+            }
+
+            // Vidiio Anime auto-play: once the file is open, check that its audio tracks
+            // match the Subbed / Dubbed choice; if not, try the next best stream.
+            if (kAnimeEdition && animeAutoTrying && !animeAutoAudioChecked && player.isFileLoaded()) {
+                animeAutoAudioChecked = true;
+                std::vector<std::string> tags;
+                std::string tagList;
+                for (const Player::AudioTrackInfo& t : player.audioTracks()) {
+                    tags.push_back(t.lang);
+                    if (!tagList.empty()) tagList += ",";
+                    tagList += t.lang.empty() ? std::string("und") : t.lang;
+                }
+                if (!audioMatchesPreference(tags, animePrefs.audio)) {
+                    applog::info("play", "auto best: " + playerTitle + " audio [" + tagList +
+                                             "] does not match " + animeAudioLabel(animePrefs.audio) +
+                                             ": trying next");
+                    if (tryNextAutoStream()) break;
+                    autoPlayGiveUp(std::string("No stream matched ") + animeAudioLabel(animePrefs.audio) +
+                                   " audio. Pick one from the list.");
+                    break;
+                }
+                animeAutoTrying = false;
+                animeAutoTried.clear();
+                applog::info("play", std::string("auto best: playing ") + playerTitle + " | audio [" +
+                                         tagList + "] matches " + animeAudioLabel(animePrefs.audio));
+                hudNotice = std::string("Auto: ") + animeAudioLabel(animePrefs.audio) + " stream";
+                hudNoticeTimer = 3.0f;
             }
 
             // Minus locks the screen: playback continues, but controls do nothing until unlocked.
@@ -5475,6 +5727,7 @@ void App::Impl::update(float dt) {
                         const std::string url = TorrentStream::instance().streamUrl();
                         if (!url.empty()) {
                             torrentLoaded = true;
+                            applyPlayerLanguageMode();
                             if (!player.load(url, {}, 0.0)) {
                                 playerError = "Could not start torrent playback.";
                                 stopTorrent();
@@ -5554,7 +5807,12 @@ void App::Impl::update(float dt) {
                     subtitleTracks = std::move(tracks);
                 }
                 if (done && !applied && dur > 0.0 && subtitlePending == -2 && !subDownload) {
-                    if (!subtitleTracks.empty()) {
+                    if (kAnimeEdition && animePrefs.audio == AnimeAudio::Dubbed) {
+                        // Vidiio Anime Dubbed: English audio by default, so leave subtitles off
+                        // until the viewer turns one on in the subtitle menu (X).
+                        std::lock_guard<std::mutex> lk(subtitleState->m);
+                        subtitleState->applied = true;
+                    } else if (!subtitleTracks.empty()) {
                         applySubtitle(0);  // Android: best track = first of the sorted list
                     } else if (embeddedSynced) {
                         // No addon track: use the best track inside the stream file instead.
@@ -5644,6 +5902,8 @@ void App::Impl::update(float dt) {
                 if (b) {
                     saveProgressNow(true);
                     autoPlayNextSource = false;
+                    animeAutoTrying = false;
+                    animeAutoTried.clear();
                     upNext.stop();
                     skipIntro.reset();
                     playerLocked = false;
@@ -7226,7 +7486,8 @@ void App::Impl::renderLibrary() {
     if (activeDl > 0) dlSub += " · " + std::to_string(activeDl) + " active";
     rows.push_back({"Downloads", dlSub, 1});
     rows.push_back({"Add-ons", std::to_string(enabled) + " of " + std::to_string(addons.size()) + " enabled", 2});
-    rows.push_back({"Settings", "Theme, player, controls and storage", 3});
+    rows.push_back({"Settings", kAnimeEdition ? "Theme, sub/dub, best stream, controls and storage"
+                                                      : "Theme, player, controls and storage", 3});
     const int total = static_cast<int>(rows.size());
     const int sel = std::max(0, std::min(total - 1, librarySel));
     for (int i = 0; i < total; ++i) {
@@ -7368,7 +7629,8 @@ void App::Impl::renderSettings() {
     const std::string page = std::string(themeAt(themeIndex).name) + "  ·  " + std::to_string(sel + 1) + " / " +
                              std::to_string(total);
     ui.textRight(page, kScreenW - 28 - 40 - 10 - 40 - 16, 25, colors::textDim, 15);
-    drawHint("Left/Right Change theme   A Next theme   Up/Down Move   B Back   Plus Quit");
+    drawHint(kAnimeEdition ? "Left/Right Change   A Toggle   Up/Down Move   B Back   Plus Quit"
+                           : "Left/Right Change theme   A Next theme   Up/Down Move   B Back   Plus Quit");
 }
 
 void App::Impl::renderSearch() {
@@ -7973,7 +8235,8 @@ void App::Impl::renderSources() {
 
     std::lock_guard<std::mutex> lk(st->m);
     int total = static_cast<int>(st->sources.size());
-    ui.text(fit(sourceTitle, kScreenW - 56 - refreshW - 12, 22, true), 28, 78, colors::text, 22, true);
+    const int titleW = kAnimeEdition ? (refreshX - 8 - 156 - 28 - 12) : (kScreenW - 56 - refreshW - 12);
+    ui.text(fit(sourceTitle, titleW, 22, true), 28, 78, colors::text, 22, true);
     std::string info;
     if (st->stage == SourcesState::Fetching) {
         info = "Searching addons...";
@@ -7989,6 +8252,7 @@ void App::Impl::renderSources() {
         }
         info = std::to_string(total) + (total == 1 ? " source" : " sources") + " · " + std::to_string(working) +
                " working";
+        if (kAnimeEdition) info += std::string(" · ") + animeAudioLabel(animePrefs.audio);
     }
     const std::string tag = sourceType == "series" ? "Series" : "Movie";
     ui.text(fit(tag + "  ·  " + info, 800, 17, false), 28, 114, colors::textDim, 17);
@@ -8011,6 +8275,98 @@ void App::Impl::renderSources() {
         } else {
             drawLoading("Searching addons...", kScreenW / 2, 320);
             drawHint("B Back   LB/RB Sections   Plus Quit");
+        }
+        return;
+    }
+
+    if (kAnimeEdition) {
+        // Vidiio Anime: paged list, 10 links per page. Links are sorted with the working
+        // ones first and the chosen audio first, so page 1 holds the top working links.
+        const int pages = sourcePageCount(total);
+        sourcesPage = std::max(0, std::min(pages - 1, sourcesPage));
+        const int sel = std::max(0, std::min(total - 1, sourcesSel));
+        const int first = sourcePageFirst(sourcesPage, total);
+
+        // Page pill with arrows, left of the Refresh pill.
+        const int pageW = 156, pageX = refreshX - 8 - pageW, pageY = 74;
+        ui.roundRect(pageX, pageY, pageW, 36, 18, colors::panelHi);
+        ui.textCenter("Page " + std::to_string(sourcesPage + 1) + " / " + std::to_string(pages),
+                      pageX + pageW / 2, pageY + 8, colors::text, 16, true);
+        ui.text("<", pageX + 14, pageY + 6, sourcesPage > 0 ? colors::accent : colors::textDim, 20, true);
+        ui.text(">", pageX + pageW - 24, pageY + 6,
+                sourcesPage + 1 < pages ? colors::accent : colors::textDim, 20, true);
+        if (sourcesPage > 0) registerTouch(pageX, pageY, 44, 36, TA_SourcesPage, -1);
+        if (sourcesPage + 1 < pages) registerTouch(pageX + pageW - 44, pageY, 44, 36, TA_SourcesPage, 1);
+
+        const int rowX = 28;
+        const int rowW = kScreenW - 56;
+        const int rowH = 48;
+        const int pitch = 52;
+        const int rowTop = 138;
+        const int nameX = 152;
+        for (int r = 0; r < kAnimeSourcesPageSize; ++r) {
+            const int i = first + r;
+            if (i >= total) break;
+            const StreamSource& s = st->sources[static_cast<size_t>(i)];
+            const bool selected = (i == sel);
+            const int y = rowTop + r * pitch;
+            ui.roundRect(rowX, y, rowW, rowH, 10, selected ? colors::panelHi : colors::row);
+            if (selected) ui.roundRect(rowX, y, 6, rowH, 3, colors::accent);
+            SDL_Color badgeColor = colors::textDim;
+            switch (s.health.status) {
+                case SourceStatus::WORKING: badgeColor = colors::good; break;
+                case SourceStatus::CHECKING: badgeColor = colors::warn; break;
+                case SourceStatus::DEAD: badgeColor = colors::bad; break;
+                default: badgeColor = colors::textDim; break;
+            }
+            ui.text(sourceStatusLabel(s.health.status), rowX + 18, y + 7, badgeColor, 13, true);
+            int chipSpace = 0;
+            const ReleaseAudio tag = releaseAudioTag(s.serverName);
+            if (tag != ReleaseAudio::Unknown) {
+                const char* chipLabel = tag == ReleaseAudio::Dub
+                                            ? "DUB"
+                                            : (tag == ReleaseAudio::Sub
+                                                   ? "SUB"
+                                                   : (tag == ReleaseAudio::Dual ? "DUAL" : "OTHER"));
+                const SDL_Color chipText = tag == ReleaseAudio::Dub
+                                               ? colors::warn
+                                               : (tag == ReleaseAudio::Sub
+                                                      ? colors::accent
+                                                      : (tag == ReleaseAudio::Dual ? colors::good
+                                                                                   : colors::textDim));
+                const int chipW = ui.textWidth(chipLabel, 12, true) + 16;
+                const int chipX = rowX + rowW - 14 - chipW;
+                ui.roundRect(chipX, y + (rowH - 20) / 2, chipW, 20, 10, colors::panel);
+                ui.text(chipLabel, chipX + 8, y + (rowH - 20) / 2 + 3, chipText, 12, true);
+                chipSpace = chipW + 10;
+            }
+            const int nameW = rowX + rowW - 18 - nameX - chipSpace;
+            ui.text(fit(s.serverName, nameW, 19, selected), nameX, y + 4, colors::text, 19, selected);
+            std::string line2;
+            if (!s.health.note.empty()) line2 += s.health.note;
+            if (!s.sourceName.empty()) {
+                if (!line2.empty()) line2 += "  ·  ";
+                line2 += s.sourceName;
+            }
+            if (!s.quality.empty()) {
+                if (!line2.empty()) line2 += "  ·  ";
+                line2 += s.quality;
+            }
+            if (!s.size.empty()) {
+                if (!line2.empty()) line2 += "  ·  ";
+                line2 += s.size;
+            }
+            if (s.isTorrent) {
+                if (!line2.empty()) line2 += "  ·  ";
+                line2 += "Torrent";
+            }
+            ui.text(fit(line2, nameW, 14, false), nameX, y + 27, colors::textDim, 14);
+            registerTouch(rowX, y, rowW, rowH, TA_SourcesCard, i);
+        }
+        if (st->sources[static_cast<size_t>(sel)].isTorrent) {
+            drawHint("A Play torrent   Left/Right Page   Y Refresh   X Download   B Back   Plus Quit");
+        } else {
+            drawHint("A Play   Left/Right Page   X Download   Y Refresh   Minus Favorite   B Back   Plus Quit");
         }
         return;
     }

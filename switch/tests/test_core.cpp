@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/addons.h"
+#include "core/animeprefs.h"
 #include "core/cinemeta.h"
 #include "core/framestats.h"
 #include "core/log.h"
@@ -919,12 +920,300 @@ static void testNonVideoSource() {
     CHECK(!isNonVideoSource(torrent));
 }
 
+static void testAnimePrefs() {
+    std::printf("[test] anime prefs\n");
+    CHECK_EQ_STR(animeAudioLabel(AnimeAudio::Subbed), "Subbed");
+    CHECK_EQ_STR(animeAudioLabel(AnimeAudio::Dubbed), "Dubbed");
+    const std::string path = "build_host/anime_settings_test.txt";
+    std::remove(path.c_str());
+    AnimePrefs def = loadAnimePrefs(path);
+    CHECK(def.audio == AnimeAudio::Subbed);
+    CHECK(!def.autoPlayBest);
+
+    AnimePrefs p;
+    p.audio = AnimeAudio::Dubbed;
+    p.autoPlayBest = true;
+    CHECK(saveAnimePrefs(path, p));
+    AnimePrefs got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Dubbed);
+    CHECK(got.autoPlayBest);
+
+    p.audio = AnimeAudio::Subbed;
+    p.autoPlayBest = false;
+    CHECK(saveAnimePrefs(path, p));
+    got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Subbed);
+    CHECK(!got.autoPlayBest);
+
+    // Tolerant parsing: comments, spaces, CRLF, unknown keys, bad values.
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fputs("# anime settings\r\n  audio = DUB \r\nfoo=bar\r\nauto_best=yes\r\n", f);
+            std::fclose(f);
+        }
+    }
+    got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Dubbed);
+    CHECK(got.autoPlayBest);
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fputs("audio=subbed\nauto_best=maybe\n", f);
+            std::fclose(f);
+        }
+    }
+    got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Subbed);
+    CHECK(!got.autoPlayBest);
+    // Empty path and missing file keep the defaults.
+    CHECK(loadAnimePrefs("").audio == AnimeAudio::Subbed);
+    CHECK(!saveAnimePrefs("", p));
+    std::remove(path.c_str());
+}
+
+static void testReleaseAudio() {
+    std::printf("[test] release audio tags\n");
+    CHECK(releaseAudioTag("Moviezz \xC2\xB7 MMani \xC2\xB7 SUB \xC2\xB7 MMani R-HD \xC2\xB7 1080p") == ReleaseAudio::Sub);
+    CHECK(releaseAudioTag("Moviezz \xC2\xB7 AnimeHeaven \xC2\xB7 SUB \xC2\xB7 AnimeHeaven") == ReleaseAudio::Sub);
+    CHECK(releaseAudioTag("Moviezz \xC2\xB7 AnimeSalt \xC2\xB7 Japanese \xC2\xB7 Ravok") == ReleaseAudio::Sub);
+    CHECK(releaseAudioTag("Moviezz \xC2\xB7 AnimeSalt \xC2\xB7 English \xC2\xB7 Ravok") == ReleaseAudio::Dub);
+    CHECK(releaseAudioTag("Moviezz \xC2\xB7 AnimeSalt \xC2\xB7 Telugu \xC2\xB7 Ravok") == ReleaseAudio::Foreign);
+    CHECK(releaseAudioTag("JUJUTSU KAISEN 2020 4KHDHub 1080p \xC2\xB7 WEB-DL \xC2\xB7 H.264 \xC2\xB7 English \xC2\xB7 603.73 MB") ==
+          ReleaseAudio::Dub);
+    CHECK(releaseAudioTag("Moviezz \xE2\x80\xA2 1080p \xE2\x80\xA2 4KHDHub \xE2\x80\xA2 Pixeldrain") == ReleaseAudio::Unknown);
+    CHECK(releaseAudioTag("[Judas] Jujutsu Kaisen (Season 2) [1080p][Dual-Audio][Multi-Subs]") == ReleaseAudio::Dual);
+    CHECK(releaseAudioTag("[Salieri] Jujutsu Kaisen - S2 - BD (1080p) [Dual Audio]") == ReleaseAudio::Dual);
+    CHECK(releaseAudioTag("4k HDR | MultiDub/Subs MKV") == ReleaseAudio::Dual);
+    CHECK(releaseAudioTag("[SubsPlease] Jujutsu Kaisen - 29v2 (1080p)") == ReleaseAudio::Sub);
+    CHECK(releaseAudioTag("[Dubs-Empire] Jujutsu Kaisen S02 [Multi-Dub][Multi-Sub]") == ReleaseAudio::Dual);
+    CHECK(releaseAudioTag("Jujutsu Kaisen S02E05 1080p [Hindi DDP 2.0 + English DDP 5.1 + Japanese DDP]") ==
+          ReleaseAudio::Dual);
+    CHECK(releaseAudioTag("Jujutsu.Kaisen.S02E05.720p.WEB-DL.AAC2.0.H.264-4kHdHub.Com") == ReleaseAudio::Unknown);
+    CHECK(releaseAudioTag("Anime S01E01 English Dub 1080p") == ReleaseAudio::Dub);
+    CHECK(releaseAudioTag("Anime S01E01 (Dubbed)") == ReleaseAudio::Dub);
+    CHECK(releaseAudioTag("Anime S01E01 Subbed") == ReleaseAudio::Sub);
+    CHECK(releaseAudioTag("The Substitute 1080p") == ReleaseAudio::Unknown);
+    CHECK(releaseAudioTag("Dublin Story 720p") == ReleaseAudio::Unknown);
+    CHECK(releaseAudioTag("") == ReleaseAudio::Unknown);
+    CHECK(releaseAudioTag("Show 1080p French") == ReleaseAudio::Foreign);
+
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Sub, AnimeAudio::Subbed), 0);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dual, AnimeAudio::Subbed), 0);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Unknown, AnimeAudio::Subbed), 1);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dub, AnimeAudio::Subbed), 2);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Foreign, AnimeAudio::Subbed), 3);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dub, AnimeAudio::Dubbed), 0);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Sub, AnimeAudio::Dubbed), 2);
+}
+
+static void testAudioMatch() {
+    std::printf("[test] audio track match\n");
+    CHECK(audioTagIsEnglish("eng"));
+    CHECK(audioTagIsEnglish("en-US"));
+    CHECK(audioTagIsEnglish(" EN "));
+    CHECK(!audioTagIsEnglish("jpn"));
+    CHECK(audioTagIsJapanese("jpn"));
+    CHECK(audioTagIsJapanese("ja"));
+    CHECK(!audioTagIsJapanese("eng"));
+    CHECK(audioTagIsUnknown(""));
+    CHECK(audioTagIsUnknown("und"));
+    CHECK(audioTagIsUnknown("und-x"));
+    CHECK(!audioTagIsUnknown("eng"));
+
+    CHECK(audioMatchesPreference({}, AnimeAudio::Subbed));
+    CHECK(audioMatchesPreference({}, AnimeAudio::Dubbed));
+    CHECK(audioMatchesPreference({"jpn"}, AnimeAudio::Subbed));
+    CHECK(!audioMatchesPreference({"eng"}, AnimeAudio::Subbed));
+    CHECK(audioMatchesPreference({"jpn", "eng"}, AnimeAudio::Subbed));
+    CHECK(audioMatchesPreference({"jpn", "eng"}, AnimeAudio::Dubbed));
+    CHECK(audioMatchesPreference({"eng"}, AnimeAudio::Dubbed));
+    CHECK(!audioMatchesPreference({"jpn"}, AnimeAudio::Dubbed));
+    CHECK(audioMatchesPreference({"und"}, AnimeAudio::Subbed));
+    CHECK(audioMatchesPreference({"und"}, AnimeAudio::Dubbed));
+    CHECK(audioMatchesPreference({"eng", "und"}, AnimeAudio::Subbed));
+    CHECK(!audioMatchesPreference({"eng", "fre"}, AnimeAudio::Subbed));
+    CHECK(!audioMatchesPreference({"jpn", "jpn"}, AnimeAudio::Dubbed));
+    CHECK(!audioMatchesPreference({"spa", "eng"}, AnimeAudio::Subbed));
+}
+
+static void testSortSourcesForAudio() {
+    std::printf("[test] audio source sorting\n");
+    auto make = [](const std::string& name, const std::string& url, const std::string& quality,
+                   SourceStatus st, long latency) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.quality = quality;
+        s.health.status = st;
+        s.health.latencyMs = latency;
+        return s;
+    };
+    std::vector<StreamSource> v;
+    v.push_back(make("Untagged 1080p", "https://a.example/u.mkv", "1080P", SourceStatus::WORKING, 100));
+    v.push_back(make("Show Dub 1080p", "https://b.example/d.mkv", "1080P", SourceStatus::WORKING, 100));
+    v.push_back(make("Show Sub 720p", "https://c.example/s.mkv", "720P", SourceStatus::WORKING, 300));
+    v.push_back(make("Show Dual Audio 1080p", "https://d.example/x.mkv", "1080P", SourceStatus::WORKING, 200));
+    v.push_back(make("Show French 1080p", "https://e.example/f.mkv", "1080P", SourceStatus::WORKING, 50));
+    v.push_back(make("Show Sub 1080p", "https://f.example/s.mkv", "1080P", SourceStatus::WORKING, 400));
+    v.push_back(make("Dead Sub 1080p", "https://g.example/s.mkv", "1080P", SourceStatus::DEAD, -1));
+    v.push_back(make("Show Sub Torrent 1080p", "magnet:?xt=urn:btih:aaa", "1080P", SourceStatus::WORKING, -1));
+    v.back().isTorrent = true;
+    sortSourcesForAudio(v, AnimeAudio::Subbed);
+    CHECK_EQ_STR(v[0].serverName, "Show Dual Audio 1080p");
+    CHECK_EQ_STR(v[1].serverName, "Show Sub 1080p");
+    CHECK_EQ_STR(v[2].serverName, "Show Sub 720p");
+    CHECK_EQ_STR(v[3].serverName, "Untagged 1080p");
+    CHECK_EQ_STR(v[4].serverName, "Show Dub 1080p");
+    CHECK_EQ_STR(v[5].serverName, "Show French 1080p");
+    CHECK_EQ_STR(v[6].serverName, "Show Sub Torrent 1080p");
+    CHECK_EQ_STR(v[7].serverName, "Dead Sub 1080p");
+
+    std::vector<StreamSource> v2;
+    v2.push_back(make("Show Sub 1080p", "https://a.example/s.mkv", "1080P", SourceStatus::WORKING, 100));
+    v2.push_back(make("Untagged 1080p", "https://b.example/u.mkv", "1080P", SourceStatus::WORKING, 100));
+    v2.push_back(make("Show Dub 720p", "https://c.example/d.mkv", "720P", SourceStatus::WORKING, 100));
+    v2.push_back(make("Show Dual Audio 1080p", "https://d.example/x.mkv", "1080P", SourceStatus::WORKING, 300));
+    sortSourcesForAudio(v2, AnimeAudio::Dubbed);
+    CHECK_EQ_STR(v2[0].serverName, "Show Dual Audio 1080p");
+    CHECK_EQ_STR(v2[1].serverName, "Show Dub 720p");
+    CHECK_EQ_STR(v2[2].serverName, "Untagged 1080p");
+    CHECK_EQ_STR(v2[3].serverName, "Show Sub 1080p");
+}
+
+static void testPickBestStream() {
+    std::printf("[test] pick best stream\n");
+    auto make = [](const std::string& name, const std::string& url, const std::string& quality,
+                   SourceStatus st) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.quality = quality;
+        s.health.status = st;
+        return s;
+    };
+    std::vector<StreamSource> v;
+    v.push_back(make("Show Sub 720p", "https://a.example/s720.mkv", "720P", SourceStatus::WORKING));
+    v.push_back(make("Show Dub 1080p", "https://b.example/d1080.mkv", "1080P", SourceStatus::WORKING));
+    v.push_back(make("Untagged 1080p", "https://c.example/u1080.mkv", "1080P", SourceStatus::WORKING));
+    StreamSource page = make("HubCloud", "https://hubcloud.mov/drive/zd/x", "", SourceStatus::DEAD);
+    page.health = SourceHealth::dead("Not a video");
+    v.push_back(page);
+    v.push_back(make("Unverified 1080p", "https://d.example/u.mkv", "1080P", SourceStatus::UNKNOWN));
+    StreamSource tor = make("Show Sub Torrent", "magnet:?xt=urn:btih:abc", "1080P", SourceStatus::WORKING);
+    tor.isTorrent = true;
+    v.push_back(tor);
+    sortSourcesForAudio(v, AnimeAudio::Subbed);
+
+    std::vector<std::string> tried;
+    int i = pickBestStreamIndex(v, AnimeAudio::Subbed, tried);
+    CHECK(i >= 0);
+    if (i >= 0) CHECK_EQ_STR(v[static_cast<size_t>(i)].url, "https://a.example/s720.mkv");
+    if (i >= 0) tried.push_back(v[static_cast<size_t>(i)].url);
+    i = pickBestStreamIndex(v, AnimeAudio::Subbed, tried);
+    CHECK(i >= 0);
+    if (i >= 0) CHECK_EQ_STR(v[static_cast<size_t>(i)].url, "https://c.example/u1080.mkv");
+    if (i >= 0) tried.push_back(v[static_cast<size_t>(i)].url);
+    // The Dub link, the unverified link, the page and the torrent are not auto-played.
+    CHECK_EQ_INT(pickBestStreamIndex(v, AnimeAudio::Subbed, tried), -1);
+
+    std::vector<std::string> none;
+    int j = pickBestStreamIndex(v, AnimeAudio::Dubbed, none);
+    CHECK(j >= 0);
+    if (j >= 0) CHECK_EQ_STR(v[static_cast<size_t>(j)].serverName, "Show Dub 1080p");
+    CHECK_EQ_INT(pickBestStreamIndex({}, AnimeAudio::Subbed, none), -1);
+
+    // verifySourcesForAudio() sorts the verified list for the audio choice.
+    MockHttpClient http;
+    http.onProbe("https://a.example/s.mkv", probeOk());
+    http.onProbe("https://b.example/d.mkv", probeOk());
+    http.onProbe("https://c.example/u.mkv", probeOk());
+    std::vector<StreamSource> vr;
+    StreamSource s1;
+    s1.serverName = "Show Sub 1080p";
+    s1.url = "https://a.example/s.mkv";
+    s1.quality = "1080P";
+    vr.push_back(s1);
+    StreamSource s2;
+    s2.serverName = "Untagged 1080p";
+    s2.url = "https://c.example/u.mkv";
+    s2.quality = "1080P";
+    vr.push_back(s2);
+    StreamSource s3;
+    s3.serverName = "Show Dub 1080p";
+    s3.url = "https://b.example/d.mkv";
+    s3.quality = "1080P";
+    vr.push_back(s3);
+    verifySourcesForAudio(http, vr, AnimeAudio::Dubbed);
+    CHECK_EQ_INT(vr.size(), 3);
+    if (vr.size() == 3) {
+        CHECK_EQ_STR(vr[0].serverName, "Show Dub 1080p");
+        CHECK_EQ_STR(vr[1].serverName, "Untagged 1080p");
+        CHECK_EQ_STR(vr[2].serverName, "Show Sub 1080p");
+    }
+}
+
+static void testSourcePages() {
+    std::printf("[test] source pages\n");
+    CHECK_EQ_INT(kAnimeSourcesPageSize, 10);
+    CHECK_EQ_INT(sourcePageCount(0), 1);
+    CHECK_EQ_INT(sourcePageCount(1), 1);
+    CHECK_EQ_INT(sourcePageCount(10), 1);
+    CHECK_EQ_INT(sourcePageCount(11), 2);
+    CHECK_EQ_INT(sourcePageCount(25), 3);
+    CHECK_EQ_INT(sourcePageFirst(0, 25), 0);
+    CHECK_EQ_INT(sourcePageFirst(1, 25), 10);
+    CHECK_EQ_INT(sourcePageFirst(2, 25), 20);
+    CHECK_EQ_INT(sourcePageFirst(9, 25), 20);
+    CHECK_EQ_INT(sourcePageFirst(0, 0), 0);
+
+    int sel = 0, page = 0;
+    goToSourcePage(sel, page, 25, 1);
+    CHECK_EQ_INT(page, 1);
+    CHECK_EQ_INT(sel, 10);
+    goToSourcePage(sel, page, 25, 5);
+    CHECK_EQ_INT(page, 2);
+    CHECK_EQ_INT(sel, 20);
+    goToSourcePage(sel, page, 25, -3);
+    CHECK_EQ_INT(page, 0);
+    CHECK_EQ_INT(sel, 0);
+
+    for (int i = 0; i < 9; ++i) moveSourceSelection(sel, page, 25, 1);
+    CHECK_EQ_INT(sel, 9);
+    CHECK_EQ_INT(page, 0);
+    moveSourceSelection(sel, page, 25, 1);
+    CHECK_EQ_INT(sel, 10);
+    CHECK_EQ_INT(page, 1);
+    moveSourceSelection(sel, page, 25, -1);
+    CHECK_EQ_INT(sel, 9);
+    CHECK_EQ_INT(page, 0);
+    moveSourceSelection(sel, page, 25, 100);
+    CHECK_EQ_INT(sel, 24);
+    CHECK_EQ_INT(page, 2);
+    moveSourceSelection(sel, page, 25, -100);
+    CHECK_EQ_INT(sel, 0);
+    CHECK_EQ_INT(page, 0);
+    sel = 5;
+    page = 2;
+    moveSourceSelection(sel, page, 0, 1);
+    CHECK_EQ_INT(sel, 0);
+    CHECK_EQ_INT(page, 0);
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
     testStreamsResponse();
     testMpvHeaders();
     testNonVideoSource();
+    testAnimePrefs();
+    testReleaseAudio();
+    testAudioMatch();
+    testSortSourcesForAudio();
+    testPickBestStream();
+    testSourcePages();
     testCinemeta();
     testOnePace();
     testVerifierRules();
