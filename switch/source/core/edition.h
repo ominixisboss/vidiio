@@ -12,16 +12,18 @@
 #if defined(VIDIIO_ANIME_EDITION) && VIDIIO_ANIME_EDITION
 constexpr bool kAnimeEdition = true;
 constexpr const char* kAppName = "Vidiio Anime";
-constexpr const char* kLogPath = "sdmc:/switch/vidiio-anime.log";
-constexpr const char* kThemePath = "sdmc:/switch/vidiio_anime_theme.txt";
+constexpr const char* kDataDir = "sdmc:/switch/vidiio";  // all SD card data of the app
+constexpr const char* kLogPath = "sdmc:/switch/vidiio/vidiio-anime.log";
+constexpr const char* kThemePath = "sdmc:/switch/vidiio/anime_theme.txt";
 constexpr const char* kBootTagline = "One Pace and anime";
 constexpr const char* kSearchPlaceholder = "Search anime and One Pace...";
 constexpr const char* kDefaultThemeId = "STRAW";
 #else
 constexpr bool kAnimeEdition = false;
 constexpr const char* kAppName = "Vidiio";
-constexpr const char* kLogPath = "sdmc:/switch/vidiio.log";
-constexpr const char* kThemePath = "sdmc:/switch/vidiio_theme.txt";
+constexpr const char* kDataDir = "sdmc:/switch/vidiio";  // all SD card data of the app
+constexpr const char* kLogPath = "sdmc:/switch/vidiio/vidiio.log";
+constexpr const char* kThemePath = "sdmc:/switch/vidiio/theme.txt";
 constexpr const char* kBootTagline = "Loading addons...";
 constexpr const char* kSearchPlaceholder = "Search movies, TV shows and anime...";
 constexpr const char* kDefaultThemeId = "RED";

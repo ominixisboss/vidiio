@@ -34,6 +34,24 @@ SDL_Color mix(SDL_Color a, SDL_Color b, double weight) {
     return SDL_Color{ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), 255};
 }
 
+// Labels drawn on screen stay cached: a label is rendered once and reused until it is
+// pushed out of the cache, so menus do not rebuild every glyph on every frame.
+constexpr size_t kMaxTextCache = 512;  // SDL textures kept for labels
+
+std::string textCacheKey(const std::string& s, int size, bool bold, SDL_Color c) {
+    std::string key;
+    key.reserve(s.size() + 24);
+    key += s;
+    key.push_back('\x1f');
+    key += std::to_string(size);
+    key.push_back(bold ? 'b' : 'r');
+    key.push_back(static_cast<char>(c.r));
+    key.push_back(static_cast<char>(c.g));
+    key.push_back(static_cast<char>(c.b));
+    key.push_back(static_cast<char>(c.a));
+    return key;
+}
+
 }  // namespace
 
 SDL_Color blendColor(SDL_Color a, SDL_Color b, float weight) {
@@ -91,6 +109,11 @@ bool Ui::init(SDL_Renderer* renderer) {
 }
 
 void Ui::shutdown() {
+    for (auto& entry : textCache_) {
+        if (entry.second.texture) SDL_DestroyTexture(entry.second.texture);
+    }
+    textCache_.clear();
+    textLru_.clear();
     for (auto& entry : fonts_) {
         if (entry.font) {
             TTF_CloseFont(entry.font);
@@ -251,21 +274,49 @@ void Ui::gradientRoundRect(int x, int y, int w, int h, int r, SDL_Color from, SD
 
 int Ui::text(const std::string& s, int x, int y, SDL_Color c, int size, bool bold) {
     if (!renderer_ || s.empty()) return 0;
-    TTF_Font* f = font(size, bold);
-    if (!f) return 0;
 
-    SDL_Surface* surface = TTF_RenderUTF8_Blended(f, s.c_str(), c);
-    if (!surface) return 0;
-    const int w = surface->w;
-    const int h = surface->h;
-    SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, surface);
-    SDL_FreeSurface(surface);
-    if (!tex) return 0;
-    if (c.a < 255) SDL_SetTextureAlphaMod(tex, c.a);
+    const std::string key = textCacheKey(s, size, bold, c);
+    SDL_Texture* tex = nullptr;
+    int w = 0;
+    int h = 0;
+    auto hit = textCache_.find(key);
+    if (hit != textCache_.end()) {
+        // Cached label: draw it again and mark it as the most recently used one.
+        textLru_.splice(textLru_.begin(), textLru_, hit->second.lru);
+        tex = hit->second.texture;
+        w = hit->second.width;
+        h = hit->second.height;
+    } else {
+        TTF_Font* f = font(size, bold);
+        if (!f) return 0;
+        SDL_Surface* surface = TTF_RenderUTF8_Blended(f, s.c_str(), c);
+        if (!surface) return 0;
+        w = surface->w;
+        h = surface->h;
+        tex = SDL_CreateTextureFromSurface(renderer_, surface);
+        SDL_FreeSurface(surface);
+        if (!tex) return 0;
+        if (c.a < 255) SDL_SetTextureAlphaMod(tex, c.a);
+        // Drop the least recently used labels when the cache is full.
+        while (textCache_.size() >= kMaxTextCache && !textLru_.empty()) {
+            auto old = textCache_.find(textLru_.back());
+            if (old != textCache_.end()) {
+                if (old->second.texture) SDL_DestroyTexture(old->second.texture);
+                textCache_.erase(old);
+            }
+            textLru_.pop_back();
+        }
+        textLru_.push_front(key);
+        TextTexture entry;
+        entry.texture = tex;
+        entry.width = w;
+        entry.height = h;
+        entry.lru = textLru_.begin();
+        textCache_.emplace(key, entry);
+    }
 
     SDL_Rect dst{x, y, w, h};
     SDL_RenderCopy(renderer_, tex, nullptr, &dst);
-    SDL_DestroyTexture(tex);
     return w;
 }
 

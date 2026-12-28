@@ -85,9 +85,11 @@ constexpr int kWorkerCount = 2;      // parallel poster downloads (one slow host
 constexpr uint64_t kFadeMs = 220;    // fade-in time of a new poster texture
 constexpr size_t kMaxCacheFileBytes = 1024u * 1024u;  // 12 + 400*600*4 = 960012
 
-// The poster folder lives next to the NRO in sdmc:/switch/. Create it on demand.
+// The poster folder lives in the app's data folder (sdmc:/switch/vidiio/posters).
+// Create it on demand.
 void ensureCacheDir() {
     mkdir("sdmc:/switch", 0777);
+    mkdir("sdmc:/switch/vidiio", 0777);
     mkdir(posterutil::kCacheDir, 0777);
 }
 

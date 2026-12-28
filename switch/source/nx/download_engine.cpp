@@ -1,5 +1,5 @@
 // Switch download engine: one worker thread streams a link with libcurl into
-// sdmc:/switch/vidiio_downloads/ and keeps an index so downloads survive restarts.
+// sdmc:/switch/vidiio/downloads/ and keeps an index so downloads survive restarts.
 // Switch-only: libcurl, pthreads and POSIX file calls.
 #include "download_engine.h"
 
@@ -27,9 +27,10 @@
 namespace vidiio::downloads {
 namespace {
 
-constexpr const char* kStorageDir = "sdmc:/switch/vidiio_downloads/";
-constexpr const char* kDirNoSlash = "sdmc:/switch/vidiio_downloads";
+constexpr const char* kStorageDir = "sdmc:/switch/vidiio/downloads/";
+constexpr const char* kDirNoSlash = "sdmc:/switch/vidiio/downloads";
 constexpr const char* kSwitchDir = "sdmc:/switch";
+constexpr const char* kRootDir = "sdmc:/switch/vidiio";
 constexpr const char* kUserAgent = "Vidiio/1.0 (Nintendo Switch)";
 
 // Abort kinds stored in Impl::abortKind.
@@ -73,6 +74,7 @@ void ensureCurl() {
 
 void ensureDir() {
     mkdir(kSwitchDir, 0777);
+    mkdir(kRootDir, 0777);
     mkdir(kDirNoSlash, 0777);
 }
 

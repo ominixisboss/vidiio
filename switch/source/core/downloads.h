@@ -26,7 +26,7 @@ struct DownloadEntry {
     std::string title;
     std::string url;                 // direct http(s) URL to download
     std::string fileName;            // bare file name inside the download folder, e.g. "Movie 1080p.mp4"
-    std::string filePath;            // full SD path, e.g. "sdmc:/switch/vidiio_downloads/Movie 1080p.mp4"
+    std::string filePath;            // full SD path, e.g. "sdmc:/switch/vidiio/downloads/Movie 1080p.mp4"
     std::vector<Header> headers;     // request headers the source needs (Referer, User-Agent, ...)
     long long bytesDone = 0;
     long long bytesTotal = -1;       // -1 when the server did not say

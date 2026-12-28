@@ -44,7 +44,7 @@ What it does:
   results, shows and films, best title match first). Pick one with **A** or a tap to use
   its IMDb id instead of the automatic match; a pick without an IMDb id shows a notice.
   The pick replaces the match right away (episode list and streams follow it) and is
-  saved in `sdmc:/switch/vidiio_anime_matches.json`, so the next open of that AniList
+  saved in `sdmc:/switch/vidiio/anime_matches.json`, so the next open of that AniList
   title uses it without searching Cinemeta or TMDB again. **B** or a tap outside closes
   the card. When the match has episodes, the
   episode list covers every season of the matched Cinemeta entry (specials and empty
@@ -91,7 +91,7 @@ What it does:
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
-  `sdmc:/switch/vidiio_theme.txt` and loaded at the next start. The Switch-only Vidiio
+  `sdmc:/switch/vidiio/theme.txt` and loaded at the next start. The Switch-only Vidiio
   Anime NRO also offers 6 extra themes (Straw Hat, Grand Line, Gear Five, Sunny, Funimation
   - purple to pink on deep violet - and HiDive - orange to gold on navy) and starts on
   Straw Hat. The Settings theme row shows a two-tone swatch for each theme (accent and
@@ -100,13 +100,15 @@ What it does:
   popping in, and a poster that is still loading shows a soft pulsing placeholder in the
   theme colours. Two poster workers download images in parallel. Lists show poster-shaped
   loading placeholders (skeletons) with a sliding accent bar, and short loads use the same
-  sliding bar under the text (episodes, anime details, TMDB results, stream start).
+  sliding bar under the text (episodes, anime details, TMDB results, stream start). Labels
+  go through a text texture cache: each label is drawn once and reused, so scrolling and
+  animations do not rebuild text on every frame.
 - **Controller-friendly menus**: Left/Right repeats while held (long rails and grids),
   lists and the Home rails glide between cards instead of jumping, screens fade in softly,
   and the hint line shows a small badge for each button (A, B, X, Y, Minus, LB/RB,
   Left/Right, Up/Down).
 - **Downloads**: press **X** on a direct source to download it to
-  `sdmc:/switch/vidiio_downloads/`. Library > Downloads shows progress, pause/resume
+  `sdmc:/switch/vidiio/downloads/`. Library > Downloads shows progress, pause/resume
   (**A**), cancel/delete (**X**) and play finished files (**A**). Downloads continue in the
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
@@ -154,7 +156,7 @@ What it does:
 - **My List (favorites)**: press **Minus** on the Details page (or in Home, Movies, TV Shows,
   Search or Sources) to add or remove a movie or show. Library > My List shows the saved
   posters with All / Movies / TV Shows filters; **Y** or **Minus** removes the selected title.
-  Favorites are saved in `sdmc:/switch/vidiio_favorites.json`.
+  Favorites are saved in `sdmc:/switch/vidiio/favorites.json`.
 - **Screen lock in the player**: press **Minus** during playback to lock the screen. The HUD
   is hidden and every button is ignored. Hold **A** or touch and hold the screen for 1.5
   seconds to unlock; a progress bar fills while you hold. The lock message fades out after
@@ -217,18 +219,18 @@ anime titles play (the app still only browses anime):
   Pace progress only.
 - **Themes**: all 10 Vidiio themes plus 6 Switch-only themes: Straw Hat (the default),
   Grand Line, Gear Five, Sunny, Funimation and HiDive. The choice is saved to
-  `sdmc:/switch/vidiio_anime_theme.txt` and loaded at the next start.
-- **Arc progress**: on a One Pace title every arc (the add-on's seasons: Specials, Romance Dawn, ...) shows its state. A finished episode gets a green "Watched" mark in the episode list. The season / arc selector shows a green tick and "Finished" for an arc when every episode of that arc is finished, and the meta line shows "X of Y arcs finished" (for example "3 of 33 arcs finished"). An episode counts as finished once it passes 92 % of its length (the same finish line as watch progress), at the end of file, or when the Next Arc / Up Next countdown starts. The finished episodes are saved in `sdmc:/switch/vidiio_anime_arcs.json` (up to 4000 entries, newest kept) and survive restarts. To fix a wrong mark or replay an arc, on the One Pace Details page press **X** (or the **Mark episode watched / unwatched** button) to toggle the selected episode, or **Y** (or the **Mark arc watched / unwatched** button) to mark every episode of the current arc watched, or — when the arc is finished — to unwatch the whole arc (all finished marks of the arc removed). Marking an episode or arc watched or unwatched also removes any saved resume point for those episodes: unwatched episodes start from the beginning and watched ones leave Continue Watching. Changes are saved at once and the Watch Guide marks refresh.
+  `sdmc:/switch/vidiio/anime_theme.txt` and loaded at the next start.
+- **Arc progress**: on a One Pace title every arc (the add-on's seasons: Specials, Romance Dawn, ...) shows its state. A finished episode gets a green "Watched" mark in the episode list. The season / arc selector shows a green tick and "Finished" for an arc when every episode of that arc is finished, and the meta line shows "X of Y arcs finished" (for example "3 of 33 arcs finished"). An episode counts as finished once it passes 92 % of its length (the same finish line as watch progress), at the end of file, or when the Next Arc / Up Next countdown starts. The finished episodes are saved in `sdmc:/switch/vidiio/anime_arcs.json` (up to 4000 entries, newest kept) and survive restarts. To fix a wrong mark or replay an arc, on the One Pace Details page press **X** (or the **Mark episode watched / unwatched** button) to toggle the selected episode, or **Y** (or the **Mark arc watched / unwatched** button) to mark every episode of the current arc watched, or — when the arc is finished — to unwatch the whole arc (all finished marks of the arc removed). Marking an episode or arc watched or unwatched also removes any saved resume point for those episodes: unwatched episodes start from the beginning and watched ones leave Continue Watching. Changes are saved at once and the Watch Guide marks refresh.
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
 - **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **A** opens the selected arc in One Pace, **B** goes back, touch scrolls and selects rows (tap the selected row again to open it), and tapping the top card jumps back to the first arc. Arc progress marks come from the finished-episode store of every One Pace title you have finished episodes in (One Pace, Muhn Pace, Onigashima Paced, ...); the episode lists of those titles load in the background when the guide opens. An arc whose One Pace episodes are all finished shows a green tick and a **Finished** tag, and an arc with some finished episodes shows an amber **In progress X/Y** tag (finished of total One Pace episodes). When several titles have progress for the same arc, a finished arc beats an in-progress one; between two in-progress arcs the title with the higher finished share wins, then more finished episodes, and ties go to the main One Pace title. **A** on an arc that One Pace covers (or is still releasing) opens the One Pace title that has your progress for that arc (the main One Pace title when no title has progress there): its Details page opens with that arc as the selected season (the season selector shows the arc and the episode list shows its episodes); **A** on an arc One Pace has not covered yet (Elbaph) shows a notice. When the episode lists of a title cannot be loaded (for example offline), the guide still works with the marks of the titles that loaded, and the progress tags stay hidden when none loaded. The guide table itself is offline data (it needs no network) and the guide is only in `vidiio-anime.nro`.
 - **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo. The icon has black rounded corners in the same style as the main Vidiio icon (`switch/icon.jpg`); the old white corners are gone.
-- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top, for 17 add-ons in all), and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found).
+- **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top, for 17 add-ons in all), and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found).
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`.
 
 ### Check list on the Switch
 
-Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks like
+Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each line looks like
 `2026-12-28 01:00:00.000 [INFO] app: addons loaded: 16 of 16` (date, level, tag, message).
 
 1. **Sources**: the log shows `app: addons loaded: 16 of 16`, then `app: addons ready: 17
@@ -314,6 +316,14 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
     progress. `socketInitialize: failed`, `socket() failed (errno ...)`, `local server
     could not listen`, `torrent: no peers` or `torrent: tracker <host> -> ...` error
     lines mean the pool, the port or the trackers are still a problem.
+13. **Smoothness log**: every 5 s the log shows a `ui: frames:` line, for example
+    `ui: frames: 5.0 s, 300 frames, avg 10.4 ms (96 fps), worst 38.0 ms, 2 slow (over 33 ms), screen Home`.
+    Scroll Home and a long anime grid and play a stream: fewer `slow` frames and a lower
+    `worst` value mean smoother scrolling.
+14. **Data folder**: startup logs `storage: data folder: sdmc:/switch/vidiio`. After
+    updating from an older build, `storage: moved N old SD card item(s) into
+    sdmc:/switch/vidiio` appears, and `sdmc:/switch/` holds only the NROs plus the `vidiio`
+    folder.
 
 ## Controls
 
@@ -465,14 +475,15 @@ git show origin/switch-build:vidiio-anime.nro > vidiio-anime.nro
 ## Install on the Switch
 
 1. Copy `vidiio.nro` (full app) and/or `vidiio-anime.nro` (Switch-only One Pace and anime
-   NRO) to the SD card as `sdmc:/switch/vidiio.nro` and `sdmc:/switch/vidiio-anime.nro`.
+   NRO) to the SD card as `sdmc:/switch/vidiio.nro` and `sdmc:/switch/vidiio-anime.nro`. The
+   app keeps all its own files in the `sdmc:/switch/vidiio/` data folder (it creates it).
 2. Hold **R** on any installed game and keep holding it until the homebrew menu opens.
 3. Start Vidiio or Vidiio Anime from the homebrew menu (this is application mode: full
    memory, sound).
 
 ## Logs
 
-The app writes `sdmc:/switch/vidiio.log` on every run (`sdmc:/switch/vidiio-anime.log` for
+The app writes `sdmc:/switch/vidiio/vidiio.log` on every run (`sdmc:/switch/vidiio/vidiio-anime.log` for
 the Vidiio Anime NRO). It records:
 
 - startup steps: launch mode, romfs, sockets, SDL, renderer name, GL version, UI font,
@@ -489,6 +500,10 @@ the Vidiio Anime NRO). It records:
 - animematch: saved anime stream matches loaded from and written to the SD card
 - downloads: start, 25/50/75 %, done with speed, pause/resume/cancel and errors
 - favorites: My List add/remove; progress: item removed from Continue Watching
+- UI frame time: every 5 s of running frames the `ui` tag logs one line such as
+  `ui: frames: 5.0 s, 300 frames, avg 10.4 ms (96 fps), worst 38.0 ms, 2 slow (over 33 ms), screen Home`
+  (frame window, frame count, average frame time and fps, the worst frame, frames over 33 ms
+  and the screen that was open).
 - Vidiio Anime: One Pace arc progress (finished episode saved, arc finished, next arc chosen)
 - torrents: tracker results, metadata, selected file, peers, first bytes, errors
 - source checks: each direct link with its status, note, latency and host
@@ -497,17 +512,22 @@ the Vidiio Anime NRO). It records:
   first frame and render time, buffer size changes, software decode retries, dropped
   frames, end of file, screen lock and unlock
 
-At each start the old log is moved to `sdmc:/switch/vidiio.prev.log`, so the last two runs
+At each start the old log is moved to `sdmc:/switch/vidiio/vidiio.prev.log`, so the last two runs
 are kept. Query strings and fragments (`?...`, `#...`) in URLs are removed before writing.
 Send `vidiio.log` (and `vidiio.prev.log` when the app restarted after the failure) to
 report a problem.
 
-Files the app writes on the SD card: `sdmc:/switch/vidiio_favorites.json` (My List
-favorites), `sdmc:/switch/vidiio_progress.json` (watch progress),
-`sdmc:/switch/vidiio_anime_matches.json` (chosen anime stream matches from "Change match"),
-`sdmc:/switch/vidiio_posters/*.bin` (poster image cache in a folder next to the NRO), `sdmc:/switch/vidiio_sub_a/b.*`
-(the loaded subtitle file) and `sdmc:/switch/vidiio_downloads/` (downloaded videos and
-`index.json`), and `sdmc:/switch/vidiio_anime_arcs.json` (Vidiio Anime: finished One Pace episodes for the arc progress marks and Next Arc).
+All app files live in the `sdmc:/switch/vidiio/` data folder, so `sdmc:/switch/` holds only
+the two NROs. The app creates the folder itself. On the first start after the update the
+old files are moved into it automatically (the log shows `storage: moved N old SD card
+item(s) into sdmc:/switch/vidiio`; every start logs `storage: data folder:
+sdmc:/switch/vidiio`); leftover temporary subtitle files from older builds are removed.
+Files the app writes on the SD card: `sdmc:/switch/vidiio/favorites.json` (My List
+favorites), `sdmc:/switch/vidiio/progress.json` (watch progress),
+`sdmc:/switch/vidiio/anime_matches.json` (chosen anime stream matches from "Change match"),
+`sdmc:/switch/vidiio/posters/*.bin` (poster image cache inside the data folder), `sdmc:/switch/vidiio/subtitle_a/b.*`
+(the loaded subtitle file) and `sdmc:/switch/vidiio/downloads/` (downloaded videos and
+`index.json`), and `sdmc:/switch/vidiio/anime_arcs.json` (Vidiio Anime: finished One Pace episodes for the arc progress marks and Next Arc).
 
 ## Host unit tests (no Switch needed)
 
@@ -519,7 +539,7 @@ switch\tests\run_host_tests.cmd
 
 The tests cover manifest parsing, the stream-to-source mapping (including HDHub links),
 Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
-retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
+retry behaviour, the log, frame-time statistics, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers, the
 AniList anime client (catalogues, search, detail with episode lists and official watch

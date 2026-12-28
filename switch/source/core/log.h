@@ -1,5 +1,5 @@
 // Small thread-safe diagnostics log shared by the core and the Switch UI.
-// On the Switch it writes to sdmc:/switch/vidiio.log; host tests can attach a sink.
+// On the Switch it writes to sdmc:/switch/vidiio/vidiio.log; host tests can attach a sink.
 #pragma once
 
 #include <functional>

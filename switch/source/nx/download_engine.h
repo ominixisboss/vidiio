@@ -1,5 +1,5 @@
 // Switch download engine: one worker thread streams a link with libcurl into
-// sdmc:/switch/vidiio_downloads/ and keeps an index so downloads survive restarts.
+// sdmc:/switch/vidiio/downloads/ and keeps an index so downloads survive restarts.
 // Switch-only: this file uses libcurl, pthreads and POSIX file calls.
 #pragma once
 
@@ -10,7 +10,7 @@
 
 namespace vidiio::downloads {
 
-// "sdmc:/switch/vidiio_downloads/" (always ends with a slash).
+// "sdmc:/switch/vidiio/downloads/" (always ends with a slash).
 const char* storageDir();
 
 // Load the index, create the folder and start the worker. Call once at startup.

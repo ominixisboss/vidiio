@@ -19,6 +19,7 @@
 #include "core/downloads.h"
 #include "core/edition.h"
 #include "core/favorites.h"
+#include "core/framestats.h"
 #include "core/log.h"
 #include "core/onepace.h"
 #include "core/progress.h"
@@ -73,10 +74,13 @@ constexpr int kBootLogoSize = 200;
 constexpr int kHomeLogoSize = 48;
 constexpr int kLogoRim = 5;  // accent ring around the boot emblem
 
-constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
-constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
-constexpr const char* kAnimeMatchesPath = "sdmc:/switch/vidiio_anime_matches.json";  // chosen anime stream matches
-constexpr const char* kArcProgressPath = "sdmc:/switch/vidiio_anime_arcs.json";  // Vidiio Anime: finished One Pace episodes
+// Every file the app writes lives in the sdmc:/switch/vidiio/ data folder (kDataDir in
+// core/edition.h). Older builds wrote them directly into sdmc:/switch/; sdmigrate moves
+// them into the folder at start.
+constexpr const char* kProgressPath = "sdmc:/switch/vidiio/progress.json";
+constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio/favorites.json";
+constexpr const char* kAnimeMatchesPath = "sdmc:/switch/vidiio/anime_matches.json";  // chosen anime stream matches
+constexpr const char* kArcProgressPath = "sdmc:/switch/vidiio/anime_arcs.json";  // Vidiio Anime: finished One Pace episodes
 // The theme file path comes from core/edition.h: each NRO keeps its own theme file.
 
 constexpr float kScreenFadeSec = 0.16f;  // short fade-in after a screen change
@@ -951,6 +955,9 @@ struct App::Impl {
     float frameDt = 0.016f;
     Screen lastScreen = Screen::Boot;
     float screenFade = 0.0f;  // 1 -> 0 after a screen change
+    // Frame-time log: one "frames: ..." line with tag ui every 5 s of frames.
+    FrameStats frameStats;
+    Uint32 lastFrameTick = 0;  // SDL ticks at the start of the previous render pass
 
     // Watch progress / continue watching
     std::string playKey;    // progress key of the loaded stream (movie id or series:season:episode)
@@ -3802,7 +3809,7 @@ bool App::Impl::applySubtitle(int index) {
     subDownload = dl;
     subSlotFlip = 1 - subSlotFlip;
     const std::string path =
-        std::string("sdmc:/switch/vidiio_sub_") + (subSlotFlip ? "b" : "a") + subtitleFileExt(track.url);
+        std::string(kDataDir) + "/subtitle_" + (subSlotFlip ? "b" : "a") + subtitleFileExt(track.url);
     launch([this, dl, track, path, label]() {
         const HttpResponse r = http.get(track.url, {}, 15000, 4 * 1024 * 1024);
         bool ok = false;
@@ -6187,6 +6194,14 @@ void App::Impl::drawSeasonSelector(const std::vector<SeasonGroup>& groups, int i
 // ---------------------------------------------------------------------------
 
 void App::Impl::render() {
+    // Measure the time between render passes (including present and the loop delay) and log
+    // one summary line every 5 s, so smoothness on the console can be read from the log.
+    const Uint32 frameTick = SDL_GetTicks();
+    if (lastFrameTick != 0) {
+        frameStats.addFrame(static_cast<double>(frameTick - lastFrameTick));
+        if (frameStats.due()) applog::info("ui", frameStats.takeReport(screenName(screen)));
+    }
+    lastFrameTick = frameTick;
     posters.poll();
     touchTargets.clear();
     if (screen == Screen::Player) {

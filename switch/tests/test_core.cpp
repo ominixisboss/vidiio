@@ -3,11 +3,13 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "core/addons.h"
 #include "core/cinemeta.h"
+#include "core/framestats.h"
 #include "core/log.h"
 #include "core/onepace.h"
 #include "core/strutil.h"
@@ -801,6 +803,55 @@ static void testLog() {
     applog::info("test", "dropped when no log is open");
 }
 
+static void testFrameStats() {
+    std::printf("[test] frame stats\n");
+    FrameStats fs;
+    CHECK(!fs.due());
+    CHECK_EQ_STR(fs.takeReport("Home"), "");
+
+    // Zero, negative, NaN and infinite samples are ignored.
+    fs.addFrame(0.0);
+    fs.addFrame(-5.0);
+    fs.addFrame(std::numeric_limits<double>::quiet_NaN());
+    fs.addFrame(std::numeric_limits<double>::infinity());
+    CHECK(!fs.due());
+    CHECK_EQ_STR(fs.takeReport("Home"), "");
+
+    // 490 frames of 10 ms, one slow 60 ms frame and 4 more frames of 10 ms = 5000 ms.
+    for (int i = 0; i < 490; ++i) fs.addFrame(10.0);
+    CHECK(!fs.due());
+    fs.addFrame(60.0);
+    for (int i = 0; i < 4; ++i) fs.addFrame(10.0);
+    CHECK(fs.due());
+    CHECK_EQ_STR(fs.takeReport("Home"),
+                 "frames: 5.0 s, 495 frames, avg 10.1 ms (99 fps), worst 60.0 ms, 1 slow (over 33 ms), screen Home");
+    // The counters restart after a report.
+    CHECK(!fs.due());
+    CHECK_EQ_STR(fs.takeReport("Home"), "");
+
+    // Without a screen name the line has no screen part.
+    for (int i = 0; i < 500; ++i) fs.addFrame(10.0);
+    CHECK(fs.due());
+    CHECK_EQ_STR(fs.takeReport(""),
+                 "frames: 5.0 s, 500 frames, avg 10.0 ms (100 fps), worst 10.0 ms, 0 slow (over 33 ms)");
+
+    // A 33.0 ms frame is not slow; a 33.1 ms frame is (window: 5046.1 ms).
+    for (int i = 0; i < 498; ++i) fs.addFrame(10.0);
+    fs.addFrame(33.0);
+    fs.addFrame(33.1);
+    CHECK(fs.due());
+    CHECK_EQ_STR(fs.takeReport("Settings"),
+                 "frames: 5.0 s, 500 frames, avg 10.1 ms (99 fps), worst 33.1 ms, 1 slow (over 33 ms), screen Settings");
+
+    // A huge sample (console sleep, long stall) counts as 1000 ms.
+    FrameStats huge;
+    huge.addFrame(60000.0);
+    for (int i = 0; i < 500; ++i) huge.addFrame(8.0);
+    CHECK(huge.due());
+    CHECK_EQ_STR(huge.takeReport("Player"),
+                 "frames: 5.0 s, 501 frames, avg 10.0 ms (100 fps), worst 1000.0 ms, 1 slow (over 33 ms), screen Player");
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
@@ -812,6 +863,7 @@ int main() {
     testVerifySources();
     testFetchStreams();
     testLog();
+    testFrameStats();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -6,6 +6,7 @@
 
 #include "core/edition.h"
 #include "core/log.h"
+#include "sdmigrate.h"
 
 #include <SDL2/SDL.h>
 #include <switch.h>
@@ -18,8 +19,14 @@ int main(int argc, char** argv) {
     (void)argv;
 
     // Diagnostics go to the SD card. A failed run leaves the log there for reporting.
+    // Every app file lives in sdmc:/switch/vidiio/. Create the folder and move files that
+    // older builds left directly in sdmc:/switch/ before the log opens there.
+    const std::string moved = sdmigrate::run();
+
     const bool logOpen = applog::openFile(kLogPath);
     applog::info("main", std::string("=== ") + kAppName + " for Nintendo Switch 1.0.0 starting ===");
+    applog::info("storage", std::string("data folder: ") + kDataDir);
+    if (!moved.empty()) applog::info("storage", moved);
     if (!logOpen) std::printf("could not open %s\n", kLogPath);
 
     // Launch context: applet mode (Album icon) has much less RAM than application mode.

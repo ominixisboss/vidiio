@@ -4,7 +4,9 @@
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
+#include <list>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Active theme palette. applyTheme() fills these from the theme table (core/theme.h); every
@@ -79,6 +81,18 @@ public:
     std::vector<std::string> wrap(const std::string& s, int maxWidth, int size = 20, bool bold = false);
 
 private:
+    // Text cache: each label is turned into a texture once and reused on later frames.
+    // Entries are keyed by text, size, weight and colour (alpha included); the least
+    // recently used one is destroyed when the cache is full.
+    struct TextTexture {
+        SDL_Texture* texture = nullptr;
+        int width = 0;
+        int height = 0;
+        std::list<std::string>::iterator lru;
+    };
+    std::unordered_map<std::string, TextTexture> textCache_;
+    std::list<std::string> textLru_;
+
     SDL_Renderer* renderer_ = nullptr;
     std::string fontPath_;
     struct FontEntry {

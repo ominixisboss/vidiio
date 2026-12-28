@@ -252,7 +252,7 @@ static DownloadEntry makeEntry(const std::string& id, DownloadState state) {
     e.title = "Movie " + id;
     e.url = "https://cdn.example/" + id + ".mkv";
     e.fileName = "Movie " + id + ".mkv";
-    e.filePath = "sdmc:/switch/vidiio_downloads/Movie " + id + ".mkv";
+    e.filePath = "sdmc:/switch/vidiio/downloads/Movie " + id + ".mkv";
     e.quality = "1080P";
     e.state = state;
     return e;
@@ -307,7 +307,7 @@ static void testIndexJson() {
     CHECK(loaded[0].title == "Movie a");
     CHECK(loaded[0].url == "https://cdn.example/a.mkv");
     CHECK(loaded[0].fileName == "Movie a.mkv");
-    CHECK(loaded[0].filePath == "sdmc:/switch/vidiio_downloads/Movie a.mkv");
+    CHECK(loaded[0].filePath == "sdmc:/switch/vidiio/downloads/Movie a.mkv");
     CHECK(loaded[0].quality == "1080P");
     CHECK_EQ_INT(loaded[0].bytesDone, 100);
     CHECK_EQ_INT(loaded[0].bytesTotal, 1000);

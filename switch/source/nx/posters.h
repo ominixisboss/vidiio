@@ -51,8 +51,8 @@ inline bool isHttpUrl(const std::string& url) {
     return starts("http://") || starts("https://");
 }
 
-// Folder next to the NRO (sdmc:/switch/vidiio.nro) for the on-card poster copies.
-constexpr const char* kCacheDir = "sdmc:/switch/vidiio_posters";
+// Folder inside the app's data folder (sdmc:/switch/vidiio/) for the on-card poster copies.
+constexpr const char* kCacheDir = "sdmc:/switch/vidiio/posters";
 
 // File name for the on-card copy of a decoded poster, and its full SD path.
 inline std::string cacheFileName(const std::string& url) {
