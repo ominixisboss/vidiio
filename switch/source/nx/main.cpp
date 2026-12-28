@@ -45,11 +45,62 @@ int main(int argc, char** argv) {
     applog::info("main", std::string("romfsInit: ") + (R_SUCCEEDED(romfsRc) ? "ok" : "failed") +
                             " (" + std::to_string(romfsRc) + ")");
 
-    // libcurl needs the BSD socket service.
-    Result sockRc = socketInitializeDefault();
-    applog::info("main", std::string("socketInitializeDefault: ") +
-                            (R_SUCCEEDED(sockRc) ? "ok" : "failed") + " (" +
-                            std::to_string(sockRc) + ")");
+    // libcurl and the torrent engine need the BSD socket service. socketInitializeDefault()
+    // gives the whole process about 2.3 MB of socket buffers; the torrent engine (dozens of
+    // peer sockets, trackers and the local HTTP server) runs out of that pool, and socket()
+    // then fails with ENOBUFS. Use a larger pool and more IPC sessions, with smaller
+    // fallbacks when the memory cannot be allocated.
+    struct SocketProfile {
+        unsigned int tcp_tx_buf_size;
+        unsigned int tcp_rx_buf_size;
+        unsigned int tcp_tx_buf_max_size;
+        unsigned int tcp_rx_buf_max_size;
+        unsigned int udp_tx_buf_size;
+        unsigned int udp_rx_buf_size;
+        unsigned int sb_efficiency;
+        unsigned int sessions;
+    };
+    static const SocketProfile kSocketProfiles[] = {
+        // About 14 MB: enough for 30+ peer sockets, trackers and mpv's local HTTP connection.
+        {0x4000, 0x40000, 0x10000, 0x180000, 0x4000, 0x20000, 8, 16},
+        // About 2.6 MB, if the big pool cannot be allocated.
+        {0x4000, 0x8000, 0x10000, 0x80000, 0x4000, 0x10000, 4, 8},
+        // libnx default (about 2.3 MB).
+        {0x8000, 0x10000, 0x40000, 0x40000, 0x2400, 0xA500, 4, 3},
+    };
+    bool sockOk = false;
+    Result sockRc = 1;
+    for (const SocketProfile& p : kSocketProfiles) {
+        SocketInitConfig cfg = *socketGetDefaultInitConfig();
+        cfg.tcp_tx_buf_size = p.tcp_tx_buf_size;
+        cfg.tcp_rx_buf_size = p.tcp_rx_buf_size;
+        cfg.tcp_tx_buf_max_size = p.tcp_tx_buf_max_size;
+        cfg.tcp_rx_buf_max_size = p.tcp_rx_buf_max_size;
+        cfg.udp_tx_buf_size = p.udp_tx_buf_size;
+        cfg.udp_rx_buf_size = p.udp_rx_buf_size;
+        cfg.sb_efficiency = p.sb_efficiency;
+        cfg.num_bsd_sessions = p.sessions;
+        cfg.bsd_service_type = BsdServiceType_User;
+        // Same size formula as libnx's bsdInitialize().
+        const unsigned int txMax = p.tcp_tx_buf_max_size ? p.tcp_tx_buf_max_size : p.tcp_tx_buf_size;
+        const unsigned int rxMax = p.tcp_rx_buf_max_size ? p.tcp_rx_buf_max_size : p.tcp_rx_buf_size;
+        const unsigned int sum = (txMax + rxMax + p.udp_tx_buf_size + p.udp_rx_buf_size + 0xFFFu) & ~0xFFFu;
+        const unsigned int poolKb = (p.sb_efficiency * sum) / 1024;
+        sockRc = socketInitialize(&cfg);
+        if (R_SUCCEEDED(sockRc)) {
+            sockOk = true;
+            applog::info("main", "socketInitialize: ok (pool " + std::to_string(poolKb) + " KB, sessions " +
+                                     std::to_string(p.sessions) + ", sb_efficiency " +
+                                     std::to_string(p.sb_efficiency) + ")");
+            break;
+        }
+        applog::warn("main", "socketInitialize: failed (" + std::to_string(sockRc) + ") for pool " +
+                                 std::to_string(poolKb) + " KB, trying a smaller pool");
+    }
+    if (!sockOk) {
+        applog::error("main", "socketInitialize: failed (" + std::to_string(sockRc) +
+                                  "), network and torrents will not work");
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_TIMER) != 0) {
         applog::error("main", std::string("SDL_Init failed: ") + SDL_GetError());

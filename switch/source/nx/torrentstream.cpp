@@ -39,8 +39,10 @@ constexpr int kDefaultPort = 18765;
 constexpr int kPortTries = 12;
 constexpr int kOurUtMetadataId = 1;
 constexpr int kOurPexId = 2;
-constexpr int kMaxPeers = 50;
-constexpr int kMaxPendingConnects = 24;
+// 36 peers + 12 dials in flight + 8 HTTP clients + the listener stay under 64 poll fds (so
+// libnx poll() keeps its stack buffer) and inside the bsd socket buffer pool.
+constexpr int kMaxPeers = 36;
+constexpr int kMaxPendingConnects = 12;
 constexpr int kMaxHttpClients = 8;
 constexpr int kPipelineBlocks = 32;  // first in-flight limit; grows with peer speed
 constexpr int kMaxPipelineBlocks = 128;
@@ -54,7 +56,7 @@ constexpr int kReadAheadBytes = 4 * 1024 * 1024;
 constexpr long long kTailPrefetchBytes = 4LL * 1024 * 1024;
 constexpr int kMetaPieceBytes = 16384;
 constexpr size_t kMaxMetadataBytes = 8 * 1024 * 1024;
-constexpr long long kCacheCapBytes = 48LL * 1024 * 1024;
+constexpr long long kCacheCapBytes = 32LL * 1024 * 1024;
 constexpr long long kMetaRequestTimeoutMs = 12000;
 constexpr long long kStallMs = 12000;
 
@@ -393,6 +395,8 @@ struct TorrentStream::Impl {
         bool supportsExt = false;
         bool choking = true;
         bool isSeed = false;
+        std::string bitfield;        // raw peer bitfield (piece i = bit 0x80 >> (i % 8) of byte i / 8)
+        bool bitfieldValid = false;  // a bitfield or have message has been seen
         int theirUtMetadataId = 0;
         int pendingMeta = -1;
         std::set<int> metaRejected;
@@ -518,6 +522,8 @@ struct TorrentStream::Impl {
     long long sessionStartMs = 0;
     long long lastConnLogMs = 0;
     int connectTried = 0;
+    long long lastSocketFailLogMs = 0;  // last "socket() failed" warning
+    long long dialPauseUntilMs = 0;     // pause new dials after the socket pool is full
     int connectOk = 0;
     int connectRefused = 0;
     int connectTimeout = 0;
@@ -589,7 +595,8 @@ struct TorrentStream::Impl {
     bool setupSelectedFile(int idx);
     std::vector<int> computeWantedPieces();
     bool pieceCanTakePeer(int piece, int cap) const;
-    int findPieceInRange(size_t from, size_t to, int cap) const;
+    int findPieceInRange(size_t from, size_t to, int cap, const Peer* peer) const;
+    bool peerHasPiece(const Peer& p, int piece) const;
     void schedulePeers(long long now);
     void requestMoreBlocks(Peer& p);
     void reclaimStaleBlocks(long long now);
@@ -645,6 +652,8 @@ void TorrentStream::Impl::resetSession() {
     sessionStartMs = nowMs();
     lastConnLogMs = sessionStartMs;
     connectTried = 0;
+    lastSocketFailLogMs = 0;
+    dialPauseUntilMs = 0;
     connectOk = 0;
     connectRefused = 0;
     connectTimeout = 0;
@@ -673,10 +682,14 @@ void TorrentStream::Impl::resetSession() {
 }
 
 bool TorrentStream::Impl::setupServer() {
+    int lastErrno = 0;
     for (int i = 0; i < kPortTries; ++i) {
         const int port = kDefaultPort + i;
         int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            lastErrno = errno;
+            continue;
+        }
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         setNonBlocking(fd);
@@ -687,15 +700,22 @@ bool TorrentStream::Impl::setupServer() {
         addr.sin_port = htons(static_cast<unsigned short>(port));
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-        if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0 &&
-            listen(fd, 8) == 0) {
-            listenFd = fd;
-            localPort = port;
-            applog::info("torrent", "local server listening on 127.0.0.1:" + std::to_string(port));
-            return true;
+        if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0) {
+            if (listen(fd, 8) == 0) {
+                listenFd = fd;
+                localPort = port;
+                applog::info("torrent", "local server listening on 127.0.0.1:" + std::to_string(port));
+                return true;
+            }
+            lastErrno = errno;
+        } else {
+            lastErrno = errno;
         }
         closeFd(fd);
     }
+    applog::warn("torrent", "local server could not listen on 127.0.0.1:" + std::to_string(kDefaultPort) +
+                                "-" + std::to_string(kDefaultPort + kPortTries - 1) + " (errno " +
+                                std::to_string(lastErrno) + ")");
     return false;
 }
 
@@ -904,6 +924,7 @@ void TorrentStream::Impl::addPeers(const std::vector<std::pair<std::string, int>
 }
 
 void TorrentStream::Impl::startConnects() {
+    if (nowMs() < dialPauseUntilMs) return;
     while (!stopFlag && !candidates.empty()) {
         int live = 0;
         for (const Peer& p : peers) {
@@ -922,7 +943,22 @@ void TorrentStream::Impl::startConnects() {
         if (!parseIpv4(pr.first, host)) continue;
 
         const int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            // The BSD socket pool or the handle table is full: keep this peer for later and
+            // pause dials for a moment instead of spinning through the whole list.
+            const int e = errno;
+            const long long now = nowMs();
+            candidates.push_back(pr);
+            triedAt[key] = now - kConnectRetryMs + 3000;
+            dialPauseUntilMs = now + 500;
+            if (now - lastSocketFailLogMs >= 10000) {
+                lastSocketFailLogMs = now;
+                applog::warn("torrent", "socket() failed (errno " + std::to_string(e) +
+                                            "), socket pool full?; live peers " + std::to_string(live) +
+                                            ", dials waiting " + std::to_string(candidates.size()));
+            }
+            break;
+        }
         setNonBlocking(fd);
 
         struct sockaddr_in addr;
@@ -1241,7 +1277,7 @@ bool TorrentStream::Impl::setupSelectedFile(int idx) {
     cache.clear();
     cacheBytes = 0;
     // Keep the current piece, the read-ahead pieces and some slack for 16 MiB pieces.
-    cacheCapBytes = std::max<long long>(kCacheCapBytes, info.pieceLength * 4);
+    cacheCapBytes = std::max<long long>(kCacheCapBytes, info.pieceLength * 3);
     headPrefetched = false;
     tailPrefetched = false;
     havePieces = 0;
@@ -1315,11 +1351,20 @@ bool TorrentStream::Impl::pieceCanTakePeer(int piece, int cap) const {
     return it->second.freeBlocks > 0;
 }
 
-int TorrentStream::Impl::findPieceInRange(size_t from, size_t to, int cap) const {
+bool TorrentStream::Impl::peerHasPiece(const Peer& p, int piece) const {
+    // Before a bitfield or have message arrives the peer is tried anyway: a peer that does
+    // not have the piece stays quiet and its blocks are reclaimed for the other peers.
+    if (!p.bitfieldValid) return true;
+    return bitfieldHasPiece(p.bitfield, piece);
+}
+
+int TorrentStream::Impl::findPieceInRange(size_t from, size_t to, int cap, const Peer* peer) const {
     if (to > wantList.size()) to = wantList.size();
     for (size_t i = from; i < to; ++i) {
         const int p = wantList[i];
-        if (pieceCanTakePeer(p, cap)) return p;
+        if (!pieceCanTakePeer(p, cap)) continue;
+        if (peer && !peerHasPiece(*peer, p)) continue;
+        return p;
     }
     return -1;
 }
@@ -1416,8 +1461,8 @@ void TorrentStream::Impl::schedulePeers(long long now) {
             }
             continue;
         }
-        int piece = findPieceInRange(0, urgent, urgentCap);
-        if (piece < 0) piece = findPieceInRange(urgent, wantList.size(), aheadCap);
+        int piece = findPieceInRange(0, urgent, urgentCap, &p);
+        if (piece < 0) piece = findPieceInRange(urgent, wantList.size(), aheadCap, &p);
         if (piece < 0) break;  // every piece is cached or has enough peers
         const int plen = pieceLengthAt(info, piece);
         if (plen <= 0) {
@@ -1610,19 +1655,25 @@ void TorrentStream::Impl::processPeerMessage(Peer& p, const PeerMessage& m, long
             p.choking = false;
             p.lastBlockMs = now;
             break;
-        case 4:  // have: we do not track per-peer bitfields
-            break;
-        case 5: {  // bitfield: only used to count seeds
-            if (metaDone && info.pieceCount() > 0 && !p.isSeed) {
-                bool all = static_cast<int>(m.payload.size()) * 8 >= info.pieceCount();
-                for (int i = 0; all && i < info.pieceCount(); ++i) {
-                    if (!(static_cast<unsigned char>(m.payload[static_cast<size_t>(i) / 8]) &
-                          (0x80u >> (i % 8)))) {
-                        all = false;
-                    }
+        case 4: {  // have
+            if (metaDone && m.payload.size() >= 4 && info.pieceCount() > 0) {
+                const long long index = readU32(m.payload, 0);
+                if (index >= 0 && index < info.pieceCount()) {
+                    const size_t bit = static_cast<size_t>(index);
+                    const size_t need = (static_cast<size_t>(info.pieceCount()) + 7) / 8;
+                    if (p.bitfield.size() < need) p.bitfield.resize(need, '\0');
+                    p.bitfieldValid = true;
+                    p.bitfield[bit / 8] = static_cast<char>(
+                        static_cast<unsigned char>(p.bitfield[bit / 8]) | (0x80u >> (bit % 8)));
+                    if (!p.isSeed && bitfieldHasAll(p.bitfield, info.pieceCount())) p.isSeed = true;
                 }
-                p.isSeed = all;
             }
+            break;
+        }
+        case 5: {  // bitfield: kept per peer so requests only go to peers that have the piece
+            p.bitfield = m.payload;
+            p.bitfieldValid = true;
+            if (metaDone && info.pieceCount() > 0) p.isSeed = bitfieldHasAll(p.bitfield, info.pieceCount());
             break;
         }
         case 6:  // request from the peer: we never upload
@@ -2304,6 +2355,10 @@ void TorrentStream::Impl::run(const std::string& input) {
             expireMetaRequests(now);
             if (checkMetadataReady()) {
                 metaDone = true;
+                // Bitfields that arrived before the metadata (magnet links) can be judged now.
+                for (Peer& p : peers) {
+                    if (p.bitfieldValid) p.isSeed = bitfieldHasAll(p.bitfield, info.pieceCount());
+                }
                 const int pick = pickInitialFile();
                 if (!setupSelectedFile(pick)) {
                     fail("No playable file in torrent");

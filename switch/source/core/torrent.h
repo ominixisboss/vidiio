@@ -172,6 +172,12 @@ std::vector<int> planStreamPieces(const TorrentInfo& info,
 // Compact peers: 6 bytes each (4-byte IPv4 + 2-byte big-endian port).
 std::vector<std::pair<std::string, int>> parseCompactPeers(const std::string& bytes6);
 
+// Peer bitfield helpers (BEP 3): piece i is bit (0x80 >> (i % 8)) of byte i / 8.
+// bitfieldHasPiece is false for a bad index or a missing byte. bitfieldHasAll is true only
+// when every piece 0..pieceCount-1 is set; the spare bits after the last piece are ignored.
+bool bitfieldHasPiece(const std::string& bitfield, int piece);
+bool bitfieldHasAll(const std::string& bitfield, int pieceCount);
+
 struct AnnounceResult {
     std::vector<std::pair<std::string, int>> peers;  // (ip, port)
     int intervalSec = 1800;

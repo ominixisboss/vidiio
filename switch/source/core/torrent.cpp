@@ -890,6 +890,22 @@ std::vector<std::pair<std::string, int>> parseCompactPeers(const std::string& by
     return out;
 }
 
+bool bitfieldHasPiece(const std::string& bitfield, int piece) {
+    if (piece < 0) return false;
+    const size_t byte = static_cast<size_t>(piece) / 8;
+    if (byte >= bitfield.size()) return false;
+    return (static_cast<unsigned char>(bitfield[byte]) & (0x80u >> (piece % 8))) != 0;
+}
+
+bool bitfieldHasAll(const std::string& bitfield, int pieceCount) {
+    if (pieceCount <= 0) return false;
+    if (bitfield.size() < static_cast<size_t>(pieceCount + 7) / 8) return false;
+    for (int i = 0; i < pieceCount; ++i) {
+        if (!bitfieldHasPiece(bitfield, i)) return false;
+    }
+    return true;
+}
+
 AnnounceResult parseTrackerResponse(const std::string& body) {
     AnnounceResult res;
     BValue root;

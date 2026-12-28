@@ -97,6 +97,13 @@ What it does:
   new file starts from the beginning. The engine verifies every piece and serves the file
   to mpv through a local HTTP Range server on `127.0.0.1`. The player screen shows phase,
   peers, percent and speed. There is no DHT and no uTP.
+  The app starts the Switch BSD socket service with a bigger buffer pool and more sessions
+  than libnx's default (about 14 MB and 16 sessions instead of about 2.3 MB and 3 sessions):
+  the default pool runs out with dozens of peer sockets, and `socket()` then fails with
+  `ENOBUFS`. When the memory cannot be allocated it falls back to smaller pools. The engine
+  keeps at most 36 peers and 12 dials in flight, waits half a second and retries when
+  `socket()` fails, and asks only peers whose bitfield has the piece. The piece cache is
+  32 MB (or three pieces when pieces are larger).
 - **Subtitles** from the stream file itself (embedded tracks) and from the bundled subtitle
   addons (OpenSubtitles v3, SubSource). The best English add-on track is selected
   automatically; when the addons offer none, the best embedded English track is selected.
@@ -168,7 +175,7 @@ and anime sources only (AniList and the two One Pace add-ons; no movie / TV stre
 - **Arc progress**: on a One Pace title every arc (the add-on's seasons: Specials, Romance Dawn, ...) shows its state. A finished episode gets a green "Watched" mark in the episode list. The season / arc selector shows a green tick and "Finished" for an arc when every episode of that arc is finished, and the meta line shows "X of Y arcs finished" (for example "3 of 33 arcs finished"). An episode counts as finished once it passes 92 % of its length (the same finish line as watch progress), at the end of file, or when the Next Arc / Up Next countdown starts. The finished episodes are saved in `sdmc:/switch/vidiio_anime_arcs.json` (up to 4000 entries, newest kept) and survive restarts. To fix a wrong mark or replay an arc, on the One Pace Details page press **X** (or the **Mark episode watched / unwatched** button) to toggle the selected episode, or **Y** (or the **Mark arc watched / unwatched** button) to mark every episode of the current arc watched, or — when the arc is finished — to unwatch the whole arc (all finished marks of the arc removed). Marking an episode or arc watched or unwatched also removes any saved resume point for those episodes: unwatched episodes start from the beginning and watched ones leave Continue Watching. Changes are saved at once and the Watch Guide marks refresh.
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
 - **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **A** opens the selected arc in One Pace, **B** goes back, touch scrolls and selects rows (tap the selected row again to open it), and tapping the top card jumps back to the first arc. Arc progress marks come from the finished-episode store of every One Pace title you have finished episodes in (One Pace, Muhn Pace, Onigashima Paced, ...); the episode lists of those titles load in the background when the guide opens. An arc whose One Pace episodes are all finished shows a green tick and a **Finished** tag, and an arc with some finished episodes shows an amber **In progress X/Y** tag (finished of total One Pace episodes). When several titles have progress for the same arc, a finished arc beats an in-progress one; between two in-progress arcs the title with the higher finished share wins, then more finished episodes, and ties go to the main One Pace title. **A** on an arc that One Pace covers (or is still releasing) opens the One Pace title that has your progress for that arc (the main One Pace title when no title has progress there): its Details page opens with that arc as the selected season (the season selector shows the arc and the episode list shows its episodes); **A** on an arc One Pace has not covered yet (Elbaph) shows a notice. When the episode lists of a title cannot be loaded (for example offline), the guide still works with the marks of the titles that loaded, and the progress tags stay hidden when none loaded. The guide table itself is offline data (it needs no network) and the guide is only in `vidiio-anime.nro`.
-- **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo.
+- **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo. The icon has black rounded corners in the same style as the main Vidiio icon (`switch/icon.jpg`); the old white corners are gone.
 - **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 5` (the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top), and AniList detail loads log `anime: detail ready: ... | stream match: off (anime sources only)`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`.
@@ -221,6 +228,17 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio-anime.log`. Each line looks
 11. **Main NRO**: `vidiio.nro` still opens with the bottom nav, the Movies / TV Shows /
     Anime tabs and the movie / TV add-ons (`app: addons loaded: 16 of 16`,
     `app: addons ready: 17 (AniList Anime catalogue add-on is built in)`).
+12. **Torrents** (both NROs): play a torrent source. At start the log shows
+    `main: socketInitialize: ok (pool 13952 KB, sessions 16, sb_efficiency 8)`. While a
+    torrent loads it shows `torrent: local server listening on 127.0.0.1:18765`,
+    `torrent: starting announcer for N trackers`, `torrent: tracker <host> -> ...`,
+    `torrent: peer ready <ip>:<port> (...)`, `torrent: metadata ok: <name>, ... bytes, N
+    files`, `torrent: streaming file N: ...` and `torrent: playing
+    http://127.0.0.1:18765/stream | <name> | N MB`, then `player: first video frame
+    rendered: ...`. The `torrent: phase: ... (peers N, ...)` line (every 15 s) shows
+    progress. `socketInitialize: failed`, `socket() failed (errno ...)`, `local server
+    could not listen`, `torrent: no peers` or `torrent: tracker <host> -> ...` error
+    lines mean the pool, the port or the trackers are still a problem.
 
 ## Controls
 
@@ -429,7 +447,8 @@ links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, s
 add-on labels, arc names from season names and from video id prefixes, episode meta, stream
 video ids) and its bundle, the anime-only add-on list (the two One Pace add-ons and the subtitle add-ons; no movie / TV add-ons), the colour themes (table, standard count, lookup, settings file
 and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, unmarking an episode and a whole arc, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc, arc name matching, finished / in progress arc states, and merged marks across several One Pace titles with the title to open for each arc), and the torrent
-core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
+core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer bitfields,
+trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 ## Limitations
@@ -444,7 +463,7 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 - Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers (no DHT, no uTP). Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
   not accept it; incoming encrypted connections are not accepted. The cache is in
-  RAM (64 MB, or four pieces when pieces are larger); seeking far outside the downloaded
+  RAM (32 MB, or three pieces when pieces are larger); seeking far outside the downloaded
   range waits for new pieces.
 - For multi-file torrents the file picker opens once the metadata arrives, and it can be
   opened again while playing with **ZR** or the **Files** button. The addon's file index

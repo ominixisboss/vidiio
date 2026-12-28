@@ -7,8 +7,9 @@
 namespace vidiio {
 
 // Rounded corner radius of the icon artwork as a fraction of its side (measured on
-// icon_anime.jpg: the white corner arcs end about 16 % of the side from each corner).
-// The app masks the emblem with this radius so the artwork's white corners are cut away.
+// icon_anime.jpg: the rounded art corners end about 18 % of the side from each corner).
+// icon_anime.jpg has black corners (same style as icon.jpg); the app masks the emblem with
+// this radius so its corners stay rounded on the boot screen and in the header.
 constexpr float kAnimeLogoCorner = 0.18f;
 
 // JPEG bytes of switch/icon_anime.jpg (256x256), or nullptr (and size 0) in an NRO build

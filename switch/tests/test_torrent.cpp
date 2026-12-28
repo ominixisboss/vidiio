@@ -1570,6 +1570,46 @@ static void testMseFailures() {
     }
 }
 
+static std::string bytes2(unsigned char a, unsigned char b) {
+    std::string s;
+    s.push_back(static_cast<char>(a));
+    s.push_back(static_cast<char>(b));
+    return s;
+}
+
+static void testBitfield() {
+    const std::string empty;
+    const std::string b80(1, static_cast<char>(0x80));
+    const std::string b01(1, static_cast<char>(0x01));
+    const std::string b00(1, static_cast<char>(0x00));
+    const std::string bff(1, static_cast<char>(0xFF));
+
+    // Peer bitfield: piece i is bit (0x80 >> (i % 8)) of byte i / 8.
+    CHECK(!bitfieldHasPiece(empty, 0));
+    CHECK(!bitfieldHasPiece(b00, 0));
+    CHECK(bitfieldHasPiece(b80, 0));
+    CHECK(!bitfieldHasPiece(b80, 1));
+    CHECK(bitfieldHasPiece(b01, 7));
+    CHECK(!bitfieldHasPiece(b01, 6));
+    CHECK(!bitfieldHasPiece(b80, 8));  // second byte missing
+    CHECK(!bitfieldHasPiece(b80, -1));
+    CHECK(bitfieldHasPiece(bytes2(0xFF, 0x40), 9));
+    CHECK(!bitfieldHasPiece(bytes2(0xFF, 0x40), 8));
+    CHECK(!bitfieldHasPiece(bytes2(0xFF, 0x40), 10));
+
+    // A seed has every piece; the spare bits after the last piece do not matter.
+    CHECK(!bitfieldHasAll(empty, 0));
+    CHECK(!bitfieldHasAll(empty, 1));
+    CHECK(!bitfieldHasAll(b80, 2));  // too short for 2 pieces
+    CHECK(!bitfieldHasAll(bff, 9));  // too short for 9 pieces
+    CHECK(bitfieldHasAll(bff, 8));
+    CHECK(bitfieldHasAll(bytes2(0xFF, 0x80), 9));
+    CHECK(bitfieldHasAll(bytes2(0xFF, 0xFF), 9));
+    CHECK(!bitfieldHasAll(bytes2(0xFF, 0x7F), 9));
+    CHECK(!bitfieldHasAll(bytes2(0xFE, 0x80), 9));
+    CHECK(!bitfieldHasAll(bytes2(0xFF, 0x80), 10));
+}
+
 int main() {
     testBencode();
     testTorrentFile();
@@ -1580,6 +1620,7 @@ int main() {
     testHttpHelpers();
     testBep9();
     testPeerWire();
+    testBitfield();
     testPlanStreamPieces();
     testMsePrimitives();
     testMseHandshake();
