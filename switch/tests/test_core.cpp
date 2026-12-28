@@ -12,6 +12,7 @@
 #include "core/cinemeta.h"
 #include "core/framestats.h"
 #include "core/log.h"
+#include "core/nami.h"
 #include "core/onepace.h"
 #include "core/strutil.h"
 #include "core/verifier.h"
@@ -1344,6 +1345,187 @@ static void testSourcePages() {
     CHECK_EQ_INT(page, 0);
 }
 
+static void testNami() {
+    std::printf("[test] nami catalogs\n");
+
+    // The manifest URL is the bundled add-on URL the app is built with.
+    CHECK_EQ_STR(namiManifestUrl(),
+                 "https://nami-catalogs.onrender.com/"
+                 "eyJ2IjoyLCJsIjoiZW5nbGlzaCIsIm4iOjAsInAiOiJraXRzdSIsImMiOlsia2l0c3UtdHJlbmRpbmciLCJraXRzdS1wb3B1bGFyIiwia2l0c3UtdG9wIiwia2l0c3Utc2Vhc29uIiwia2l0c3UtdXBjb21pbmciLCJraXRzdS1tb3ZpZXMiLCJhbmltZS1wb3B1bGFyIiwiYW5pbWUtc2Vhc29uIiwiYW5pbWUtdHJlbmRpbmciLCJhbmltZS10b3AiLCJhbmltZS1tb3ZpZXMiXX0/"
+                 "manifest.json");
+    CHECK_EQ_STR(namiBaseUrl() + "manifest.json", namiManifestUrl());
+
+    AddonManifest m = namiAddonManifest();
+    CHECK_EQ_STR(m.id, "community.nami.catalogs");
+    CHECK_EQ_STR(m.name, "Nami Catalogs");
+    CHECK_EQ_STR(m.version, "1.8.0");
+    CHECK_EQ_STR(m.baseUrl, namiBaseUrl());
+    CHECK(m.hasResource("catalog"));
+    CHECK(m.hasResource("meta"));
+    CHECK(!m.hasResource("stream"));  // no streams: playback goes through the stream add-ons
+    CHECK(m.hasType("series"));
+    CHECK(m.hasType("movie"));
+    CHECK(m.hasType("anime"));
+    CHECK(isNamiAddonId(m.id));
+    CHECK(isNamiAddonId("community.nami.catalogs"));
+    CHECK(!isNamiAddonId("community.anilist"));
+    CHECK(!isNamiAddonId(""));
+
+    const std::vector<NamiCatalog>& cats = namiCatalogs();
+    CHECK_EQ_INT(cats.size(), 11);
+    if (cats.size() == 11) {
+        CHECK_EQ_STR(cats[0].label, "Kitsu Trending");
+        CHECK_EQ_STR(cats[0].type, "series");
+        CHECK_EQ_STR(cats[0].id, "kitsu-trending");
+        CHECK_EQ_STR(cats[5].label, "Kitsu Movies");
+        CHECK_EQ_STR(cats[5].type, "movie");
+        CHECK_EQ_STR(cats[5].id, "kitsu-movies");
+        CHECK_EQ_STR(cats[6].label, "Nami Popular");
+        CHECK_EQ_STR(cats[6].type, "anime");
+        CHECK_EQ_STR(cats[6].id, "anime-popular");
+        CHECK_EQ_STR(cats[10].label, "Nami Movies");
+        CHECK_EQ_STR(cats[10].type, "anime");
+        CHECK_EQ_STR(cats[10].id, "anime-movies");
+        for (size_t i = 0; i < cats.size(); ++i) {
+            CHECK(!cats[i].label.empty());
+            CHECK(!cats[i].type.empty());
+            CHECK(!cats[i].id.empty());
+            for (size_t j = i + 1; j < cats.size(); ++j) CHECK(cats[i].label != cats[j].label);
+        }
+    }
+
+    // Catalogue parse: series and film entries, bad entries dropped.
+    const std::string catJson = R"JSON({"metas":[
+      {"id":"kitsu:7442","type":"series","name":"Attack on Titan","poster":"https://x/p.jpg","background":"https://x/b.jpg","description":"<p>Titans &amp; walls.</p>\n\nHumans fight.","releaseInfo":"2013","imdbRating":"8.4","genres":["Action","Drama"]},
+      {"id":"kitsu:11614","type":"movie","name":"Your Name.","poster":"https://x/y.jpg","description":"Comet.","releaseInfo":"2016","imdbRating":8.3},
+      {"id":"","type":"series","name":"No id"},
+      {"id":"kitsu:9","type":"series","name":""},
+      "not an object"
+    ]})JSON";
+    std::vector<NamiItem> items = parseNamiCatalog(catJson);
+    CHECK_EQ_INT(items.size(), 2);
+    if (items.size() == 2) {
+        CHECK_EQ_STR(items[0].id, "kitsu:7442");
+        CHECK(!items[0].isMovie);
+        CHECK_EQ_STR(items[0].name, "Attack on Titan");
+        CHECK_EQ_STR(items[0].poster, "https://x/p.jpg");
+        CHECK_EQ_STR(items[0].background, "https://x/b.jpg");
+        CHECK_EQ_STR(items[0].description, "Titans &amp; walls. Humans fight.");
+        CHECK_EQ_INT(items[0].year, 2013);
+        CHECK(items[0].rating > 8.39 && items[0].rating < 8.41);
+        CHECK_EQ_STR(items[0].genres, "Action, Drama");
+        CHECK(items[1].isMovie);
+        CHECK_EQ_STR(items[1].name, "Your Name.");
+        CHECK_EQ_INT(items[1].year, 2016);
+        CHECK(items[1].rating > 8.29 && items[1].rating < 8.31);
+    }
+    CHECK(parseNamiCatalog("not json").empty());
+    CHECK(parseNamiCatalog("{}").empty());
+    CHECK(parseNamiCatalog("{\"metas\":{}}").empty());
+
+    // Link URL parsers.
+    CHECK_EQ_INT(namiAnilistIdFromUrl("https://anilist.co/anime/16498"), 16498);
+    CHECK_EQ_INT(namiAnilistIdFromUrl("https://anilist.co/anime/16498/"), 16498);
+    CHECK_EQ_INT(namiAnilistIdFromUrl("https://anilist.co/anime/21459?x=1"), 21459);
+    CHECK_EQ_INT(namiAnilistIdFromUrl("https://kitsu.app/anime/attack-on-titan"), 0);
+    CHECK_EQ_INT(namiAnilistIdFromUrl(""), 0);
+    CHECK_EQ_INT(namiAnilistIdFromUrl("https://anilist.co/anime/"), 0);
+    CHECK_EQ_INT(namiMalIdFromUrl("https://myanimelist.net/anime/16498"), 16498);
+    CHECK_EQ_INT(namiMalIdFromUrl("https://myanimelist.net/anime/32281/"), 32281);
+    CHECK_EQ_INT(namiMalIdFromUrl("https://anilist.co/anime/16498"), 0);
+    CHECK_EQ_STR(namiImdbIdFromUrl("https://www.imdb.com/title/tt2560140/"), "tt2560140");
+    CHECK_EQ_STR(namiImdbIdFromUrl("http://imdb.com/title/tt5311514"), "tt5311514");
+    CHECK_EQ_STR(namiImdbIdFromUrl("https://www.imdb.com/title/tt2560140/?ref_=x"), "tt2560140");
+    CHECK_EQ_STR(namiImdbIdFromUrl("https://www.imdb.com/title/"), "");
+    CHECK_EQ_STR(namiImdbIdFromUrl("https://www.imdb.com/name/nm0001/"), "");
+    CHECK_EQ_STR(namiImdbIdFromUrl("https://www.imdb.com/title/tt12/"), "");  // too short for a title id
+
+    // Meta parse: links resolve the AniList, MAL and IMDb ids; videos give the episodes.
+    const std::string metaJson = R"JSON({"meta":{
+      "id":"kitsu:7442","type":"series","name":"Attack on Titan","poster":"https://k/p.jpg","background":"https://k/b.jpg",
+      "description":"Humans fight titans.","releaseInfo":"2013","imdbRating":"8.4",
+      "links":[{"name":"Kitsu","category":"Source","url":"https://kitsu.app/anime/attack-on-titan"},
+               {"name":"AniList","category":"Source","url":"https://anilist.co/anime/16498"},
+               {"name":"MyAnimeList","category":"Source","url":"https://myanimelist.net/anime/16498"},
+               {"name":"IMDb","category":"Source","url":"https://www.imdb.com/title/tt2560140/"}],
+      "videos":[{"id":"kitsu:7442:1","title":"To You, in 2000 Years","season":1,"episode":1},
+                {"id":"kitsu:7442:2","title":"That Day","season":1,"episode":2},
+                {"id":"","title":"No id","season":1,"episode":3}]
+    }})JSON";
+    NamiMeta meta;
+    CHECK(parseNamiMeta(metaJson, meta));
+    CHECK(meta.valid);
+    CHECK_EQ_STR(meta.id, "kitsu:7442");
+    CHECK(!meta.isMovie);
+    CHECK_EQ_STR(meta.name, "Attack on Titan");
+    CHECK_EQ_STR(meta.poster, "https://k/p.jpg");
+    CHECK_EQ_STR(meta.description, "Humans fight titans.");
+    CHECK_EQ_INT(meta.year, 2013);
+    CHECK(meta.rating > 8.39 && meta.rating < 8.41);
+    CHECK_EQ_INT(meta.anilistId, 16498);
+    CHECK_EQ_INT(meta.malId, 16498);
+    CHECK_EQ_STR(meta.imdbId, "tt2560140");
+    CHECK_EQ_INT(meta.links.size(), 4);
+    CHECK_EQ_INT(meta.videos.size(), 2);
+    if (meta.videos.size() == 2) {
+        CHECK_EQ_STR(meta.videos[0].id, "kitsu:7442:1");
+        CHECK_EQ_STR(meta.videos[0].title, "To You, in 2000 Years");
+        CHECK_EQ_INT(meta.videos[0].season, 1);
+        CHECK_EQ_INT(meta.videos[0].episode, 1);
+        CHECK_EQ_INT(meta.videos[1].episode, 2);
+    }
+
+    // Film meta (no videos); releaseInfo range; missing links leave ids empty.
+    NamiMeta film;
+    CHECK(parseNamiMeta(
+        R"({"meta":{"id":"kitsu:11614","type":"movie","name":"Your Name.","releaseInfo":"2016","links":[{"name":"IMDb","url":"https://www.imdb.com/title/tt5311514/"}]}})",
+        film));
+    CHECK(film.valid);
+    CHECK(film.isMovie);
+    CHECK(film.videos.empty());
+    CHECK_EQ_INT(film.anilistId, 0);
+    CHECK_EQ_STR(film.imdbId, "tt5311514");
+    NamiMeta range;
+    CHECK(parseNamiMeta(
+        R"({"meta":{"id":"kitsu:42765","type":"series","name":"JUJUTSU KAISEN","releaseInfo":"2020-2021"}})",
+        range));
+    CHECK_EQ_INT(range.year, 2020);
+    CHECK_EQ_INT(range.anilistId, 0);
+    CHECK_EQ_STR(range.imdbId, "");
+    NamiMeta bad;
+    bad.valid = true;
+    CHECK(!parseNamiMeta("not json", bad));
+    CHECK(!bad.valid);
+    CHECK(!parseNamiMeta("{\"meta\":{}}", bad));
+    CHECK(!parseNamiMeta("{\"metas\":[]}", bad));
+
+    // fetchNamiCatalog / fetchNamiMeta: exact request URLs, movie and series meta paths.
+    MockHttpClient http;
+    const std::string catUrl = namiBaseUrl() + "catalog/series/kitsu-trending.json";
+    http.onGet(catUrl, jsonResponse(catJson));
+    std::vector<NamiItem> fetched = fetchNamiCatalog(http, cats[0]);
+    CHECK_EQ_INT(fetched.size(), 2);
+    CHECK_EQ_INT(http.getCount(catUrl), 1);
+
+    const std::string metaUrl = namiBaseUrl() + "meta/series/kitsu:7442.json";
+    http.onGet(metaUrl, jsonResponse(metaJson));
+    NamiMeta fetchedMeta = fetchNamiMeta(http, "kitsu:7442", false);
+    CHECK(fetchedMeta.valid);
+    CHECK_EQ_STR(fetchedMeta.imdbId, "tt2560140");
+    CHECK_EQ_INT(http.getCount(metaUrl), 1);
+    const std::string movieMetaUrl = namiBaseUrl() + "meta/movie/kitsu:11614.json";
+    http.onGet(movieMetaUrl, jsonResponse(R"({"meta":{"id":"kitsu:11614","type":"movie","name":"Your Name."}})"));
+    NamiMeta movieMeta = fetchNamiMeta(http, "kitsu:11614", true);
+    CHECK(movieMeta.valid);
+    CHECK(movieMeta.isMovie);
+    CHECK_EQ_INT(http.getCount(movieMetaUrl), 1);
+
+    // Failed request (no route) is empty / invalid and never throws.
+    const NamiCatalog missing{"Missing", "series", "nope"};
+    CHECK(fetchNamiCatalog(http, missing).empty());
+    CHECK(!fetchNamiMeta(http, "kitsu:404", false).valid);
+}
+
 int main() {
     testManifest();
     testBuiltinUrls();
@@ -1358,6 +1540,7 @@ int main() {
     testSourcePages();
     testCinemeta();
     testOnePace();
+    testNami();
     testVerifierRules();
     testSortSources();
     testVerifySources();

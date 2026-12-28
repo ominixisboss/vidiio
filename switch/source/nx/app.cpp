@@ -22,6 +22,7 @@
 #include "core/favorites.h"
 #include "core/framestats.h"
 #include "core/log.h"
+#include "core/nami.h"
 #include "core/onepace.h"
 #include "core/progress.h"
 #include "core/strutil.h"
@@ -259,12 +260,14 @@ const BrowseTab kSeriesTabs[] = {
 };
 constexpr int kSeriesTabCount = static_cast<int>(sizeof(kSeriesTabs) / sizeof(kSeriesTabs[0]));
 
-// Anime section tabs: the One Pace section first, then AniList sections and popular genres.
+// Anime section tabs: the One Pace section first, then AniList sections, popular genres and
+// the catalogues of the Nami Catalogs add-on.
 struct AnimeTab {
-    const char* label;
+    const char* label;     // nullptr for a Nami tab: its Nami catalogue label is used
     AnimeSection section;  // used when genre is null
     const char* genre;     // non-null: fetchAnimeGenre
     bool onePace = false;  // One Pace: catalogues of the two bundled One Pace addons
+    int namiIndex = -1;    // >= 0: index into namiCatalogs()
 };
 
 const AnimeTab kAnimeTabs[] = {
@@ -275,10 +278,28 @@ const AnimeTab kAnimeTabs[] = {
     {"Action", AnimeSection::Trending, "Action"},       {"Romance", AnimeSection::Trending, "Romance"},
     {"Comedy", AnimeSection::Trending, "Comedy"},      {"Fantasy", AnimeSection::Trending, "Fantasy"},
     {"Drama", AnimeSection::Trending, "Drama"},        {"Sci-Fi", AnimeSection::Trending, "Sci-Fi"},
+    // Nami Catalogs (built-in anime catalogue add-on): its catalogues follow the AniList tabs.
+    {nullptr, AnimeSection::Trending, nullptr, false, 0},  {nullptr, AnimeSection::Trending, nullptr, false, 1},
+    {nullptr, AnimeSection::Trending, nullptr, false, 2},  {nullptr, AnimeSection::Trending, nullptr, false, 3},
+    {nullptr, AnimeSection::Trending, nullptr, false, 4},  {nullptr, AnimeSection::Trending, nullptr, false, 5},
+    {nullptr, AnimeSection::Trending, nullptr, false, 6},  {nullptr, AnimeSection::Trending, nullptr, false, 7},
+    {nullptr, AnimeSection::Trending, nullptr, false, 8},  {nullptr, AnimeSection::Trending, nullptr, false, 9},
+    {nullptr, AnimeSection::Trending, nullptr, false, 10},
 };
 constexpr int kAnimeTabCount = static_cast<int>(sizeof(kAnimeTabs) / sizeof(kAnimeTabs[0]));
+constexpr int kAnimeMaxTabs = 32;     // size of the animeStates tab cache
 constexpr int kAnimeOnePaceTab = 0;   // the One Pace section leads the Anime screen
 constexpr int kAnimeTrendingTab = 1;  // AniList Trending: also the Home "Trending Anime" shelf
+
+// Label of one Anime tab: the Nami catalogue label for Nami tabs, the table label otherwise.
+std::string animeTabLabel(int tab) {
+    if (tab < 0 || tab >= kAnimeTabCount) return std::string();
+    const int nami = kAnimeTabs[tab].namiIndex;
+    if (nami >= 0 && nami < static_cast<int>(namiCatalogs().size())) {
+        return namiCatalogs()[static_cast<size_t>(nami)].label;
+    }
+    return kAnimeTabs[tab].label ? kAnimeTabs[tab].label : std::string();
+}
 
 #ifdef VIDIIO_ANIME_EDITION
 constexpr int kSearchFilterCount = 3;
@@ -397,6 +418,15 @@ struct AnimeMatchApplyState {
     int openedSeason = 1;
     bool merged = false;  // true when fullList rows carry Cinemeta season/episode numbers
     std::string error;
+};
+
+// Nami Catalogs title open: the Nami meta fetch that resolves the AniList id and the IMDb
+// id of a catalogue item runs in the background; the main loop opens the details page.
+struct NamiOpenState {
+    std::mutex m;
+    bool done = false;
+    bool ok = false;
+    AnimeItem anime;  // resolved AniList item (imdbId filled when the Nami meta has one)
 };
 
 struct DetailState {
@@ -639,6 +669,21 @@ MediaItem animeAsRow(const AnimeItem& a) {
     return it;
 }
 
+// Nami Catalogs title as an AnimeItem row: namiId marks it for the Nami meta lookup that
+// resolves its AniList id (and exact IMDb id) when the title opens.
+AnimeItem namiAsAnimeRow(const NamiItem& n) {
+    AnimeItem a;
+    a.title = n.name;
+    a.poster = n.poster;
+    a.description = n.description;
+    a.year = n.year;
+    a.score = n.rating;
+    a.isMovie = n.isMovie;
+    a.format = n.isMovie ? "MOVIE" : "TV";
+    a.namiId = n.id;
+    return a;
+}
+
 // Card title: One Pace catalogue cards carry a " - <source>" suffix; the card title drops
 // it (the Details header does the same).
 std::string cardTitle(const MediaItem& it) {
@@ -796,7 +841,7 @@ struct App::Impl {
     int browseScroll[2] = {0, 0};  // top visible grid row
     float browseScrollAnim[2] = {0.0f, 0.0f};  // eased grid scroll (fractional rows)
     bool browseChipFocus[2] = {false, false};
-    std::shared_ptr<AnimeState> animeStates[16];
+    std::shared_ptr<AnimeState> animeStates[kAnimeMaxTabs];
     int animeTab = 0;
     int animeSel = 0;
     int animeScroll = 0;
@@ -804,6 +849,8 @@ struct App::Impl {
     bool animeChipFocus = false;
     // One Pace section (Anime tab 0): titles from the two bundled One Pace addons.
     std::shared_ptr<OnePaceCatalogState> onePaceCatalog;
+    // Nami Catalogs: the title being resolved from a catalogue tap.
+    std::shared_ptr<NamiOpenState> namiOpen;
 
     // Home shelves, in Android order: 0 hero, 1 Continue Watching, 2 Popular Movies,
     // 3 Popular TV Shows, 4 Trending Anime, 5 My List.
@@ -1035,9 +1082,12 @@ struct App::Impl {
     void enterSection(int idx);
     void openSearchKeyboard();
     bool anilistAddonEnabled() const;
+    bool namiAddonEnabled() const;
     void toggleAddon(int index);
     void handleSearchResult(const SearchResult& r);
     void openAnime(const AnimeItem& item);
+    void openNamiAnime(const AnimeItem& item);
+    void applyNamiOpenResult();
     void openAnimeById(int anilistId, const std::string& title, const std::string& poster);
     void startAnimeDetail(const AnimeItem& item);
     AnimeItem animeDetailItem() const;
@@ -1419,9 +1469,38 @@ bool App::Impl::browseReady(int kind, int tab) const {
 }
 
 void App::Impl::startAnime(int tab) {
-    if (tab < 0 || tab >= kAnimeTabCount || tab >= 16) return;
+    if (tab < 0 || tab >= kAnimeTabCount || tab >= kAnimeMaxTabs) return;
     if (kAnimeTabs[tab].onePace) {
         startOnePaceCatalog();
+        return;
+    }
+    const AnimeTab& spec = kAnimeTabs[tab];
+    if (spec.namiIndex >= 0) {
+        // Nami Catalogs tab: one of the add-on's catalogues (Kitsu-based lists).
+        if (!namiAddonEnabled()) return;  // renderAnime shows the "add-on is off" notice
+        if (spec.namiIndex >= static_cast<int>(namiCatalogs().size())) return;
+        std::shared_ptr<AnimeState> state = std::make_shared<AnimeState>();
+        animeStates[tab] = state;
+        animeSel = 0;
+        animeScroll = 0;
+        const NamiCatalog catalog = namiCatalogs()[static_cast<size_t>(spec.namiIndex)];
+        const std::string label = catalog.label;
+        launch([this, state, catalog, label]() {
+            std::vector<NamiItem> found = fetchNamiCatalog(http, catalog);
+            std::vector<AnimeItem> items;
+            items.reserve(found.size());
+            for (const NamiItem& n : found) items.push_back(namiAsAnimeRow(n));
+            const size_t count = items.size();
+            std::lock_guard<std::mutex> lk(state->m);
+            state->items = std::move(items);
+            if (state->items.empty()) {
+                state->error = "Could not load anime. Check the connection and try again.";
+                applog::warn("nami", "catalogue \"" + label + "\" failed: no items");
+            } else {
+                applog::info("nami", "catalogue \"" + label + "\": " + std::to_string(count) + " items");
+            }
+            state->loading = false;
+        });
         return;
     }
     if (!anilistAddonEnabled()) return;  // renderAnime shows the "add-on is off" notice
@@ -1429,8 +1508,7 @@ void App::Impl::startAnime(int tab) {
     animeStates[tab] = state;
     animeSel = 0;
     animeScroll = 0;
-    const AnimeTab& spec = kAnimeTabs[tab];
-    const std::string label = spec.label;
+    const std::string label = animeTabLabel(tab);
     const AnimeSection section = spec.section;
     const std::string genre = spec.genre ? spec.genre : "";
     launch([this, state, section, genre, label]() {
@@ -1450,7 +1528,7 @@ void App::Impl::startAnime(int tab) {
 }
 
 bool App::Impl::animeReady(int tab) const {
-    if (tab < 0 || tab >= kAnimeTabCount || tab >= 16) return false;
+    if (tab < 0 || tab >= kAnimeTabCount || tab >= kAnimeMaxTabs) return false;
     if (kAnimeTabs[tab].onePace) return onePaceCatalog != nullptr;
     return animeStates[tab] != nullptr;
 }
@@ -1653,6 +1731,13 @@ bool App::Impl::anilistAddonEnabled() const {
     return true;  // not listed yet (boot): let the Anime tab start loading
 }
 
+bool App::Impl::namiAddonEnabled() const {
+    for (const AddonEntry& e : addons) {
+        if (isNamiAddonId(e.manifest.id)) return e.enabled;
+    }
+    return true;  // not listed yet (boot): let the Nami tabs start loading
+}
+
 void App::Impl::toggleAddon(int index) {
     if (index < 0 || index >= static_cast<int>(addons.size())) return;
     AddonEntry& e = addons[static_cast<size_t>(index)];
@@ -1662,6 +1747,11 @@ void App::Impl::toggleAddon(int index) {
         // Catalogue lists belong to the add-on: drop them so the next visit reloads or shows
         // the "add-on is off" notice.
         for (auto& st : animeStates) st.reset();
+    } else if (isNamiAddonId(e.manifest.id)) {
+        // Nami tabs only: the AniList lists stay.
+        for (int i = 0; i < kAnimeTabCount; ++i) {
+            if (kAnimeTabs[i].namiIndex >= 0) animeStates[i].reset();
+        }
     }
 }
 
@@ -1674,6 +1764,10 @@ void App::Impl::handleSearchResult(const SearchResult& r) {
 }
 
 void App::Impl::openAnime(const AnimeItem& item) {
+    if (!item.namiId.empty()) {
+        openNamiAnime(item);  // Nami Catalogs item: resolve the AniList id from its Nami meta first
+        return;
+    }
     if (item.id <= 0) return;
     if (!anilistAddonEnabled()) {
         hudNotice = "The AniList add-on is off. Turn it on in Library > Add-ons.";
@@ -1709,6 +1803,104 @@ void App::Impl::openAnime(const AnimeItem& item) {
     animeMatchState = std::make_shared<AnimeMatchState>();
     screen = Screen::Detail;
     startAnimeDetail(item);
+}
+
+// Nami Catalogs title: the add-on meta gives the AniList id (details page, episodes and
+// official links) and the exact IMDb id (stream match). The meta fetch runs in the
+// background; applyNamiOpenResult opens the details page on the UI thread.
+void App::Impl::openNamiAnime(const AnimeItem& item) {
+    if (item.namiId.empty()) return;
+    if (!namiAddonEnabled()) {
+        hudNotice = "The Nami Catalogs add-on is off. Turn it on in Library > Add-ons.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    if (namiOpen) {
+        bool waiting = false;
+        {
+            std::lock_guard<std::mutex> lk(namiOpen->m);
+            waiting = !namiOpen->done;
+        }
+        if (waiting) return;  // one title opening at a time
+    }
+    std::shared_ptr<NamiOpenState> state = std::make_shared<NamiOpenState>();
+    namiOpen = state;
+    const std::string namiId = item.namiId;
+    const bool wantMovie = item.isMovie;
+    const std::string listTitle = animeTitle(item);
+    applog::info("nami", "open detail: \"" + listTitle + "\" (" + namiId + ")");
+    hudNotice = "Opening title...";
+    hudNoticeTimer = 3.0f;
+    launch([this, state, item, namiId, wantMovie, listTitle]() {
+        const NamiMeta meta = fetchNamiMeta(http, namiId, wantMovie);
+        // The meta links carry the AniList id; without one (meta failed or no link) the
+        // AniList search supplies it by title.
+        int anilistId = meta.valid ? meta.anilistId : 0;
+        if (anilistId <= 0) {
+            const std::string title = meta.valid && !meta.name.empty() ? meta.name : listTitle;
+            const int year = meta.valid && meta.year > 0 ? meta.year : item.year;
+            const std::vector<std::string> queries{title};
+            const std::vector<AnimeItem> hits = searchAnime(http, title, 10);
+            int bestScore = 0;
+            for (const AnimeItem& h : hits) {
+                if (h.id <= 0) continue;
+                int score = animeMatchScore(h.title, h.year, queries, year);
+                if (h.isMovie != wantMovie) score -= 40;  // the catalogue says film or series
+                if (score > bestScore) {
+                    bestScore = score;
+                    anilistId = h.id;
+                }
+            }
+            if (bestScore < 55) anilistId = 0;
+        }
+        AnimeItem resolved;
+        if (anilistId > 0) {
+            resolved.id = anilistId;
+            resolved.title = meta.valid && !meta.name.empty() ? meta.name : listTitle;
+            resolved.poster = meta.valid && !meta.poster.empty() ? meta.poster : item.poster;
+            resolved.banner = meta.valid ? meta.background : std::string();
+            resolved.description = meta.valid ? meta.description : item.description;
+            resolved.year = meta.valid && meta.year > 0 ? meta.year : item.year;
+            resolved.score = meta.valid && meta.rating > 0.0 ? meta.rating : item.score;
+            resolved.isMovie = wantMovie;
+            resolved.format = wantMovie ? "MOVIE" : "TV";
+            resolved.imdbId = meta.valid ? meta.imdbId : std::string();
+        }
+        {
+            std::lock_guard<std::mutex> lk(state->m);
+            state->ok = anilistId > 0;
+            state->anime = std::move(resolved);
+            state->done = true;
+        }
+        if (anilistId > 0) {
+            applog::info("nami", "resolved " + namiId + " -> AniList " + std::to_string(anilistId) +
+                                     (meta.valid && !meta.imdbId.empty() ? " | imdb=" + meta.imdbId : ""));
+        } else {
+            applog::warn("nami", "open failed: no AniList id for " + namiId);
+        }
+    });
+}
+
+void App::Impl::applyNamiOpenResult() {
+    std::shared_ptr<NamiOpenState> st = namiOpen;
+    if (!st) return;
+    bool done = false, ok = false;
+    AnimeItem anime;
+    {
+        std::lock_guard<std::mutex> lk(st->m);
+        done = st->done;
+        if (!done) return;
+        ok = st->ok;
+        anime = st->anime;
+    }
+    namiOpen.reset();
+    if (!ok || anime.id <= 0) {
+        hudNotice = "Could not open this title. Check the connection and try again.";
+        hudNoticeTimer = 3.5f;
+        return;
+    }
+    if (screen != Screen::Anime) return;  // the viewer left the list while it loaded
+    openAnime(anime);
 }
 
 void App::Impl::openAnimeById(int anilistId, const std::string& title, const std::string& poster) {
@@ -1761,7 +1953,17 @@ void App::Impl::startAnimeDetail(const AnimeItem& item) {
             ok = true;
             applog::info("anime", "stream match from saved choice: " + resolved.type + " " + resolved.id);
         } else {
-            ok = resolveAnime(http, media, resolved);
+            if (!item.imdbId.empty()) {
+                // Nami Catalogs meta link: the exact IMDb id, so no title search is needed.
+                resolved.id = item.imdbId;
+                resolved.type = media.isMovie ? "movie" : "series";
+                resolved.name = animeTitle(media);
+                resolved.poster = media.poster;
+                ok = true;
+                applog::info("anime", "stream match from Nami: " + resolved.type + " " + resolved.id);
+            } else {
+                ok = resolveAnime(http, media, resolved);
+            }
             if (!ok || resolved.id.empty() || resolved.type.empty()) {
                 // Cinemeta search found no match: ask TMDB for the IMDb id, which the Cinemeta
                 // episode list and the stream add-ons still use.
@@ -2954,7 +3156,7 @@ void App::Impl::handleTap(float tx, float ty) {
                         picked = st->items[static_cast<size_t>(t.a)];
                     }
                 }
-                if (picked.id > 0) {
+                if (picked.id > 0 || !picked.namiId.empty()) {
                     animeSel = t.a;
                     openAnime(picked);
                 }
@@ -4560,6 +4762,7 @@ void App::Impl::update(float dt) {
     reapTasks();
     syncSourceEpisodes();
     applyAnimeMatchResult();
+    applyNamiOpenResult();
 
     // Touch: run the pending tap on the targets drawn last frame, then any drag steps.
     if (tapPending) {
@@ -4770,6 +4973,12 @@ void App::Impl::update(float dt) {
                     builtin.manifest = anilistAddonManifest();
                     builtin.enabled = true;
                     addons.push_back(builtin);
+                    // Nami Catalogs: the anime catalogue add-on (catalogues plus meta links),
+                    // bundled in memory so its server cold start never hides it from Add-ons.
+                    AddonEntry nami;
+                    nami.manifest = namiAddonManifest();
+                    nami.enabled = true;
+                    addons.push_back(nami);
                     std::lock_guard<std::mutex> lk(manifestsState->m);
                     for (const AddonManifest& m : manifestsState->manifests) {
                         AddonEntry e;
@@ -4778,7 +4987,7 @@ void App::Impl::update(float dt) {
                         addons.push_back(e);
                     }
                     applog::info("app", "addons ready: " + std::to_string(addons.size()) +
-                                            " (AniList Anime catalogue add-on is built in)");
+                                            " (AniList Anime and Nami Catalogs add-ons are built in)");
                 }
                 manifestsState.reset();
 #ifdef VIDIIO_ANIME_EDITION
@@ -4933,18 +5142,19 @@ void App::Impl::update(float dt) {
                 openGuide();
                 break;
             }
-            const int tabIdx = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
-            const bool onePace = kAnimeTabs[tabIdx].onePace;
-            if (!onePace && !anilistAddonEnabled()) {
-                if (x) openSearchKeyboard();
-                break;
-            }
             if (stepX != 0 && animeChipFocus) {
                 animeTab = (animeTab + (stepX > 0 ? 1 : kAnimeTabCount - 1)) % kAnimeTabCount;
                 animeSel = 0;
                 animeScroll = 0;
                 animeChipFocus = false;
                 ensureSection(Screen::Anime);
+            }
+            const int tabIdx = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
+            const bool onePace = kAnimeTabs[tabIdx].onePace;
+            const bool namiTab = kAnimeTabs[tabIdx].namiIndex >= 0;
+            if (!onePace && !(namiTab ? namiAddonEnabled() : anilistAddonEnabled())) {
+                if (x) openSearchKeyboard();
+                break;
             }
             int count = 0;
             bool loading = true;
@@ -5019,7 +5229,7 @@ void App::Impl::update(float dt) {
                             ok = true;
                         }
                     }
-                    if (ok && picked.id > 0) openAnime(picked);
+                    if (ok && (picked.id > 0 || !picked.namiId.empty())) openAnime(picked);
                 }
             }
             if (x) openSearchKeyboard();
@@ -7020,6 +7230,7 @@ void App::Impl::renderAnime() {
     drawHeader("Anime", false);
     const int tab = std::max(0, std::min(kAnimeTabCount - 1, animeTab));
     const bool onePace = kAnimeTabs[tab].onePace;
+    const bool namiTab = kAnimeTabs[tab].namiIndex >= 0;
     // Vidiio Anime: the "Watch Guide" button opens the One Piece watch guide (touch, or Y).
     const std::string guideHint = kAnimeEdition ? "Y Guide   " : "";
     if (kAnimeEdition) {
@@ -7029,7 +7240,13 @@ void App::Impl::renderAnime() {
         ui.textCenter("Watch Guide", gx + gw / 2 + 2, gy + 6, colors::text, 16, true);
         registerTouch(gx, gy, gw, gh, TA_OpenGuide);
     }
-    if (!onePace && !anilistAddonEnabled()) {
+    if (namiTab && !namiAddonEnabled()) {
+        ui.textCenter("The Nami Catalogs add-on is off.", kScreenW / 2, 310, colors::warn, 26);
+        ui.textCenter("Turn it on in Library > Add-ons to browse anime.", kScreenW / 2, 354, colors::textDim, 20);
+        drawHint(guideHint + "LB/RB Sections   Plus Quit");
+        return;
+    }
+    if (!onePace && !namiTab && !anilistAddonEnabled()) {
         ui.textCenter("The AniList add-on is off.", kScreenW / 2, 310, colors::warn, 26);
         ui.textCenter("Turn it on in Library > Add-ons to browse anime.", kScreenW / 2, 354, colors::textDim, 20);
         drawHint(guideHint + "LB/RB Sections   Plus Quit");
@@ -7037,7 +7254,7 @@ void App::Impl::renderAnime() {
     }
     std::vector<std::string> labels;
     labels.reserve(static_cast<size_t>(kAnimeTabCount));
-    for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(kAnimeTabs[i].label);
+    for (int i = 0; i < kAnimeTabCount; ++i) labels.push_back(animeTabLabel(i));
     drawChips(labels, tab, 76, animeChipFocus, TA_AnimeTab);
     const std::string listHint = guideHint + "Left/Right Category   LB/RB Sections   X Search   Plus Quit";
 
@@ -8253,7 +8470,7 @@ void App::Impl::renderAnimeDetail() {
 
 void App::Impl::renderAddons() {
     drawHeader("Add-ons", false);
-    ui.text("Enable or disable add-ons: streams, subtitles and the AniList anime catalogue",
+    ui.text("Enable or disable add-ons: streams, subtitles and the anime catalogue add-ons",
             28, 74, colors::textDim, 17);
     if (addons.empty()) {
         ui.textCenter("No addons loaded. Check the connection.", kScreenW / 2, 330, colors::warn, 24);

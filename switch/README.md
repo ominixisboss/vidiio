@@ -1,9 +1,9 @@
 # Vidiio for Nintendo Switch
 
 A homebrew NRO port of the Vidiio Android app. It keeps the same source pipeline as the
-phone app but uses Stremio's open catalogues and addons plus AniList. Cinemeta and AniList
-cover anime titles; when the Cinemeta search finds no match, TMDB (same key as the Android
-app) supplies the IMDb id.
+phone app but uses Stremio's open catalogues and addons plus AniList and Nami Catalogs.
+Cinemeta, AniList and the Nami Catalogs add-on cover anime titles; when the Cinemeta
+search finds no match, TMDB (same key as the Android app) supplies the IMDb id.
 
 Two NROs are built from this folder:
 
@@ -28,8 +28,15 @@ What it does:
 - **Anime**: the first tab is the **One Pace** section (see below); the other tabs are
   AniList (the same public API the Android anime page uses): Trending, Popular,
   Top Rated, This Season, Next Season, Airing, plus genre tabs (Action, Romance, Comedy,
-  Fantasy, Drama, Sci-Fi). AniList is a built-in catalogue add-on ("AniList Anime"): it is
-  listed on the Add-ons screen and can be turned on or off there. Opening an anime title
+  Fantasy, Drama, Sci-Fi). After them come the 11 catalogues of the **Nami Catalogs** add-on:
+  Kitsu Trending, Kitsu Popular, Kitsu Top Rated, Kitsu Season, Kitsu Upcoming, Kitsu Movies,
+  Nami Popular, Nami Seasonal, Nami Trending, Nami Top Rated and Nami Movies. AniList and
+  Nami Catalogs are built-in catalogue add-ons ("AniList Anime" and "Nami Catalogs"): both
+  are listed on the Add-ons screen and can be turned on or off there. A Nami catalogue loads
+  from the add-on's server when its tab opens (press **A** on the error notice to try again).
+  Opening a Nami title first reads its Nami meta for the AniList id, then opens the AniList
+  details page below; the IMDb link in that meta (for example tt2560140 for Attack on Titan)
+  becomes the stream match without a Cinemeta title search. Opening an anime title
   shows its AniList details, the episode list (with episode titles and an "Official" mark
   when AniList lists a streaming page) and an "Official links" tab with the legal streaming
   services for that title (for example Crunchyroll, Netflix, HIDIVE). Left / Right switches
@@ -220,13 +227,15 @@ anime titles play (the app still only browses anime):
   AniList titles saved by an older Vidiio Anime build (numeric id, before they got the
   "anime" type) are still shown and open the AniList Details page.
 - **Sources**: the bundled add-ons are AniList Anime (catalogue, episode lists and official
-  watch links, built in), the Vidiio stream add-ons (HDHub, PlavioHD, PenguPlay, Torrentio,
+  watch links, built in), Nami Catalogs (catalogue and meta add-on, built in), the Vidiio
+  stream add-ons (HDHub, PlavioHD, PenguPlay, Torrentio,
   Knightcrawler, Cyberflix, Comet, MediaFusion, NoTorrent, FreeClaw, Moviezz: direct links
   and torrents; they answer for anime titles too), the two One Pace add-ons (One Pace
   Source One, One Pace Source Two) and the subtitle add-ons (OpenSubtitles v3, OpenSubtitles
-  v3 Pro, SubSource). The Add-ons screen lists the same 17 entries as Vidiio and each one
+  v3 Pro, SubSource). The Add-ons screen lists the same 18 entries as Vidiio and each one
   can be turned off there. AniList anime that are not One Pace are matched to their
-  Cinemeta (IMDb) entry in the background, as in Vidiio: **A** on an episode asks the
+  Cinemeta (IMDb) entry in the background, as in Vidiio (Nami titles use the IMDb link of
+  their Nami meta when it has one, else the same match): **A** on an episode asks the
   enabled stream add-ons for sources (One Pace episodes ask only the two One Pace add-ons),
   a film's **Find sources** button does the same for the film, and the player, subtitles,
   Up Next and source checks work as in Vidiio. The Official links tab stays: **A** on a link
@@ -262,7 +271,7 @@ anime titles play (the app still only browses anime):
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
 - **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **A** opens the selected arc in One Pace, **B** goes back, touch scrolls and selects rows (tap the selected row again to open it), and tapping the top card jumps back to the first arc. Arc progress marks come from the finished-episode store of every One Pace title you have finished episodes in (One Pace, Muhn Pace, Onigashima Paced, ...); the episode lists of those titles load in the background when the guide opens. An arc whose One Pace episodes are all finished shows a green tick and a **Finished** tag, and an arc with some finished episodes shows an amber **In progress X/Y** tag (finished of total One Pace episodes). When several titles have progress for the same arc, a finished arc beats an in-progress one; between two in-progress arcs the title with the higher finished share wins, then more finished episodes, and ties go to the main One Pace title. **A** on an arc that One Pace covers (or is still releasing) opens the One Pace title that has your progress for that arc (the main One Pace title when no title has progress there): its Details page opens with that arc as the selected season (the season selector shows the arc and the episode list shows its episodes); **A** on an arc One Pace has not covered yet (Elbaph) shows a notice. When the episode lists of a title cannot be loaded (for example offline), the guide still works with the marks of the titles that loaded, and the progress tags stay hidden when none loaded. The guide table itself is offline data (it needs no network) and the guide is only in `vidiio-anime.nro`.
 - **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo. The icon has black rounded corners in the same style as the main Vidiio icon (`switch/icon.jpg`); the old white corners are gone.
-- **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime add-on is added on top, for 17 add-ons in all), and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found).
+- **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime and Nami Catalogs add-ons are added on top, for 18 add-ons in all), Nami catalogue loads log `nami: catalogue "<name>": N items` (or `nami: catalogue "<name>" failed: no items`), opening a Nami title logs `nami: open detail: "<title>" (kitsu:ID)` and `nami: resolved kitsu:ID -> AniList N | imdb=tt...`, and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found); a Nami title with an IMDb link logs `anime: stream match from Nami: series tt...`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
   Anime audio choice, best-stream auto-play and paged Sources list above.
@@ -272,8 +281,8 @@ anime titles play (the app still only browses anime):
 Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each line looks like
 `2026-12-28 01:00:00.000 [INFO] app: addons loaded: 16 of 16` (date, level, tag, message).
 
-1. **Sources**: the log shows `app: addons loaded: 16 of 16`, then `app: addons ready: 17
-   (AniList Anime catalogue add-on is built in)` and `onepace: catalogue: N titles`. A
+1. **Sources**: the log shows `app: addons loaded: 16 of 16`, then `app: addons ready: 18
+   (AniList Anime and Nami Catalogs add-ons are built in)` and `onepace: catalogue: N titles`. A
    number below 16 in "addons loaded" means an add-on did not answer; the `addons` tag
    lines name the 16 manifests (HDHub, PlavioHD, PenguPlay, Torrentio, Knightcrawler,
    Cyberflix, Comet, MediaFusion, One Pace Source One / Two, NoTorrent, the 3 subtitle
@@ -321,7 +330,7 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
    `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
    (Official), One Pace Source Two (Fan Made)`, then `addons: streams from One Pace Source
    One (Official): N in X ms` and `play: start: ... | addon=... | quality=...`.
-7. **Add-ons**: Library > Add-ons lists AniList Anime and up to 16 manifests: HDHub,
+7. **Add-ons**: Library > Add-ons lists AniList Anime, Nami Catalogs and up to 16 manifests: HDHub,
    PlavioHD, PenguPlay, Torrentio, Knightcrawler, Cyberflix, Comet, MediaFusion, One Pace
    Source One, One Pace Source Two, NoTorrent, OpenSubtitles v3, OpenSubtitles v3 Pro,
    SubSource, FreeClaw and Moviezz. A manifest that does not load is left out (`addons:
@@ -339,7 +348,8 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
     last two swatches (bright purple/pink and orange/gold).
 11. **Main NRO**: `vidiio.nro` still opens with the bottom nav, the Movies / TV Shows /
     Anime tabs and the movie / TV add-ons (`app: addons loaded: 16 of 16`,
-    `app: addons ready: 17 (AniList Anime catalogue add-on is built in)`).
+    `app: addons ready: 18 (AniList Anime and Nami Catalogs add-ons are built in)`). Both
+    NROs also show the 11 Nami Catalogs anime tabs.
 12. **Torrents** (both NROs): play a torrent source. At start the log shows
     `main: socketInitialize: ok (pool 13952 KB, sessions 16, sb_efficiency 8)`. While a
     torrent loads it shows `torrent: local server listening on 127.0.0.1:18765`,
@@ -357,6 +367,14 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
     lines mean the pool, the port or the trackers are still a problem.
 13. **Smoothness log**: every 5 s the log shows a `ui: frames:` line, for example
     `ui: frames: 5.0 s, 300 frames, avg 10.4 ms (96 fps), worst 38.0 ms, 2 slow (over 33 ms), screen Home`.
+14. **Nami Catalogs**: on Browse move right from the Sci-Fi chip to the Kitsu Trending tab
+    (the log shows `nami: catalogue "Kitsu Trending": 100 items`). Open Attack on Titan: the
+    log shows `nami: open detail: "Attack on Titan" (kitsu:7442)`, `nami: resolved kitsu:7442
+    -> AniList 16498 | imdb=tt2560140`, `anime: stream match from Nami: series tt2560140` and
+    `anime: detail ready: ...`. The Details page then works as in item 5 (episodes and
+    Official links). Open a title from Kitsu Movies (for example Your Name.) and press **A**
+    on **Find sources**. Library > Add-ons has Nami Catalogs; turning it off shows "The Nami
+    Catalogs add-on is off." on the Nami tabs (the AniList tabs stay).
     Scroll Home and a long anime grid and play a stream: fewer `slow` frames and a lower
     `worst` value mean smoother scrolling. On the Home rails and in poster grids, posters a
     few cards ahead should already be loaded when they scroll in, and scrolling back to a
@@ -596,7 +614,9 @@ search, the saved anime match store, anime episode rows merged from Cinemeta sea
 (exact Cinemeta episode for streams and subtitles, AniList-only season numbers, no
 wrong-season fallback) and the subtitle request for a merged row, the One Pace client (catalogues, search,
 add-on labels, arc names from season names and from video id prefixes, episode meta, stream
-video ids) and its bundle, the bundled add-on list (all 16 manifests: the stream add-ons, the two One Pace add-ons and the subtitle add-ons), the colour themes (table, standard count, lookup, settings file
+video ids) and its bundle, the Nami Catalogs client (manifest and URL, the 11 catalogues,
+catalogue and meta parsing, AniList / MyAnimeList / IMDb link ids, series and film meta paths
+and the request URLs), the bundled add-on list (all 16 manifests: the stream add-ons, the two One Pace add-ons and the subtitle add-ons), the colour themes (table, standard count, lookup, settings file
 and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, unmarking an episode and a whole arc, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc, arc name matching, finished / in progress arc states, and merged marks across several One Pace titles with the title to open for each arc), and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer bitfields,
 trackers, piece
@@ -606,8 +626,8 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 - The Switch-only Vidiio Anime NRO (`vidiio-anime.nro`) is built for the Switch only; there
   is no Android version. Its Crunchyroll-style layout (top tab bar, featured banner, titles
-  under the posters), anime-only catalogues (AniList and One Pace; it bundles the same
-  stream, One Pace and subtitle add-ons as Vidiio), Home shelves, Search and My List
+  under the posters), anime-only catalogues (AniList, Nami Catalogs and One Pace; it bundles
+  the same stream, One Pace and subtitle add-ons as Vidiio), Home shelves, Search and My List
   filters, its own log/theme files, the 4 extra themes, the One Pace arc progress and Next
   Arc feature and the One Piece watch guide were built and host-tested, but the NRO has not
   been run on real Switch hardware yet. AniList titles are matched to Cinemeta for stream
@@ -615,6 +635,13 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   missing match can be replaced from the "Change match" TMDB results card; the pick is
   saved on the SD card. A title with no match on either, or one whose add-ons return no
   streams, keeps its Official links tab.
+- Nami Catalogs loads its catalogues and meta from the bundled add-on URL
+  (`nami-catalogs.onrender.com`, a free hosted server). When that server is asleep, the
+  first request can take up to about a minute: the catalogue then shows the retry notice
+  and **A** tries again (the log shows `nami: catalogue "..." failed: ...`). Opening a Nami
+  title waits for its Nami meta (HUD "Opening title..."), then opens the AniList details
+  page. A title without an AniList link or an IMDb link falls back to the AniList title
+  search and the normal Cinemeta / TMDB match.
 - Torrent streaming uses UDP (BEP 15) and HTTP(S) trackers on separate parallel lanes (up
   to 4 lanes total, UDP 2 s timeout, HTTP 3 s timeout, retried after a failure). There is
   no DHT and no uTP. Outgoing

@@ -30,6 +30,8 @@ struct AnimeItem {
     bool isMovie = false;       // format == "MOVIE"
     int nextEpisode = 0;        // nextAiringEpisode.episode, 0 when none
     long long nextAiringAt = 0; // nextAiringEpisode.airingAt, unix seconds
+    std::string namiId;         // Nami Catalogs item ("kitsu:7442"): the AniList id is resolved on open
+    std::string imdbId;         // exact IMDb id from the Nami meta ("tt2560140"), else empty
 };
 
 enum class AnimeSection {
