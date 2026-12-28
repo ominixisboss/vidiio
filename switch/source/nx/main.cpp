@@ -1,8 +1,10 @@
 // Vidiio for Nintendo Switch: entry point.
+// The same file builds the Switch-only Vidiio Anime NRO (see core/edition.h).
 // SDL2 window + renderer, libnx platform init, and the main loop.
 
 #include "app.h"
 
+#include "core/edition.h"
 #include "core/log.h"
 
 #include <SDL2/SDL.h>
@@ -16,9 +18,9 @@ int main(int argc, char** argv) {
     (void)argv;
 
     // Diagnostics go to the SD card. A failed run leaves the log there for reporting.
-    const bool logOpen = applog::openFile("sdmc:/switch/vidiio.log");
-    applog::info("main", "=== Vidiio for Nintendo Switch 1.0.0 starting ===");
-    if (!logOpen) std::printf("could not open sdmc:/switch/vidiio.log\n");
+    const bool logOpen = applog::openFile(kLogPath);
+    applog::info("main", std::string("=== ") + kAppName + " for Nintendo Switch 1.0.0 starting ===");
+    if (!logOpen) std::printf("could not open %s\n", kLogPath);
 
     // Launch context: applet mode (Album icon) has much less RAM than application mode.
     const AppletType appletType = appletGetAppletType();
@@ -60,7 +62,7 @@ int main(int argc, char** argv) {
     }
     applog::info("main", "SDL_Init ok");
 
-    SDL_Window* window = SDL_CreateWindow("Vidiio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+    SDL_Window* window = SDL_CreateWindow(kAppName, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
                                           SDL_WINDOW_SHOWN);
     if (!window) {
         applog::error("main", std::string("SDL_CreateWindow failed: ") + SDL_GetError());

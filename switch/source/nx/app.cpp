@@ -14,6 +14,7 @@
 #include "core/cinemeta.h"
 #include "core/curl_http.h"
 #include "core/downloads.h"
+#include "core/edition.h"
 #include "core/favorites.h"
 #include "core/log.h"
 #include "core/onepace.h"
@@ -64,7 +65,7 @@ constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
 constexpr const char* kProgressPath = "sdmc:/switch/vidiio_progress.json";
 constexpr const char* kFavoritesPath = "sdmc:/switch/vidiio_favorites.json";
-constexpr const char* kThemePath = "sdmc:/switch/vidiio_theme.txt";
+// The theme file path comes from core/edition.h: each NRO keeps its own theme file.
 
 constexpr float kScreenFadeSec = 0.16f;  // short fade-in after a screen change
 
@@ -82,8 +83,14 @@ struct TabDef {
     const char* label;
 };
 const TabDef kTabs[] = {
+#ifdef VIDIIO_ANIME_EDITION
+    // Vidiio Anime (Switch only): One Pace and anime sections only.
+    {Screen::Home, "Home"},   {Screen::Anime, "Anime"}, {Screen::Search, "Search"},
+    {Screen::Library, "Library"},
+#else
     {Screen::Home, "Home"},   {Screen::Movies, "Movies"}, {Screen::TvShows, "TV Shows"},
     {Screen::Anime, "Anime"}, {Screen::Search, "Search"}, {Screen::Library, "Library"},
+#endif
 };
 constexpr int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
 
@@ -93,6 +100,10 @@ bool isSection(Screen s) {
     }
     return false;
 }
+
+// Themes offered by this NRO: the original 10 in the main app, all 14 (with the four
+// Switch-only themes) in the Vidiio Anime NRO.
+int editionThemeCount() { return kAnimeEdition ? themeCount() : themeStandardCount(); }
 
 // One tappable area on the screen. The render pass records them every frame; a touch tap
 // walks the list backwards (last drawn = on top) and runs the action.
@@ -224,8 +235,13 @@ constexpr int kAnimeTabCount = static_cast<int>(sizeof(kAnimeTabs) / sizeof(kAni
 constexpr int kAnimeOnePaceTab = 0;   // the One Pace section leads the Anime screen
 constexpr int kAnimeTrendingTab = 1;  // AniList Trending: also the Home "Trending Anime" shelf
 
+#ifdef VIDIIO_ANIME_EDITION
+constexpr int kSearchFilterCount = 3;
+const char* const kSearchFilters[kSearchFilterCount] = {"All", "Anime", "One Pace"};
+#else
 constexpr int kSearchFilterCount = 4;
 const char* const kSearchFilters[kSearchFilterCount] = {"All", "Movies", "TV Shows", "Anime"};
+#endif
 
 // In-app on-screen keyboard (used when the system keyboard applet cannot open).
 constexpr int kOskLetterRows = 3;
@@ -313,6 +329,44 @@ struct SettingRow {
     std::string label;
     std::string value;
 };
+
+// Search result filters. The main Vidiio app filters movies, TV shows and anime; the
+// Switch-only Vidiio Anime NRO filters anime and One Pace titles.
+bool searchResultMatches(int filter, const SearchResult& r) {
+#ifdef VIDIIO_ANIME_EDITION
+    if (filter == 0) return true;
+    if (filter == 1) return r.anime;
+    if (filter == 2) return !r.anime && isOnePaceId(r.item.id);
+    return true;
+#else
+    if (filter == 0) return true;
+    if (filter == 1) return !r.anime && r.item.type == "movie";
+    if (filter == 2) return !r.anime && r.item.type == "series";
+    if (filter == 3) return r.anime;
+    return true;
+#endif
+}
+
+// My List filters. The main app filters movies and series; the Switch-only anime NRO
+// filters anime and One Pace titles.
+bool favoriteMatchesFilter(int filter, const FavoriteEntry& f) {
+#ifdef VIDIIO_ANIME_EDITION
+    if (filter == 0) return true;
+    if (filter == 1) return !isOnePaceId(f.id);
+    if (filter == 2) return isOnePaceId(f.id);
+    return true;
+#else
+    if (filter == 1 && f.type != "movie") return false;
+    if (filter == 2 && f.type == "movie") return false;
+    return true;
+#endif
+}
+
+#ifdef VIDIIO_ANIME_EDITION
+const char* const kFavoriteFilters[3] = {"All", "Anime", "One Pace"};
+#else
+const char* const kFavoriteFilters[3] = {"All", "Movies", "TV Shows"};
+#endif
 
 // Video files a multi-file torrent can play, in torrent order. Files over 4 GB are left
 // out (the Switch player cannot play them). When no file has a video extension (unusual
@@ -927,6 +981,7 @@ struct App::Impl {
     bool homeShelfAvailable(int kind) const;
     std::vector<MediaItem> homeShelfItems(int kind);
     std::vector<SearchResult> visibleSearchResults() const;
+    std::vector<FavoriteEntry> filteredFavorites() const;
 
     // Touch input.
     void registerTouch(int x, int y, int w, int h, int action, int a = 0, int b = 0);
@@ -945,7 +1000,7 @@ struct App::Impl {
     std::string fit(const std::string& s, int maxW, int size, bool bold = false);
     int activeTabIndex() const;
     void drawNavBar();
-    void drawNavIcon(int idx, int cx, int cy, SDL_Color c, SDL_Color bgc);
+    void drawNavIcon(Screen s, int cx, int cy, SDL_Color c, SDL_Color bgc);
     void drawHeader(const std::string& title, bool homeLogo);
     void drawHint(const std::string& hints);
     void drawHintRow(const std::string& hints, int x0, int maxW, int baseY);
@@ -993,7 +1048,9 @@ bool App::Impl::init() {
         return false;
     }
     applog::info("ui", "UI ready (font loaded)");
-    themeIndex = loadThemeIndex(kThemePath);
+    const int defaultTheme = themeIndexById(kDefaultThemeId);
+    themeIndex = loadThemeIndex(kThemePath, defaultTheme >= 0 ? defaultTheme : 0);
+    if (themeIndex >= editionThemeCount()) themeIndex = kAnimeEdition && defaultTheme >= 0 ? defaultTheme : 0;
     applyTheme(themeIndex);
     applog::info("ui", std::string("theme: ") + themeAt(themeIndex).id);
     posters.init(renderer);
@@ -1390,7 +1447,7 @@ void App::Impl::ensureSection(Screen s) {
 void App::Impl::openSearchKeyboard() {
     searchAutoOpened = true;
     std::string q;
-    const bool ok = showKeyboard("Movies, TV shows, anime...", q, searchQuery);
+    const bool ok = showKeyboard(kSearchPlaceholder, q, searchQuery);
     if (ok) {
         searchQuery = q;
         searchFilter = 0;
@@ -1662,6 +1719,35 @@ void App::Impl::startSearch(const std::string& query) {
     launch([this, state, query, animeOn]() {
         applog::info("app", "search: \"" + query + "\"");
         std::vector<SearchResult> results;
+#ifdef VIDIIO_ANIME_EDITION
+        // Vidiio Anime: One Pace catalogue titles first, then AniList anime.
+        std::vector<OnePaceTitle> pace;
+        if (onePaceCatalog) {
+            std::lock_guard<std::mutex> plk(onePaceCatalog->m);
+            pace = onePaceCatalog->items;
+        }
+        pace = searchOnePaceTitles(pace, query);
+        for (OnePaceTitle& t : pace) {
+            SearchResult r;
+            r.item = std::move(t.item);
+            results.push_back(std::move(r));
+        }
+        const size_t paceCount = results.size();
+        std::vector<AnimeItem> anime;
+        if (animeOn) anime = searchAnime(http, query);
+        const size_t animeCount = anime.size();
+        for (AnimeItem& a : anime) {
+            SearchResult r;
+            r.anime = true;
+            r.ani = std::move(a);
+            results.push_back(std::move(r));
+        }
+        std::lock_guard<std::mutex> lk(state->m);
+        state->results = std::move(results);
+        if (state->results.empty()) state->error = "No results for \"" + query + "\".";
+        applog::info("app", "search results: " + std::to_string(paceCount) + " One Pace, " +
+                                 std::to_string(animeCount) + " anime");
+#else
         std::vector<MediaItem> movies = fetchCatalog(http, "movie", "top", query);
         const size_t movieCount = movies.size();
         for (MediaItem& m : movies) {
@@ -1691,6 +1777,7 @@ void App::Impl::startSearch(const std::string& query) {
         applog::info("app", "search results: " + std::to_string(movieCount) + " movies, " +
                                  std::to_string(seriesCount) + " series, " +
                                  std::to_string(animeCount) + " anime");
+#endif
         state->loading = false;
     });
 }
@@ -1896,7 +1983,7 @@ void App::Impl::openItem(const MediaItem& item) {
 }
 
 void App::Impl::setThemeIndex(int index) {
-    const int count = themeCount();
+    const int count = editionThemeCount();
     if (count <= 0) return;
     index = ((index % count) + count) % count;
     themeIndex = index;
@@ -1929,7 +2016,7 @@ std::vector<SettingRow> App::Impl::settingsRows() const {
     rows.push_back({"Minus / LB / RB", "Minus Favorite or player lock   LB / RB Sections (player: Skip Intro / Next)"});
     rows.push_back({"D-pad", "Move focus, hold to repeat   Player: Left/Right seek 10 s, Up/Down volume"});
     rows.push_back({"Touch", "Tap cards and buttons, swipe to move, tap X on a Continue Watching card to remove it"});
-    rows.push_back({"Unlock / Plus", "Player: hold A or touch 1.5 s to unlock   Plus: quit Vidiio"});
+    rows.push_back({"Unlock / Plus", std::string("Player: hold A or touch 1.5 s to unlock   Plus: quit ") + kAppName});
     return rows;
 }
 
@@ -2030,6 +2117,24 @@ MediaItem App::Impl::currentTitleItem() const {
 
 bool App::Impl::homeShelfAvailable(int kind) const {
     if (kind == 1) return progress.size() > 0;
+#ifdef VIDIIO_ANIME_EDITION
+    // Vidiio Anime shelves: 0 Featured (One Pace), 1 Continue Watching, 2 Trending Anime,
+    // 3 Popular Anime, 4 One Pace, 5 My List.
+    if (kind == 0 || kind == 4) {
+        std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+        if (!pc) return false;
+        std::lock_guard<std::mutex> lk(pc->m);
+        return !pc->items.empty();
+    }
+    if (kind == 2 || kind == 3) {
+        std::shared_ptr<AnimeState> st = animeStates[kind == 2 ? kAnimeTrendingTab : 2];
+        if (!st) return false;
+        std::lock_guard<std::mutex> lk(st->m);
+        return !st->items.empty();
+    }
+    if (kind == 5) return favorites.size() > 0;
+    return false;
+#else
     if (kind == 2 || kind == 0) {
         std::shared_ptr<BrowseState> st = browseStates[0][0];
         if (!st) return false;
@@ -2050,6 +2155,7 @@ bool App::Impl::homeShelfAvailable(int kind) const {
     }
     if (kind == 5) return favorites.size() > 0;
     return false;
+#endif
 }
 
 std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
@@ -2073,6 +2179,25 @@ std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
         return out;
     }
     if (kind == 0 || kind == 2) {
+#ifdef VIDIIO_ANIME_EDITION
+        if (kind == 0) {
+            // Featured hero: the first One Pace titles.
+            std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+            if (pc) {
+                std::lock_guard<std::mutex> lk(pc->m);
+                const size_t n = std::min<size_t>(5, pc->items.size());
+                for (size_t i = 0; i < n; ++i) out.push_back(pc->items[i].item);
+            }
+        } else {
+            // Trending Anime: the AniList Trending tab.
+            std::shared_ptr<AnimeState> st = animeStates[kAnimeTrendingTab];
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->m);
+                const size_t n = std::min<size_t>(20, st->items.size());
+                for (size_t i = 0; i < n; ++i) out.push_back(animeAsRow(st->items[i]));
+            }
+        }
+#else
         std::shared_ptr<BrowseState> st = browseStates[0][0];
         if (st) {
             std::lock_guard<std::mutex> lk(st->m);
@@ -2080,20 +2205,41 @@ std::vector<MediaItem> App::Impl::homeShelfItems(int kind) {
             const size_t n = std::min(want, st->items.size());
             out.assign(st->items.begin(), st->items.begin() + static_cast<std::ptrdiff_t>(n));
         }
+#endif
     } else if (kind == 3) {
+#ifdef VIDIIO_ANIME_EDITION
+        // Popular Anime: the AniList Popular tab (tab 2).
+        std::shared_ptr<AnimeState> st = animeStates[2];
+        if (st) {
+            std::lock_guard<std::mutex> lk(st->m);
+            const size_t n = std::min<size_t>(20, st->items.size());
+            for (size_t i = 0; i < n; ++i) out.push_back(animeAsRow(st->items[i]));
+        }
+#else
         std::shared_ptr<BrowseState> st = browseStates[1][0];
         if (st) {
             std::lock_guard<std::mutex> lk(st->m);
             const size_t n = std::min<size_t>(20, st->items.size());
             out.assign(st->items.begin(), st->items.begin() + static_cast<std::ptrdiff_t>(n));
         }
+#endif
     } else if (kind == 4) {
+#ifdef VIDIIO_ANIME_EDITION
+        // One Pace rail: every title of the two bundled One Pace addons.
+        std::shared_ptr<OnePaceCatalogState> pc = onePaceCatalog;
+        if (pc) {
+            std::lock_guard<std::mutex> lk(pc->m);
+            const size_t n = std::min<size_t>(20, pc->items.size());
+            for (size_t i = 0; i < n; ++i) out.push_back(pc->items[i].item);
+        }
+#else
         std::shared_ptr<AnimeState> st = animeStates[kAnimeTrendingTab];
         if (st) {
             std::lock_guard<std::mutex> lk(st->m);
             const size_t n = std::min<size_t>(20, st->items.size());
             for (size_t i = 0; i < n; ++i) out.push_back(animeAsRow(st->items[i]));
         }
+#endif
     } else if (kind == 5) {
         for (const FavoriteEntry& f : favorites.recent()) out.push_back(mediaFromFavorite(f));
     }
@@ -2107,14 +2253,17 @@ std::vector<SearchResult> App::Impl::visibleSearchResults() const {
     std::lock_guard<std::mutex> lk(st->m);
     visible.reserve(st->results.size());
     for (const SearchResult& r : st->results) {
-        if (searchFilter == 0 ||
-            (searchFilter == 1 && !r.anime && r.item.type == "movie") ||
-            (searchFilter == 2 && !r.anime && r.item.type == "series") ||
-            (searchFilter == 3 && r.anime)) {
-            visible.push_back(r);
-        }
+        if (searchResultMatches(searchFilter, r)) visible.push_back(r);
     }
     return visible;
+}
+
+std::vector<FavoriteEntry> App::Impl::filteredFavorites() const {
+    std::vector<FavoriteEntry> out;
+    for (const FavoriteEntry& f : favorites.recent()) {
+        if (favoriteMatchesFilter(favFilter, f)) out.push_back(f);
+    }
+    return out;
 }
 
 void App::Impl::registerTouch(int x, int y, int w, int h, int action, int a, int b) {
@@ -2449,12 +2598,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_FavCard: {
-                std::vector<FavoriteEntry> filtered;
-                for (const FavoriteEntry& f : favorites.recent()) {
-                    if (favFilter == 1 && f.type != "movie") continue;
-                    if (favFilter == 2 && f.type == "movie") continue;
-                    filtered.push_back(f);
-                }
+                const std::vector<FavoriteEntry> filtered = filteredFavorites();
                 if (t.a >= 0 && t.a < static_cast<int>(filtered.size())) {
                     favSel = t.a;
                     openItem(mediaFromFavorite(filtered[static_cast<size_t>(t.a)]));
@@ -2462,12 +2606,7 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             }
             case TA_FavRemove: {
-                std::vector<FavoriteEntry> filtered;
-                for (const FavoriteEntry& f : favorites.recent()) {
-                    if (favFilter == 1 && f.type != "movie") continue;
-                    if (favFilter == 2 && f.type == "movie") continue;
-                    filtered.push_back(f);
-                }
+                const std::vector<FavoriteEntry> filtered = filteredFavorites();
                 const int idx = t.a >= 0 ? t.a : favSel;
                 if (idx >= 0 && idx < static_cast<int>(filtered.size())) {
                     favorites.remove(filtered[static_cast<size_t>(idx)].id);
@@ -2744,12 +2883,7 @@ void App::Impl::applySwipe(int sx, int sy) {
             break;
         }
         case Screen::Favorites: {
-            std::vector<FavoriteEntry> filtered;
-            for (const FavoriteEntry& f : favorites.recent()) {
-                if (favFilter == 1 && f.type != "movie") continue;
-                if (favFilter == 2 && f.type == "movie") continue;
-                filtered.push_back(f);
-            }
+            const std::vector<FavoriteEntry> filtered = filteredFavorites();
             const int count = static_cast<int>(filtered.size());
             if (favChipFocus && dirX != 0) {
                 favFilter = (favFilter + (dirX > 0 ? 1 : 2)) % 3;
@@ -3784,6 +3918,14 @@ void App::Impl::update(float dt) {
                                             " (AniList Anime catalogue add-on is built in)");
                 }
                 manifestsState.reset();
+#ifdef VIDIIO_ANIME_EDITION
+                // Vidiio Anime opens on the Anime section (One Pace is its first tab). The
+                // Home shelves read the Trending (tab 1) and Popular (tab 2) AniList tabs.
+                screen = Screen::Anime;
+                ensureSection(Screen::Anime);
+                if (!animeReady(kAnimeTrendingTab)) startAnime(kAnimeTrendingTab);
+                if (!animeReady(2)) startAnime(2);
+#else
                 screen = Screen::Home;
                 // Start loading the first tab of each section in the background.
                 ensureSection(Screen::Movies);
@@ -3792,6 +3934,7 @@ void App::Impl::update(float dt) {
                 // Home's "Trending Anime" shelf reads the AniList Trending tab (tab 1), not the
                 // leading One Pace tab, so load that one at boot too.
                 if (!animeReady(kAnimeTrendingTab)) startAnime(kAnimeTrendingTab);
+#endif
             }
             break;
         }
@@ -4048,12 +4191,7 @@ void App::Impl::update(float dt) {
         }
 
         case Screen::Favorites: {
-            std::vector<FavoriteEntry> filtered;
-            for (const FavoriteEntry& f : favorites.recent()) {
-                if (favFilter == 1 && f.type != "movie") continue;
-                if (favFilter == 2 && f.type == "movie") continue;
-                filtered.push_back(f);
-            }
+            const std::vector<FavoriteEntry> filtered = filteredFavorites();
             const int count = static_cast<int>(filtered.size());
             if (stepX != 0 && favChipFocus) {
                 favFilter = (favFilter + (stepX > 0 ? 1 : 2)) % 3;
@@ -4962,35 +5100,35 @@ int App::Impl::activeTabIndex() const {
     return -1;
 }
 
-void App::Impl::drawNavIcon(int idx, int cx, int cy, SDL_Color c, SDL_Color bgc) {
-    switch (idx) {
-        case 0:  // Home: roof + body
+void App::Impl::drawNavIcon(Screen s, int cx, int cy, SDL_Color c, SDL_Color bgc) {
+    switch (s) {
+        case Screen::Home:  // roof + body
             ui.triangle(cx, cy - 12, 26, 12, c);
             ui.roundRect(cx - 11, cy, 22, 13, 2, c);
             ui.rect(cx - 3, cy + 5, 6, 8, bgc);
             break;
-        case 1:  // Movies: screen with a play mark
+        case Screen::Movies:  // screen with a play mark
             ui.roundRect(cx - 13, cy - 10, 26, 20, 4, c);
             drawPlayTriangle(ui, cx - 5, cy - 6, 10, 12, bgc);
             break;
-        case 2:  // TV Shows: screen + stand
+        case Screen::TvShows:  // screen + stand
             ui.roundRect(cx - 13, cy - 11, 26, 18, 3, c);
             ui.rect(cx - 4, cy + 9, 8, 3, c);
             ui.rect(cx - 9, cy + 12, 18, 2, c);
             ui.rect(cx - 9, cy - 7, 18, 10, bgc);
             break;
-        case 3:  // Anime: sparkle
+        case Screen::Anime:  // sparkle
             ui.line(cx, cy - 12, cx, cy + 12, 3, c);
             ui.line(cx - 12, cy, cx + 12, cy, 3, c);
             ui.line(cx - 7, cy - 7, cx + 7, cy + 7, 2, c);
             ui.line(cx - 7, cy + 7, cx + 7, cy - 7, 2, c);
             break;
-        case 4:  // Search: magnifier
+        case Screen::Search:  // magnifier
             ui.circle(cx - 2, cy - 3, 9, c);
             ui.circle(cx - 2, cy - 3, 6, bgc);
             ui.line(cx + 3, cy + 2, cx + 11, cy + 10, 3, c);
             break;
-        case 5:  // Library: four tiles
+        case Screen::Library:  // four tiles
             ui.roundRect(cx - 11, cy - 11, 9, 9, 2, c);
             ui.roundRect(cx + 2, cy - 11, 9, 9, 2, c);
             ui.roundRect(cx - 11, cy + 2, 9, 9, 2, c);
@@ -5026,7 +5164,7 @@ void App::Impl::drawNavBar() {
             ui.roundRect(cx - 32, y + 7, 64, 30, 15, colors::accentFaint);
             ui.rect(cx - 14, y, 28, 3, colors::accent);
         }
-        drawNavIcon(i, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255}, colors::nav);
+        drawNavIcon(kTabs[i].screen, cx, y + 22, on ? colors::text : SDL_Color{140, 140, 140, 255}, colors::nav);
         ui.textCenter(kTabs[i].label, cx, y + 42, on ? colors::accent : SDL_Color{145, 145, 145, 255}, 16, on);
         registerTouch(x, y, itemW, kNavH, TA_Nav, i);
     }
@@ -5034,7 +5172,7 @@ void App::Impl::drawNavBar() {
 
 void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
     if (homeLogo) {
-        ui.text("Vidiio", 28, 14, colors::accent, 30, true);
+        ui.text(kAppName, 28, 14, colors::accent, 30, true);
     } else {
         ui.text(fit(title, 900, 27, true), 28, 16, colors::text, 27, true);
     }
@@ -5043,10 +5181,10 @@ void App::Impl::drawHeader(const std::string& title, bool homeLogo) {
     const int lx = kScreenW - 28 - bs;
     const int sx = lx - 10 - bs;
     ui.roundRect(sx, by, bs, bs, 20, colors::menu);
-    drawNavIcon(4, sx + 20, by + 20, colors::text, colors::menu);
+    drawNavIcon(Screen::Search, sx + 20, by + 20, colors::text, colors::menu);
     registerTouch(sx, by, bs, bs, TA_SearchBar);
     ui.roundRect(lx, by, bs, bs, 20, colors::menu);
-    drawNavIcon(5, lx + 20, by + 20, colors::text, colors::menu);
+    drawNavIcon(Screen::Library, lx + 20, by + 20, colors::text, colors::menu);
     registerTouch(lx, by, bs, bs, TA_Nav, 5);
     if (appletMode) {
         ui.textRight("Applet mode: no sound", sx - 16, 25, colors::warn, 14);
@@ -5261,8 +5399,8 @@ void App::Impl::render() {
 }
 
 void App::Impl::renderBoot() {
-    ui.textCenter("Vidiio", kScreenW / 2, 250, colors::accent, 64, true);
-    ui.textCenter("Loading addons...", kScreenW / 2, 356, colors::textDim, 24);
+    ui.textCenter(kAppName, kScreenW / 2, 250, colors::accent, 64, true);
+    ui.textCenter(kBootTagline, kScreenW / 2, 356, colors::textDim, 24);
     if (appletMode) {
         ui.textCenter("Applet mode: no sound and slow video.", kScreenW / 2, 418, colors::warn, 22, true);
         ui.textCenter("Quit, then hold R on a game to open Home Menu in full mode.", kScreenW / 2, 450,
@@ -5285,8 +5423,13 @@ void App::Impl::renderHome() {
     if (std::find(avail.begin(), avail.end(), homeRowKind) == avail.end() && homeRowKind != 0) {
         homeRowKind = avail.front();
     }
+#ifdef VIDIIO_ANIME_EDITION
+    static const char* kShelfTitle[6] = {"Featured", "Continue Watching", "Trending Anime", "Popular Anime",
+                                         "One Pace", "My List"};
+#else
     static const char* kShelfTitle[6] = {"Featured", "Continue Watching", "Popular Movies", "Popular TV Shows",
                                          "Trending Anime", "My List"};
+#endif
     auto shelfH = [](int k) { return k == 0 ? 238 : (k == 1 ? 200 : 262); };
     const int gap = 10;
     const int viewTop = kHeaderH;
@@ -5399,7 +5542,8 @@ void App::Impl::renderHero(const MediaItem& it, bool selected, int x, int y, int
         ui.rect(x + 2, y + 2, w - 4, h - 4, {0, 0, 0, 110});
     }
     ui.rect(x + 2, y + h - 118, w - 4, 116, {0, 0, 0, 155});
-    std::string meta = (it.type == "series") ? "TV Show" : "Movie";
+    std::string meta = isOnePaceId(it.id) ? "One Pace"
+                     : (it.type == "anime" ? "Anime" : (it.type == "series" ? "TV Show" : "Movie"));
     if (!it.releaseInfo.empty()) meta += "  ·  " + it.releaseInfo;
     if (!it.imdbRating.empty()) meta += "  ·  IMDb " + it.imdbRating;
     ui.text(fit(meta, w - 160, 16, true), x + 28, y + h - 110, colors::accent, 16, true);
@@ -5761,7 +5905,7 @@ void App::Impl::renderSettings() {
     }
     // Theme swatches on the right of the Theme row; tap one to pick that theme.
     if (scroll == 0) {
-        const int n = themeCount();
+        const int n = editionThemeCount();
         const int sw = 22, sg = 10;
         const int totalW = n * sw + (n - 1) * sg;
         const int sx = rowX + rowW - 26 - totalW;
@@ -5796,7 +5940,7 @@ void App::Impl::renderSearch() {
     ui.circle(52, 90, 7, colors::textDim);
     ui.circle(52, 90, 4, colors::row);
     ui.line(57, 96, 63, 102, 2, colors::textDim);
-    ui.text(fit(hasQuery ? searchQuery : std::string("Search movies, TV shows and anime..."),
+    ui.text(fit(hasQuery ? searchQuery : std::string(kSearchPlaceholder),
                 kScreenW - 56 - 70 - 210, 20, hasQuery),
             74, 82, hasQuery ? colors::text : colors::textDim, 20, hasQuery);
     ui.textRight("A / X  Search", kScreenW - 48, 84, colors::textDim, 16);
@@ -5821,12 +5965,7 @@ void App::Impl::renderSearch() {
         query = st->query;
         visible.reserve(st->results.size());
         for (const SearchResult& r : st->results) {
-            if (searchFilter == 0 ||
-                (searchFilter == 1 && !r.anime && r.item.type == "movie") ||
-                (searchFilter == 2 && !r.anime && r.item.type == "series") ||
-                (searchFilter == 3 && r.anime)) {
-                visible.push_back(r);
-            }
+            if (searchResultMatches(searchFilter, r)) visible.push_back(r);
         }
     }
     if (loading) {
@@ -6355,19 +6494,16 @@ void App::Impl::renderSources() {
 
 void App::Impl::renderFavorites() {
     drawHeader("My List", false);
-    std::vector<FavoriteEntry> filtered;
-    for (const FavoriteEntry& f : favorites.recent()) {
-        if (favFilter == 1 && f.type != "movie") continue;
-        if (favFilter == 2 && f.type == "movie") continue;
-        filtered.push_back(f);
-    }
-    static const std::vector<std::string> kFilters = {"All", "Movies", "TV Shows"};
+    const std::vector<FavoriteEntry> filtered = filteredFavorites();
+    static const std::vector<std::string> kFilters(kFavoriteFilters, kFavoriteFilters + 3);
     drawChips(kFilters, favFilter, 76, favChipFocus, TA_FavFilter);
     if (filtered.empty()) {
         drawHeart(kScreenW / 2, 292, 46, SDL_Color{58, 58, 62, 255});
         ui.textCenter(favorites.size() == 0 ? "Your list is empty." : "Nothing in this filter.", kScreenW / 2, 386,
                       colors::textDim, 24);
-        ui.textCenter("Press Minus on a movie or show to add it here, or tap the heart button on Details.",
+        ui.textCenter(kAnimeEdition
+                          ? "Press Minus on an anime or One Pace title to add it here, or tap the heart on Details."
+                          : "Press Minus on a movie or show to add it here, or tap the heart button on Details.",
                       kScreenW / 2, 428, colors::textDim, 18);
         drawHint("Left/Right Filter   B Back   LB/RB Sections   Plus Quit");
         return;
@@ -6704,7 +6840,9 @@ void App::Impl::renderPlayer() {
 
     if (audioWarnLogged) {
         ui.roundRect(kScreenW / 2 - 470, 74, 940, 36, 10, {48, 32, 12, 235});
-        ui.textCenter("No sound: no audio device. Quit and hold R on a game to start Vidiio in full mode.",
+        ui.textCenter(fit(std::string("No sound: no audio device. Quit and hold R on a game to start ") + kAppName +
+                              " in full mode.",
+                          900, 18, true),
                       kScreenW / 2, 83, colors::warn, 18, true);
     } else if (hudNoticeTimer > 0.0f && !hudNotice.empty()) {
         const std::string notice = fit(hudNotice, 800, 20, true);

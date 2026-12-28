@@ -4,6 +4,12 @@ A homebrew NRO port of the Vidiio Android app. It keeps the same source pipeline
 phone app but uses Stremio's open catalogues and addons plus AniList, so no TMDB API key
 is needed.
 
+Two NROs are built from this folder:
+
+- `vidiio.nro`: the full app (Home, Movies, TV Shows, Anime, Search, Library).
+- `vidiio-anime.nro`: **Vidiio Anime**, a Switch-only One Pace and anime NRO (see
+  [Vidiio Anime](#vidiio-anime-switch-only-nro)).
+
 What it does:
 
 - **Layout like the Android app**: a dark theme with poster cards, chips, a hero carousel and
@@ -66,7 +72,9 @@ What it does:
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
-  `sdmc:/switch/vidiio_theme.txt` and loaded at the next start.
+  `sdmc:/switch/vidiio_theme.txt` and loaded at the next start. The Switch-only Vidiio
+  Anime NRO also offers 4 extra themes (Straw Hat, Grand Line, Gear Five, Sunny) and
+  starts on Straw Hat.
 - **Controller-friendly menus**: Left/Right repeats while held (long rails and grids),
   lists glide between rows instead of jumping, screens fade in softly, and the hint line
   shows a small badge for each button (A, B, X, Y, Minus, LB/RB, Left/Right, Up/Down).
@@ -108,6 +116,33 @@ What it does:
   3 seconds and comes back while you hold to unlock.
 - **Touch screen**: tap cards, buttons and nav tabs, drag to move or seek, and use the
   on-screen keyboard by touch. Touch works in handheld mode on the console screen.
+
+## Vidiio Anime (Switch-only NRO)
+
+`vidiio-anime.nro` is a second, Switch-only NRO built from the same sources with
+`-DVIDIIO_ANIME_EDITION=1` (`make anime`). It is for One Pace and anime only:
+
+- **Sections**: Home, Anime, Search and Library (**LB / RB**). It opens on the Anime
+  section, where the first tab is One Pace. Movies and TV Shows are not shown.
+- **Home**: shelves for Featured (One Pace), Continue Watching, Trending Anime, Popular
+  Anime, One Pace and My List.
+- **Anime**: One Pace (both bundled One Pace addons) and the AniList tabs (Trending,
+  Popular, Top Rated, This Season, Next Season, Airing and genres). Every One Pace title
+  opens its arcs as seasons, with the same season / arc selector as a TV show or an anime
+  with 2+ seasons (Up at the first episode, Left / Right switches the arc, A or Down goes
+  back into the episode list).
+- **Search**: searches AniList anime and the One Pace catalogue titles. Filter chips: All,
+  Anime, One Pace. The search bar, the system keyboard and the in-app keyboard work the
+  same as in Vidiio.
+- **Library**: My List (filters: All, Anime, One Pace), Downloads, Add-ons and Settings.
+  Favorites, watch progress, posters and downloads use the same SD card files as Vidiio,
+  so Continue Watching and My List carry across both NROs.
+- **Themes**: all 10 Vidiio themes plus 4 Switch-only themes: Straw Hat (the default),
+  Grand Line, Gear Five and Sunny. The choice is saved to
+  `sdmc:/switch/vidiio_anime_theme.txt` and loaded at the next start.
+- **Log**: `sdmc:/switch/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`).
+- Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
+  touch and the controller layout are the same code as `vidiio.nro`.
 
 ## Controls
 
@@ -209,7 +244,14 @@ cd switch
 make -j$(nproc)
 ```
 
-The result is `switch/vidiio.nro`.
+The result is `switch/vidiio.nro`. For the Switch-only anime NRO (same sources, anime and
+One Pace sections, 4 extra themes):
+
+```bash
+make anime
+```
+
+The result is `switch/vidiio-anime.nro`.
 
 ### curl with mbedTLS TLS
 
@@ -230,24 +272,29 @@ update or reinstall.
 
 `.github/workflows/switch-nro.yml` builds the NRO on every push that touches `switch/`.
 The workflow needs nothing from your machine; it publishes the compiler log and, when the
-build succeeds, `vidiio.nro` to the `switch-build` branch of this repository:
+build succeeds, `vidiio.nro` and `vidiio-anime.nro` to the `switch-build` branch of this
+repository:
 
 ```bash
 git fetch origin switch-build
 git show origin/switch-build:build-info.txt     # commit, run id, status
 git show origin/switch-build:build.log | tail   # compiler output
 git show origin/switch-build:vidiio.nro > vidiio.nro
+git show origin/switch-build:vidiio-anime.nro > vidiio-anime.nro
 ```
 
 ## Install on the Switch
 
-1. Copy `vidiio.nro` to the SD card as `sdmc:/switch/vidiio.nro`.
+1. Copy `vidiio.nro` (full app) and/or `vidiio-anime.nro` (Switch-only One Pace and anime
+   NRO) to the SD card as `sdmc:/switch/vidiio.nro` and `sdmc:/switch/vidiio-anime.nro`.
 2. Hold **R** on any installed game and keep holding it until the homebrew menu opens.
-3. Start Vidiio from the homebrew menu (this is application mode: full memory, sound).
+3. Start Vidiio or Vidiio Anime from the homebrew menu (this is application mode: full
+   memory, sound).
 
 ## Logs
 
-The app writes `sdmc:/switch/vidiio.log` on every run. It records:
+The app writes `sdmc:/switch/vidiio.log` on every run (`sdmc:/switch/vidiio-anime.log` for
+the Vidiio Anime NRO). It records:
 
 - startup steps: launch mode, romfs, sockets, SDL, renderer name, GL version, UI font,
   controller
@@ -291,14 +338,19 @@ retry behaviour, the log, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers, the
 AniList anime client (catalogues, search, detail with episode lists and official watch
-links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, add-on
-labels, arc names from season names and from video id prefixes, episode meta, stream video
-ids) and its bundle, the download helpers and index, and the torrent
+links, add-on manifest) and Cinemeta matcher, the One Pace client (catalogues, search,
+add-on labels, arc names from season names and from video id prefixes, episode meta, stream
+video ids) and its bundle, the colour themes (table, standard count, lookup, settings file
+and fallback), the download helpers and index, and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption).
 
 ## Limitations
 
+- The Switch-only Vidiio Anime NRO (`vidiio-anime.nro`) is built for the Switch only; there
+  is no Android version. Its Home shelves, Search and My List filters, its own log/theme
+  files and the 4 extra themes were built and host-tested, but the NRO has not been run on
+  real Switch hardware yet.
 - Torrent streaming uses HTTP(S) and UDP (BEP 15) trackers (no DHT, no uTP). Outgoing
   peers try MSE/PE protocol encryption first and fall back to plaintext when a peer does
   not accept it; incoming encrypted connections are not accepted. The cache is in

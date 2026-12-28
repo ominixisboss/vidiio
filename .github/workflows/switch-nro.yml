@@ -85,6 +85,7 @@ jobs:
           fi
           cd switch
           make -j"$(nproc)" 2>&1 | tee -a "$log"
+          make -j"$(nproc)" anime 2>&1 | tee -a "$log"
 
       - name: Publish build log and NRO to switch-build branch
         if: always()
@@ -98,6 +99,7 @@ jobs:
           git init -q -b switch-build
           if [ -f "$GITHUB_WORKSPACE/build.log" ]; then cp "$GITHUB_WORKSPACE/build.log" ./build.log; else echo "no build log" > build.log; fi
           if [ -f "$GITHUB_WORKSPACE/switch/vidiio.nro" ]; then cp "$GITHUB_WORKSPACE/switch/vidiio.nro" ./vidiio.nro; fi
+          if [ -f "$GITHUB_WORKSPACE/switch/vidiio-anime.nro" ]; then cp "$GITHUB_WORKSPACE/switch/vidiio-anime.nro" ./vidiio-anime.nro; fi
           if [ -f "$GITHUB_WORKSPACE/switch/vidiio.elf" ]; then
             NM="$(command -v aarch64-none-elf-nm || echo /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm)"
             "$NM" -n -C --defined-only "$GITHUB_WORKSPACE/switch/vidiio.elf" > ./symbols.txt || true

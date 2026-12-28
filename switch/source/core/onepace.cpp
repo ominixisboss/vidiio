@@ -178,6 +178,19 @@ std::vector<OnePaceTitle> fetchOnePaceTitles(HttpClient& http) {
     return out;
 }
 
+std::vector<OnePaceTitle> searchOnePaceTitles(const std::vector<OnePaceTitle>& titles, const std::string& query) {
+    const std::string q = strutil::toLower(strutil::trim(query));
+    if (q.empty()) return titles;
+    std::vector<OnePaceTitle> out;
+    for (const OnePaceTitle& t : titles) {
+        if (strutil::toLower(t.item.name).find(q) != std::string::npos ||
+            strutil::toLower(t.addonName).find(q) != std::string::npos) {
+            out.push_back(t);
+        }
+    }
+    return out;
+}
+
 bool parseOnePaceMeta(const std::string& body, OnePaceMeta& out) {
     out = OnePaceMeta();
     if (body.empty()) return false;

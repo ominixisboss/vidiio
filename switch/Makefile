@@ -144,10 +144,17 @@ ifneq ($(ROMFS),)
 export NROFLAGS += --romfsdir=$(CURDIR)/$(ROMFS)
 endif
 
-.PHONY: $(BUILD) clean all
+.PHONY: $(BUILD) clean all anime
 
 #---------------------------------------------------------------------------------
 all: $(BUILD)
+
+# Switch-only anime edition: the same sources with -DVIDIIO_ANIME_EDITION=1
+# (Home with One Pace/Trending/Popular shelves, Anime section, anime + One Pace search,
+# 4 extra themes) -> vidiio-anime.nro.
+anime:
+	@$(MAKE) --no-print-directory TARGET=vidiio-anime BUILD=build-anime \
+		APP_TITLE="Vidiio Anime" ICON=icon_anime.jpg DEFINES="-DVIDIIO_ANIME_EDITION=1"
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@

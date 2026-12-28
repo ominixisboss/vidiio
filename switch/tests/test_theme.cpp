@@ -42,7 +42,10 @@ static int g_checks = 0;
 
 static void testThemeTable() {
     std::printf("[test] theme table\n");
-    CHECK_EQ_INT(themeCount(), 10);
+    // The main Vidiio app offers the 10 Android-matching themes; the table adds 4 Switch-only
+    // themes for the Vidiio Anime NRO.
+    CHECK_EQ_INT(themeStandardCount(), 10);
+    CHECK_EQ_INT(themeCount(), 14);
     // Default theme is the original Vidiio red.
     CHECK_EQ_STR(themeAt(0).id, "RED");
     CHECK_EQ_STR(themeAt(0).name, "Red");
@@ -78,6 +81,20 @@ static void testThemeTable() {
     CHECK(themeAt(themeIndexById("GOLD")).onAccent.r < 64);
     CHECK(themeAt(themeIndexById("ORANGE")).onAccent.r < 64);
     CHECK(themeAt(themeIndexById("MONO")).onAccent.r < 64);
+
+    // Switch-only themes for the Vidiio Anime NRO come after the 10 standard themes.
+    CHECK_EQ_STR(themeIdAt(10), "STRAW");
+    CHECK_EQ_STR(themeAt(10).name, "Straw Hat");
+    CHECK_EQ_STR(themeIdAt(11), "GRANDLINE");
+    CHECK_EQ_STR(themeAt(11).name, "Grand Line");
+    CHECK_EQ_STR(themeIdAt(12), "GEAR5");
+    CHECK_EQ_STR(themeAt(12).name, "Gear Five");
+    CHECK_EQ_STR(themeIdAt(13), "SUNNY");
+    CHECK_EQ_STR(themeAt(13).name, "Sunny");
+    CHECK(themeAt(10).onAccent.r < 64);
+    CHECK(themeAt(11).onAccent.r < 64);
+    CHECK(themeAt(12).onAccent.r < 64);
+    CHECK(themeAt(13).onAccent.r < 64);
 }
 
 static void testThemeLookup() {
@@ -88,6 +105,10 @@ static void testThemeLookup() {
     CHECK_EQ_INT(themeIndexById("PURPLE"), 3);
     CHECK_EQ_INT(themeIndexById("GOLD"), 8);
     CHECK_EQ_INT(themeIndexById("mono"), 9);
+    CHECK_EQ_INT(themeIndexById("STRAW"), 10);
+    CHECK_EQ_INT(themeIndexById("grandline"), 11);
+    CHECK_EQ_INT(themeIndexById("Gear5"), 12);
+    CHECK_EQ_INT(themeIndexById("sunny"), 13);
     CHECK_EQ_INT(themeIndexById(""), -1);
     CHECK_EQ_INT(themeIndexById("not a theme"), -1);
     CHECK_EQ_STR(themeIdAt(1), "BLUE");
@@ -104,8 +125,13 @@ static void testThemeFile() {
     std::remove((path + ".tmp").c_str());
 
     // Missing file: default theme.
+    // Missing file: default theme, or the fallback asked for (Vidiio Anime uses STRAW = 10).
     CHECK_EQ_INT(loadThemeIndex(path), 0);
     CHECK_EQ_INT(loadThemeIndex(""), 0);
+    CHECK_EQ_INT(loadThemeIndex(path, 10), 10);
+    CHECK_EQ_INT(loadThemeIndex("", 10), 10);
+    CHECK_EQ_INT(loadThemeIndex(path, -3), 0);
+    CHECK_EQ_INT(loadThemeIndex(path, 999), 0);
     CHECK(!saveThemeIndex("", 2));
 
     // Save and load every theme.
@@ -138,10 +164,14 @@ static void testThemeFile() {
     };
     writeText(path, "rainbow\n");
     CHECK_EQ_INT(loadThemeIndex(path), 0);
+    CHECK_EQ_INT(loadThemeIndex(path, 10), 10);
     writeText(path, "");
     CHECK_EQ_INT(loadThemeIndex(path), 0);
     writeText(path, "  indigo  \r\nextra\n");
     CHECK_EQ_INT(loadThemeIndex(path), 7);
+    // Switch-only theme ids round-trip like the standard ones.
+    writeText(path, "sunny\n");
+    CHECK_EQ_INT(loadThemeIndex(path), 13);
 
     std::remove(path.c_str());
     std::remove((path + ".tmp").c_str());

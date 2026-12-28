@@ -351,6 +351,15 @@ static void testOnePace() {
     }
     CHECK(parseOnePaceCatalog("{ nope", sources[0]).empty());
 
+    // One Pace search (Vidiio Anime Search): title or add-on label, no case; empty keeps all.
+    CHECK_EQ_INT(searchOnePaceTitles(two, "").size(), 2);
+    auto searchMuhn = searchOnePaceTitles(two, "MUHN");
+    CHECK_EQ_INT(searchMuhn.size(), 1);
+    if (!searchMuhn.empty()) CHECK_EQ_STR(searchMuhn[0].item.id, "pp_muhnpace");
+    CHECK_EQ_INT(searchOnePaceTitles(two, "one pace").size(), 2);
+    CHECK_EQ_INT(searchOnePaceTitles(two, "source two").size(), 2);
+    CHECK(searchOnePaceTitles(two, "zzz").empty());
+
     // Source One meta: no season names, arcs come from the video id prefixes.
     const std::string metaOne = R"({"meta":{"id":"pp_onepace","type":"series","name":"OUTDATED - CHECK DESCRIPTION - One Pace",
         "poster":"https://img/one.jpg","description":"Fan edit",

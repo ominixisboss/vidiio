@@ -50,6 +50,10 @@ std::vector<OnePaceTitle> parseOnePaceCatalog(const std::string& json, const One
 // Fetch both bundled One Pace catalogues; titles of the source that answers are kept.
 std::vector<OnePaceTitle> fetchOnePaceTitles(HttpClient& http);
 
+// Catalogue titles whose name or add-on label contains the query (no case). An empty
+// query returns every title.
+std::vector<OnePaceTitle> searchOnePaceTitles(const std::vector<OnePaceTitle>& titles, const std::string& query);
+
 // The One Pace meta of one title: arcs (season names) and episodes.
 struct OnePaceMeta {
     bool valid = false;

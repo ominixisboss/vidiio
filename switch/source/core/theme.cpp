@@ -41,8 +41,22 @@ constexpr Theme kThemes[] = {
     {"MONO", "Mono",
      {245, 245, 245}, {10, 10, 10},
      {0, 0, 0}, {14, 14, 14}, {24, 24, 24}, {34, 34, 34}, {18, 18, 18}, {8, 8, 8}, {34, 34, 34}},
+    // Switch-only themes for the Vidiio Anime NRO (not offered by the main Vidiio app).
+    {"STRAW", "Straw Hat",
+     {244, 180, 36}, {20, 14, 2},
+     {6, 9, 18}, {12, 18, 34}, {17, 26, 48}, {24, 36, 64}, {14, 21, 40}, {8, 12, 24}, {24, 36, 64}},
+    {"GRANDLINE", "Grand Line",
+     {0, 196, 220}, {2, 18, 22},
+     {3, 13, 20}, {8, 24, 34}, {12, 34, 48}, {17, 47, 66}, {10, 28, 40}, {5, 17, 26}, {17, 47, 66}},
+    {"GEAR5", "Gear Five",
+     {255, 232, 130}, {18, 14, 4},
+     {12, 12, 14}, {22, 22, 26}, {32, 32, 37}, {46, 46, 52}, {26, 26, 30}, {14, 14, 17}, {46, 46, 52}},
+    {"SUNNY", "Sunny",
+     {255, 94, 58}, {18, 10, 8},
+     {5, 14, 16}, {10, 24, 28}, {15, 35, 41}, {21, 49, 57}, {12, 29, 34}, {7, 18, 21}, {21, 49, 57}},
 };
 
+constexpr int kStandardThemeCount = 10;  // the Android-matching list
 constexpr int kThemeCount = static_cast<int>(sizeof(kThemes) / sizeof(kThemes[0]));
 
 bool writeWholeFile(const std::string& path, const std::string& data) {
@@ -56,6 +70,8 @@ bool writeWholeFile(const std::string& path, const std::string& data) {
 }  // namespace
 
 int themeCount() { return kThemeCount; }
+
+int themeStandardCount() { return kStandardThemeCount; }
 
 const Theme& themeAt(int index) {
     if (index < 0 || index >= kThemeCount) index = 0;
@@ -73,10 +89,11 @@ int themeIndexById(const std::string& id) {
 
 const char* themeIdAt(int index) { return themeAt(index).id; }
 
-int loadThemeIndex(const std::string& path) {
-    if (path.empty()) return 0;
+int loadThemeIndex(const std::string& path, int fallback) {
+    const int fb = (fallback >= 0 && fallback < kThemeCount) ? fallback : 0;
+    if (path.empty()) return fb;
     std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return 0;
+    if (!f) return fb;
     char buf[64];
     const size_t n = std::fread(buf, 1, sizeof(buf), f);
     std::fclose(f);
@@ -84,7 +101,7 @@ int loadThemeIndex(const std::string& path) {
     const size_t nl = text.find_first_of("\r\n");
     if (nl != std::string::npos) text.resize(nl);
     const int idx = themeIndexById(text);
-    return idx >= 0 ? idx : 0;
+    return idx >= 0 ? idx : fb;
 }
 
 bool saveThemeIndex(const std::string& path, int index) {

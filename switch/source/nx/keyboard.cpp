@@ -3,6 +3,7 @@
 
 #include <switch.h>
 
+#include "core/edition.h"
 #include "core/log.h"
 #include "core/strutil.h"
 
@@ -28,7 +29,8 @@ bool showKeyboard(const std::string& guide, std::string& out, const std::string&
     }
 
     swkbdConfigMakePresetDefault(kbd);
-    swkbdConfigSetHeaderText(kbd, "Vidiio Search");
+    const std::string header = std::string(kAppName) + " Search";
+    swkbdConfigSetHeaderText(kbd, header.c_str());
     swkbdConfigSetGuideText(kbd, guide.c_str());
     swkbdConfigSetStringLenMax(kbd, 100);
     if (!initial.empty()) swkbdConfigSetInitialText(kbd, initial.c_str());
