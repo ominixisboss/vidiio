@@ -11,7 +11,7 @@
 #include <new>
 #include <string>
 
-bool showKeyboard(const std::string& guide, std::string& out, const std::string& initial) {
+KeyboardResult showKeyboard(const std::string& guide, std::string& out, const std::string& initial) {
     char buf[0x200] = {0};
 
     applog::info("input", "keyboard: opening");
@@ -25,7 +25,7 @@ bool showKeyboard(const std::string& guide, std::string& out, const std::string&
         char msg[80];
         std::snprintf(msg, sizeof(msg), "keyboard: swkbdCreate failed rc=0x%08X", static_cast<unsigned>(rc));
         applog::warn("input", msg);
-        return false;
+        return KeyboardResult::Failed;
     }
 
     swkbdConfigMakePresetDefault(kbd);
@@ -49,10 +49,16 @@ bool showKeyboard(const std::string& guide, std::string& out, const std::string&
         char msg[64];
         std::snprintf(msg, sizeof(msg), "keyboard: closed ok (%u chars)", static_cast<unsigned>(out.size()));
         applog::info("input", msg);
-        return !out.empty();
+        return KeyboardResult::Ok;
+    }
+    // libnx returns LibAppletBadExit when the viewer closes the keyboard: that is a cancel,
+    // not a failure to open, so the app must not show its own keyboard.
+    if (rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit)) {
+        applog::info("input", "keyboard: closed (cancelled)");
+        return KeyboardResult::Cancelled;
     }
     char msg[64];
     std::snprintf(msg, sizeof(msg), "keyboard: failed rc=0x%08X", static_cast<unsigned>(rc));
     applog::warn("input", msg);
-    return false;
+    return KeyboardResult::Failed;
 }

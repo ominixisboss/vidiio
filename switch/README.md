@@ -62,8 +62,10 @@ What it does:
   the episodes of the opened season. The episode count on the tab is the total for all
   seasons. Airing titles with no episode count yet list the episodes that have aired.
 - **One Pace**: its own section as the first Anime tab. It loads the catalogues of the two
-  bundled One Pace addons, Source One (Official) and Source Two (Fan Made): One Pace (both
-  sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Each title opens
+  bundled One Pace addons, Source One (Outdated) and Source Two (P2P): One Pace (both
+  sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Source One's
+  manifest marks it outdated and points to onepace.e6ip.com (Source Two, the current One
+  Pace P2P add-on). Each title opens
   the normal Details page with the addon's own meta: every One Piece arc is a season
   (Romance Dawn, Orange Town, ... with the Specials first), the synopsis and poster come
   from the addon, and the episode rows show the arc-local episode number (E01, E02, ...).
@@ -79,26 +81,31 @@ What it does:
 - **Search**: a search tab with a search bar. Press **A** or **X** to open the Switch
   keyboard. If the system keyboard cannot open (some applet-mode firmware versions or
   emulators), an in-app on-screen keyboard opens instead (A types the selected key, X
-  backspace, Y space, B cancel). It searches movies, TV shows (Cinemeta) and anime
+  backspace, Y space, B closes and keeps the text). The in-app keyboard searches while
+  you type, after a short pause. It searches movies, TV shows (Cinemeta) and anime
   (AniList) at the same time. Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links), plus the bundled FreeClaw and Moviezz
-  addons and the two One Pace addons (Source One (Official) and Source Two (Fan Made)).
+  addons and the two One Pace addons (Source One (Outdated) and Source Two (P2P)).
   Every addon is asked at the same time and its links join the Sources list as soon as it
   answers, so slow addons (PenguPlay, FreeClaw, Moviezz) no longer hold up the list.
 - **Check every source** before you pick it: each direct link is probed for a media
-  response (up to 10 probes in parallel, 5 s per probe; Vidiio Anime checks one page of
-  10 links at a time), and results are sorted like the Android app: working direct links first, then
-  torrents, then unverified, then dead. The first bytes decide what a link is, not its
+  response (up to 10 probes in parallel, 8 s per probe; a second probe for an inconclusive
+  answer gets 10 s; Vidiio Anime checks one page of 10 links at a time), and results are
+  sorted like the Android app: working direct links first, then torrents, then unverified,
+  then dead. The first bytes decide what a link is, not its
   URL suffix or Content-Type: MP4/MOV, MKV/WebM, AVI, FLV, MPEG-TS, MPEG-PS, Ogg, ASF/WMV
   and MP3 are recognised by their magic bytes, HLS playlists by their `#EXTM3U` header
   (even with no `.m3u8` in the URL), and DASH manifests (`<MPD`) are listed as unverified
-  "DASH". A host that refuses a Range request (HTTP 400/416/501) is asked again without
-  it. Direct links that report a size over 4 GB are left out: the Switch player cannot
-  play them. Links that are web pages, HTML/JSON/XML, archives (ZIP, RAR, 7z, gzip),
-  pictures, PDFs (for example Moviezz HubCloud pages, which lead to ZIP downloads) or a
-  broken playlist are marked dead with a reason, and pressing A on one shows a notice
-  instead of opening the player.
+  "DASH". A host that refuses a Range request (HTTP 400/403/405/416/501) is asked again
+  with a plain GET. Timeouts, HTTP 401/403/408/429/5xx and network errors stay unverified
+  and get one more probe (401/403 excepted); a link that answers on the retry turns
+  working. An add-on torrent that reports 0 seeders is dropped from the list; a torrent
+  with no seeder count shows a neutral "Torrent" badge. Direct links that report a size
+  over 4 GB are left out: the Switch player cannot play them. Links that are web pages,
+  HTML/JSON/XML, archives (ZIP, RAR, 7z, gzip), pictures, PDFs (for example Moviezz
+  HubCloud pages, which lead to ZIP downloads) or a broken playlist are marked dead with a
+  reason, and pressing A on one shows a notice instead of opening the player.
 - **Play** with libmpv: hardware video decoding (Switch NVTEGRA decoder for H.264/HEVC,
   software fallback), Switch audio output, English audio/subtitle preference like Android.
   Proxy headers from add-ons (User-Agent, Referer, ...) reach mpv with commas escaped, so
@@ -170,7 +177,7 @@ What it does:
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
 - **Torrents**: magnet links from Torrentio (and other addons, including the two bundled
-  One Pace addons: Source One (Official) and Source Two (Fan Made)) stream inside the NRO.
+  One Pace addons: Source One (Outdated) and Source Two (P2P)) stream inside the NRO.
   The magnet keeps the addon's own trackers as well as the public ones.
   The torrent engine connects to UDP (BEP 15) and HTTP(S) trackers (MSE/PE protocol
   encryption with plaintext fallback, BEP 9 metadata) and runs them on separate parallel
@@ -264,7 +271,8 @@ anime titles play (the app still only browses anime):
   and torrents; they answer for anime titles too), the two One Pace add-ons (One Pace
   Source One, One Pace Source Two) and the subtitle add-ons (OpenSubtitles v3, OpenSubtitles
   v3 Pro, SubSource). The Add-ons screen lists the same 18 entries as Vidiio and each one
-  can be turned off there. AniList anime that are not One Pace are matched to their
+  can be turned off there; **Y** or the Update pill updates the add-on list and reloads the
+  manifests. AniList anime that are not One Pace are matched to their
   Cinemeta (IMDb) entry in the background, as in Vidiio (Nami titles use the IMDb link of
   their Nami meta when it has one, else the same match): **A** on an episode asks the
   enabled stream add-ons for sources (One Pace episodes ask only the two One Pace add-ons),
@@ -276,23 +284,29 @@ anime titles play (the app still only browses anime):
   saved on the SD card and used the next time. **Minus** saves
   the title to My List by its AniList id. Continue Watching in Vidiio Anime still lists One
   Pace progress only.
-- **Subbed or Dubbed (Settings)**: Library > Settings has two working choices for anime.
-  **Audio** switches between **Subbed** (Japanese audio first, English subtitles) and
-  **Dubbed** (English audio first, no subtitles on load; press **X** to turn subtitles on).
-  The player prefers the matching audio track of the stream and checks the audio language
-  tags the stream carries. **Best stream** switches auto-play on or off: when it is on,
-  pressing **A** on an anime episode (or a film's Find sources) finds and plays the best
-  working direct stream for the chosen audio. If that stream fails to load, or its audio
-  tracks do not match the choice (for example an English-only file when Subbed is chosen),
-  or it stalls with no playback progress for 8 s (a stream that waits for its network
-  cache gets 45 s of buffering first), the app tries the next best stream from the live
-  stall position (saved first, and kept if the next source fails to load). When
+- **Audio and Best stream (Settings)**: Library > Settings has two working choices for
+  anime. **Audio** switches between **Subbed** (Japanese audio first, English subtitles),
+  **Dubbed** (English audio first, no subtitles on load; press **X** to turn subtitles on)
+  and **Both** (Japanese audio first, then English; subbed, dubbed and dual audio releases
+  are all offered, dual audio releases first, and English subtitles stay on load).
+  Left/Right or A cycles Subbed -> Dubbed -> Both -> Subbed. The player prefers the
+  matching audio track of the stream and checks the audio language
+  tags the stream carries. **Best stream** has three choices: **Off**, **Best subbed**
+  (find and play the best working subbed stream) and **Best dubbed** (find and play the
+  best working dubbed stream); Left/Right or A cycles Off -> Best subbed -> Best dubbed ->
+  Off. With Best subbed or Best dubbed on, pressing **A** on an anime episode (or a film's
+  Find sources) finds and plays the best working direct stream for that audio, whatever
+  the Audio row says. If that stream fails to load, or its audio
+  tracks do not match the Best stream choice (for example an English-only file when Best
+  subbed is chosen), or it stalls with no playback progress for 8 s (a stream that waits
+  for its network cache gets 45 s of buffering first), the app tries the next best stream
+  from the live stall position (saved first, and kept if the next source fails to load). When
   the checked pages have no working link left, it checks the next unchecked page and keeps
   trying; it returns to the Sources list with a
   notice only when every page is checked and none is left, or when the stall / long-buffering
   failover budget (4 switches per playback session) is used up. Up Next / Next Arc uses the same
   checked choice (the next episode never starts on an unverified link), and so does the
-  player's automatic switch when a stream fails. Both choices are saved in
+  player's automatic switch when a stream fails. The choices are saved in
   `sdmc:/switch/vidiio/anime_settings.txt`.
   **Left/Right** or **A** changes the selected row. The settings screen of `vidiio.nro` is
   unchanged.
@@ -300,21 +314,21 @@ anime titles play (the app still only browses anime):
   only the page on screen is checked. Links appear as each addon answers. Page 1 starts
   checking after a 1.2 s settle (so the fastest addons fill it first) or when every addon
   has answered; every other page is checked when you open it (or when **Best stream**
-  needs it). The 10 links of a page are probed at the same time (one probe each, 5 s
+  needs it). The 10 links of a page are probed at the same time (one probe each, 8 s
   timeout) and each row changes from "Checking" to Working, Unverified or Dead as soon as
   its probe answers. When the first pass ends the page is sorted best first: working links
   first, releases tagged for the chosen audio first (SUB, DUB, DUAL and other language
   tags show as a small chip on the right of each row). Inconclusive links (slow, busy,
-  empty answer) get one more probe 300 ms later in the background and can still turn
-  Working after that. Addons that answer late add their links to later pages without
-  moving the pages already checked. **Best stream** starts playing as soon as page 1 is
-  checked; when the checked pages have no working link for the chosen audio, the next
-  unchecked page is checked and auto-play keeps waiting. Up Next / Next Arc and the
-  player's automatic source switch use the same checked choice and page check.
-  **Left/Right**, **LB/RB**, a left/right swipe, or the arrows
-  on the **Page 1 / 3** pill change the page; **Up/Down** moves through the links and
-  follows the selection to its page. Unverified, wrong-audio and dead links sort to the
-  bottom of their page.
+  5xx, network error, empty answer) get one more probe 300 ms later in the background with
+  a 10 s timeout and can still turn Working after that. Addons that answer late add their
+  links to later pages without moving the pages already checked. **Best stream** starts
+  playing as soon as page 1 is checked; when the checked pages have no working link for
+  the chosen Best stream audio, the next unchecked page is checked and auto-play keeps
+  waiting. Up Next / Next Arc and the player's automatic source switch use the same
+  checked choice and page check. **Left/Right**, **LB/RB**, a left/right swipe, or the
+  arrows on the **Page 1 / 3** pill change the page; **Up/Down** moves through the links
+  and follows the selection to its page. Unverified, wrong-audio and dead links sort to
+  the bottom of their page. A torrent with no seeder count shows a neutral "Torrent" badge.
 - **Themes**: all 10 Vidiio themes plus 6 Switch-only themes: Straw Hat (the default),
   Grand Line, Gear Five, Sunny, Funimation and HiDive. The choice is saved to
   `sdmc:/switch/vidiio/anime_theme.txt` and loaded at the next start.
@@ -381,15 +395,19 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
    shows "No stream match..." and keeps the official links.
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
    `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
-   (Official), One Pace Source Two (Fan Made)`, then `addons: streams from One Pace Source
-   One (Official): N in X ms`, `sources: page 1 checked: N sources, M working` and
+   (Outdated), One Pace Source Two (P2P)`, then `addons: streams from One Pace Source
+   One (Outdated): N in X ms`, `sources: page 1 checked: N sources, M working` and
    `play: start: ... | addon=... | quality=...`.
 7. **Add-ons**: Library > Add-ons lists AniList Anime, Nami Catalogs and up to 16 manifests: HDHub,
    PlavioHD, PenguPlay, Torrentio, Knightcrawler, Cyberflix, Comet, MediaFusion, One Pace
    Source One, One Pace Source Two, NoTorrent, OpenSubtitles v3, OpenSubtitles v3 Pro,
    SubSource, FreeClaw and Moviezz. A manifest that does not load is left out (`addons:
    manifest failed ...`). Toggling one logs `addons: <name> enabled` or `addons: <name>
-   disabled`.
+   disabled`. **Y** or the Update pill fetches the online add-on list (`switch/addons.json`
+   on GitHub `master`, saved to `sdmc:/switch/vidiio/addons.json`) and reloads every
+   manifest; when the list cannot be reached it refreshes the current list (`addons: update:
+   N of M manifests (online list|current list)`). The on/off switches of add-ons that are
+   still listed stay as they were, and the One Pace titles load again.
 8. **My List**: Library > My List and the Home My List shelf show One Pace and AniList
    titles only; movie / TV favorites saved in Vidiio are not shown, and the Library row
    count matches. **Minus** on an AniList title adds it, and it opens the AniList Details
@@ -457,7 +475,7 @@ also logs `raw joystick button N pressed` so the mapping can be checked in `vidi
 | Menus | Up / Down | Move selection (hold to repeat) |
 | Menus | Left / Right (hold) | Move along rails, grids and lists; it repeats while held |
 | Settings | Up / Down | Move through the settings rows |
-| Settings | Left / Right or A | Change the colour theme (saved at once) |
+| Settings | Left / Right or A | Change the selected row: theme (both NROs), or Audio / Best stream in Vidiio Anime (saved at once) |
 | Settings | Touch a colour dot | Pick that theme directly |
 | Home | A | Open the selected title (every title opens Details) or resume a Continue Watching item |
 | Home | Y | Remove the selected Continue Watching item |
@@ -729,9 +747,12 @@ the stall/buffering failover budget with its 60 s progress reset).
   Roboto font to `sdmc:/switch/vidiio/fonts/font.ttf` and gives that folder to mpv
   (`sub-fonts-dir`). Extra `.ttf`/`.otf` files in that folder are used too, but plain
   subtitle tracks use Roboto.
-- Source checks run on the console: a probe uses a 2047-byte ranged request with a 5 s
-  timeout, up to 10 probes at a time. A host that does not answer in 5 s stays Unverified,
-  then gets one more probe 300 ms later (Vidiio Anime) or 600 ms later (Vidiio). Vidiio
+- Source checks run on the console: a probe uses a 2047-byte ranged request with an 8 s
+  timeout, up to 10 probes at a time; the retry pass uses 10 s. A host that does not answer
+  stays Unverified, then gets one more probe 300 ms later (Vidiio Anime) or 600 ms later
+  (Vidiio); HTTP 5xx and network errors are retried too. A host that refuses a Range
+  request (HTTP 400/403/405/416/501) is asked again with a plain GET. An add-on torrent
+  that reports 0 seeders is dropped from the list. Vidiio
   Anime checks one page of 10 links at a time (the page on screen, plus the next pages when
   **Best stream**, Up Next / Next Arc or a source failover needs them); `vidiio.nro` still
   checks every link of the list, 10 at a time. Slow addons keep their own deadlines (25 s, PenguPlay 60 s)

@@ -1,6 +1,7 @@
 // libmpv wrapper for the Switch: software render API + Switch audio output (ao_hos).
 #pragma once
 
+#include "core/animeprefs.h"
 #include "core/models.h"
 #include <cstdint>
 #include <string>
@@ -66,9 +67,10 @@ public:
     std::vector<AudioTrackInfo> audioTracks() const;
 
     // Vidiio Anime: Subbed = Japanese audio first with English subtitles picked as usual;
-    // Dubbed = English audio first with no subtitle picked on load. Stays in effect for
+    // Dubbed = English audio first with no subtitle picked on load; Both = Japanese audio
+    // first, then English, with English subtitles picked as usual. Stays in effect for
     // every later load(); call it before load().
-    void setAnimeLanguageMode(bool subbed);
+    void setAnimeLanguageMode(AnimeAudio audio);
 
     bool isPaused() const;
     // True when mpv paused playback to wait for network data (cache underrun, for example

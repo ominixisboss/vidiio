@@ -44,7 +44,7 @@ struct PlayerImpl {
     bool loggedAudioReconfig = false;
     int lastVolume = -1;
     int externalSubId = -1;  // mpv track id of the external subtitle we added
-    int animeLanguageMode = -1;  // Vidiio Anime: -1 default, 0 dubbed, 1 subbed
+    int animeLanguageMode = -1;  // Vidiio Anime: -1 default, 0 dubbed, 1 subbed, 2 both
     double pendingSeekOnLoad = -1.0;  // resume seek if mpv rejected the "start" option
     // Stall watchdog: a stream can load with a video track and still show no frame (for
     // example a codec the NVTEGRA decoder cannot output). Retry once with hwdec=no.
@@ -314,17 +314,18 @@ void drainEvents(PlayerImpl* impl) {
     }
 }
 
-// Vidiio Anime audio/subtitle defaults, applied before every loadfile. Subbed prefers
-// Japanese audio (then English) and lets mpv pick the English subtitle. Dubbed prefers
-// English audio (then Japanese) and selects no subtitle: sid=no until the viewer picks
-// one in the subtitle menu.
+// Vidiio Anime audio/subtitle defaults, applied before every loadfile. Subbed and Both
+// prefer Japanese audio (then English) and let mpv pick the English subtitle; Both also
+// takes English audio when the file has no Japanese track. Dubbed prefers English audio
+// (then Japanese) and selects no subtitle: sid=no until the viewer picks one in the
+// subtitle menu.
 void applyAnimeLanguage(PlayerImpl* impl) {
 #ifdef VIDIIO_ANIME_EDITION
     if (!impl || !impl->mpv || impl->animeLanguageMode < 0) return;
-    const bool subbed = impl->animeLanguageMode == 1;
-    mpv_set_property_string(impl->mpv, "alang", subbed ? "jpn,ja,eng,en" : "eng,en,jpn,ja");
+    const bool dubbed = impl->animeLanguageMode == 0;
+    mpv_set_property_string(impl->mpv, "alang", dubbed ? "eng,en,jpn,ja" : "jpn,ja,eng,en");
     mpv_set_property_string(impl->mpv, "slang", "eng,en");
-    const int rc = mpv_set_property_string(impl->mpv, "sid", subbed ? "auto" : "no");
+    const int rc = mpv_set_property_string(impl->mpv, "sid", dubbed ? "no" : "auto");
     if (rc < 0) {
         applog::warn("player", std::string("sid option rejected: ") + mpv_error_string(rc));
     }
@@ -886,18 +887,22 @@ bool Player::isBuffering() const {
     return getFlag(impl->mpv, "paused-for-cache");
 }
 
-void Player::setAnimeLanguageMode(bool subbed) {
+void Player::setAnimeLanguageMode(AnimeAudio audio) {
 #ifdef VIDIIO_ANIME_EDITION
     PlayerImpl* impl = findImpl(this);
     if (!impl) return;
-    const int mode = subbed ? 1 : 0;
+    const int mode = audio == AnimeAudio::Dubbed ? 0 : (audio == AnimeAudio::Both ? 2 : 1);
     if (impl->animeLanguageMode == mode) return;
     impl->animeLanguageMode = mode;
-    applog::info("player", std::string("anime language mode: ") +
-                               (subbed ? "Subbed (Japanese audio first, English subtitles)"
-                                       : "Dubbed (English audio first, subtitles off)"));
+    const char* how = audio == AnimeAudio::Dubbed
+                          ? "English audio first, subtitles off"
+                          : (audio == AnimeAudio::Both
+                                 ? "Japanese audio first, then English; English subtitles"
+                                 : "Japanese audio first, English subtitles");
+    applog::info("player", std::string("anime language mode: ") + animeAudioLabel(audio) +
+                               " (" + how + ")");
 #else
-    (void)subbed;
+    (void)audio;
 #endif
 }
 

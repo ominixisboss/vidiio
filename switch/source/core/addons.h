@@ -28,6 +28,18 @@ struct AddonManifest {
 // differs from Vidiio in its catalogues and layout, not in its sources.
 const std::vector<std::string>& builtinAddonUrls();
 
+// Parse an add-on list: {"addons": ["https://.../manifest.json", ...]} (entries can also be
+// objects with a "url" string), or a plain JSON array of URLs. Keeps up to 64 http(s) URLs
+// without blanks or duplicates. Returns false when no URL is valid.
+bool parseAddonList(const std::string& json, std::vector<std::string>& out);
+
+// Read the cached add-on list from the SD card. Empty when the file is missing or invalid.
+std::vector<std::string> loadAddonListFile(const std::string& path);
+
+// Write an online add-on list to the SD card cache. False when the list is invalid or the
+// file cannot be written.
+bool saveAddonListFile(const std::string& path, const std::string& body);
+
 // Parse one manifest.json body. Returns false when id/name are missing or JSON is invalid.
 bool parseManifest(const std::string& json, const std::string& manifestUrl, AddonManifest& out);
 

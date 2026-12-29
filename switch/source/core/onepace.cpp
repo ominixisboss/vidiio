@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -84,13 +85,16 @@ std::string baseOf(const std::string& url) {
     return slash == std::string::npos ? url + "/" : url.substr(0, slash + 1);
 }
 
-// Base URL of the built-in manifest URL containing needle, or "" when it is not built in.
-std::string builtinBase(const char* needle) {
-    for (const std::string& u : builtinAddonUrls()) {
+// Base URL of the first manifest URL containing needle, or "" when none does.
+std::string baseForNeedle(const std::vector<std::string>& urls, const char* needle) {
+    for (const std::string& u : urls) {
         if (strutil::contains(strutil::toLower(u), needle)) return baseOf(u);
     }
     return std::string();
 }
+
+std::mutex gAddonUrlsMutex;
+std::vector<std::string> gAddonUrls;  // active add-on list; empty = builtinAddonUrls()
 
 }  // namespace
 
@@ -103,19 +107,29 @@ bool isOnePaceAddonUrl(const std::string& manifestUrl) {
     return strutil::contains(lower, "onepacestremio") || strutil::contains(lower, "onepace.e6ip.com");
 }
 
-const std::vector<OnePaceSource>& onePaceSources() {
-    static const std::vector<OnePaceSource> sources = {
-        {"One Pace Source One (Official)", "Source One (Official)", builtinBase("onepacestremio"), "series",
-         "seriesCatalog"},
-        {"One Pace Source Two (Fan Made)", "Source Two (Fan Made)", builtinBase("onepace.e6ip.com"), "anime",
+void setOnePaceAddonUrls(const std::vector<std::string>& manifestUrls) {
+    std::lock_guard<std::mutex> lk(gAddonUrlsMutex);
+    gAddonUrls = manifestUrls;
+}
+
+std::vector<OnePaceSource> onePaceSources() {
+    std::vector<std::string> urls;
+    {
+        std::lock_guard<std::mutex> lk(gAddonUrlsMutex);
+        urls = gAddonUrls;
+    }
+    if (urls.empty()) urls = builtinAddonUrls();
+    return {
+        {"One Pace Source One (Outdated)", "Source One (Outdated)", baseForNeedle(urls, "onepacestremio"),
+         "series", "seriesCatalog"},
+        {"One Pace Source Two (P2P)", "Source Two (P2P)", baseForNeedle(urls, "onepace.e6ip.com"), "anime",
          "seriesCatalog"},
     };
-    return sources;
 }
 
 std::string onePaceBaseUrlFor(const std::string& id) {
     if (!isOnePaceId(id)) return std::string();
-    const std::vector<OnePaceSource>& sources = onePaceSources();
+    const std::vector<OnePaceSource> sources = onePaceSources();
     if (id == "pp_onepace" && !sources.empty()) return sources[0].baseUrl;
     return sources.size() > 1 ? sources[1].baseUrl : std::string();
 }

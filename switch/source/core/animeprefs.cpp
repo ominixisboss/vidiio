@@ -69,11 +69,45 @@ const std::regex& foreignRegex() {
 }  // namespace
 
 const char* animeAudioLabel(AnimeAudio audio) {
-    return audio == AnimeAudio::Dubbed ? "Dubbed" : "Subbed";
+    if (audio == AnimeAudio::Dubbed) return "Dubbed";
+    if (audio == AnimeAudio::Both) return "Both";
+    return "Subbed";
 }
 
 const char* animeAudioDetail(AnimeAudio audio) {
-    return audio == AnimeAudio::Dubbed ? "English audio" : "Japanese audio, English subtitles";
+    if (audio == AnimeAudio::Dubbed) return "English audio";
+    if (audio == AnimeAudio::Both) return "Japanese or English audio";
+    return "Japanese audio, English subtitles";
+}
+
+const char* animeBestStreamLabel(AnimeBestStream best) {
+    if (best == AnimeBestStream::Subbed) return "Best subbed";
+    if (best == AnimeBestStream::Dubbed) return "Best dubbed";
+    return "Off";
+}
+
+const char* animeBestStreamDetail(AnimeBestStream best) {
+    if (best == AnimeBestStream::Subbed) return "find and play the best working subbed stream";
+    if (best == AnimeBestStream::Dubbed) return "find and play the best working dubbed stream";
+    return "pick a source from the list (page 1 has the top working links)";
+}
+
+AnimeAudio animeBestStreamAudio(AnimeBestStream best) {
+    return best == AnimeBestStream::Dubbed ? AnimeAudio::Dubbed : AnimeAudio::Subbed;
+}
+
+AnimeAudio nextAnimeAudio(AnimeAudio audio, int delta) {
+    const int count = 3;
+    int v = (static_cast<int>(audio) + delta) % count;
+    if (v < 0) v += count;
+    return static_cast<AnimeAudio>(v);
+}
+
+AnimeBestStream nextAnimeBestStream(AnimeBestStream best, int delta) {
+    const int count = 3;
+    int v = (static_cast<int>(best) + delta) % count;
+    if (v < 0) v += count;
+    return static_cast<AnimeBestStream>(v);
 }
 
 AnimePrefs loadAnimePrefs(const std::string& path) {
@@ -85,6 +119,8 @@ AnimePrefs loadAnimePrefs(const std::string& path) {
     const size_t n = std::fread(buf, 1, sizeof(buf), f);
     std::fclose(f);
     const std::string text(buf, n);
+    bool haveBestStream = false;
+    bool legacyAutoBest = false;
     size_t pos = 0;
     while (pos < text.size()) {
         const size_t nl = text.find('\n', pos);
@@ -98,11 +134,28 @@ AnimePrefs loadAnimePrefs(const std::string& path) {
         const std::string val = strutil::toLower(strutil::trim(line.substr(eq + 1)));
         if (key == "audio") {
             if (val == "dub" || val == "dubbed") prefs.audio = AnimeAudio::Dubbed;
+            else if (val == "both" || val == "dual") prefs.audio = AnimeAudio::Both;
             else if (val == "sub" || val == "subbed") prefs.audio = AnimeAudio::Subbed;
+        } else if (key == "best_stream") {
+            if (val == "off" || val == "0" || val == "none" || val == "false") {
+                prefs.bestStream = AnimeBestStream::Off;
+                haveBestStream = true;
+            } else if (val == "sub" || val == "subbed") {
+                prefs.bestStream = AnimeBestStream::Subbed;
+                haveBestStream = true;
+            } else if (val == "dub" || val == "dubbed") {
+                prefs.bestStream = AnimeBestStream::Dubbed;
+                haveBestStream = true;
+            }
         } else if (key == "auto_best" || key == "autoplay" || key == "auto_play") {
-            if (val == "1" || val == "on" || val == "true" || val == "yes") prefs.autoPlayBest = true;
-            else if (val == "0" || val == "off" || val == "false" || val == "no") prefs.autoPlayBest = false;
+            if (val == "1" || val == "on" || val == "true" || val == "yes") legacyAutoBest = true;
+            else if (val == "0" || val == "off" || val == "false" || val == "no") legacyAutoBest = false;
         }
+    }
+    // Older files have only auto_best=1: auto-play the best stream for the saved audio.
+    if (!haveBestStream && legacyAutoBest) {
+        prefs.bestStream = prefs.audio == AnimeAudio::Dubbed ? AnimeBestStream::Dubbed
+                                                             : AnimeBestStream::Subbed;
     }
     return prefs;
 }
@@ -110,9 +163,14 @@ AnimePrefs loadAnimePrefs(const std::string& path) {
 bool saveAnimePrefs(const std::string& path, const AnimePrefs& prefs) {
     if (path.empty()) return false;
     std::string data = "audio=";
-    data += prefs.audio == AnimeAudio::Dubbed ? "dub\n" : "sub\n";
+    data += prefs.audio == AnimeAudio::Dubbed ? "dub\n" : (prefs.audio == AnimeAudio::Both ? "both\n" : "sub\n");
+    data += "best_stream=";
+    data += prefs.bestStream == AnimeBestStream::Dubbed
+                ? "dub\n"
+                : (prefs.bestStream == AnimeBestStream::Subbed ? "sub\n" : "off\n");
+    // Kept for older builds: they read auto_best=1 as auto-play on (their audio choice).
     data += "auto_best=";
-    data += prefs.autoPlayBest ? "1\n" : "0\n";
+    data += prefs.bestStream != AnimeBestStream::Off ? "1\n" : "0\n";
     const std::string tmp = path + ".tmp";
     if (!writeWholeFile(tmp, data)) {
         std::remove(tmp.c_str());
@@ -149,6 +207,11 @@ ReleaseAudio releaseAudioTag(const std::string& name) {
 
 int releaseAudioRank(ReleaseAudio tag, AnimeAudio audio) {
     if (tag == ReleaseAudio::Dual) return 0;
+    if (audio == AnimeAudio::Both) {
+        if (tag == ReleaseAudio::Sub || tag == ReleaseAudio::Dub) return 1;
+        if (tag == ReleaseAudio::Unknown) return 2;
+        return 3;
+    }
     if (audio == AnimeAudio::Subbed) {
         if (tag == ReleaseAudio::Sub) return 0;
         if (tag == ReleaseAudio::Unknown) return 1;
@@ -159,6 +222,14 @@ int releaseAudioRank(ReleaseAudio tag, AnimeAudio audio) {
     if (tag == ReleaseAudio::Unknown) return 1;
     if (tag == ReleaseAudio::Sub) return 2;
     return 3;
+}
+
+bool releaseAudioAllowed(ReleaseAudio tag, AnimeAudio audio) {
+    if (tag == ReleaseAudio::Foreign) return false;
+    if (tag == ReleaseAudio::Dual || tag == ReleaseAudio::Unknown) return true;
+    if (audio == AnimeAudio::Both) return true;
+    if (audio == AnimeAudio::Subbed) return tag == ReleaseAudio::Sub;
+    return tag == ReleaseAudio::Dub;
 }
 
 bool audioTagIsEnglish(const std::string& tag) {
@@ -184,8 +255,8 @@ bool audioMatchesPreference(const std::vector<std::string>& tags, AnimeAudio aud
             anyUnknown = true;
             continue;
         }
-        if (audio == AnimeAudio::Subbed && audioTagIsJapanese(tag)) return true;
-        if (audio == AnimeAudio::Dubbed && audioTagIsEnglish(tag)) return true;
+        if ((audio == AnimeAudio::Subbed || audio == AnimeAudio::Both) && audioTagIsJapanese(tag)) return true;
+        if ((audio == AnimeAudio::Dubbed || audio == AnimeAudio::Both) && audioTagIsEnglish(tag)) return true;
     }
     // A file with an untagged track cannot be judged from its tags alone: accept it.
     return anyUnknown;
@@ -202,8 +273,9 @@ int pickBestStreamIndex(const std::vector<StreamSource>& sources,
         if (s.url.empty() || s.isTorrent || s.url.compare(0, 7, "magnet:") == 0) continue;
         if (s.health.status != SourceStatus::WORKING) continue;
         if (isNonVideoSource(s)) continue;
-        const int rank = releaseAudioRank(releaseAudioTag(s.serverName), audio);
-        if (rank >= 2) continue;  // tagged for the other audio, or another language
+        const ReleaseAudio tag = releaseAudioTag(s.serverName);
+        if (!releaseAudioAllowed(tag, audio)) continue;  // other audio, or another language
+        const int rank = releaseAudioRank(tag, audio);
         bool tried = false;
         for (const std::string& url : triedUrls) {
             if (url == s.url) {

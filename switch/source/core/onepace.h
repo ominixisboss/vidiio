@@ -1,5 +1,6 @@
 // One Pace (the fan edit of One Piece) through the two bundled One Pace Stremio addons:
-// Source One (Official, fedew04) and Source Two (Fan Made, e6ip).
+// Source One (Outdated, fedew04; its manifest points to onepace.e6ip.com) and Source Two
+// (P2P, e6ip, the current One Pace addon).
 //
 // A catalogue gives the titles, the add-on meta gives the arcs (seasons) and episodes with the
 // add-on's own video id, and streams are requested with that video id ("RO_1"), while the
@@ -18,21 +19,27 @@ bool isOnePaceId(const std::string& id);
 // True for the manifest URL of either bundled One Pace addon.
 bool isOnePaceAddonUrl(const std::string& manifestUrl);
 
-// Base URL of the bundled One Pace addon that serves a meta id: source one for "pp_onepace",
-// source two for the other fan-made edits. Empty for ids that are not One Pace ids.
+// Base URL of the One Pace addon that serves a meta id: source one for "pp_onepace",
+// source two for the other One Pace edits. Empty for ids that are not One Pace ids or when
+// that source is not in the active add-on list.
 std::string onePaceBaseUrlFor(const std::string& id);
+
+// Set the add-on manifest URLs that the two One Pace sources are found in (the active
+// add-on list). An empty list puts the built-in URLs back.
+void setOnePaceAddonUrls(const std::vector<std::string>& manifestUrls);
 
 // One bundled One Pace addon: its label, base URL and the catalogue to read.
 struct OnePaceSource {
-    std::string label;        // "One Pace Source One (Official)"
-    std::string shortLabel;   // "Source One (Official)"
+    std::string label;        // "One Pace Source One (Outdated)"
+    std::string shortLabel;   // "Source One (Outdated)"
     std::string baseUrl;      // ends with '/'
     std::string catalogType;  // "series" (source one) or "anime" (source two)
     std::string catalogId;    // "seriesCatalog"
 };
 
-// Source One first, then Source Two.
-const std::vector<OnePaceSource>& onePaceSources();
+// Source One first, then Source Two. A source whose URL is not in the active add-on list has
+// an empty base URL and is skipped.
+std::vector<OnePaceSource> onePaceSources();
 
 // "OUTDATED - CHECK DESCRIPTION - One Pace" -> "One Pace". Other titles come back trimmed.
 std::string cleanAddonTitle(const std::string& raw);

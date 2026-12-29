@@ -15,7 +15,8 @@
 
 namespace {
 
-constexpr long kProbeTimeoutMs = 5000;
+constexpr long kProbeTimeoutMs = 8000;
+constexpr long kProbeRetryTimeoutMs = 10000;
 constexpr size_t kProbeBytes = 2047;
 constexpr int kMaxConcurrentProbes = 10;
 constexpr long kRetryDelayMs = 600;
@@ -135,6 +136,8 @@ SourceHealth judgeBytes(int code,
     if (code < 200 || code > 206) {
         if (code == 408 || code == 429) return SourceHealth::unknown("Busy");
         if (code == 401 || code == 403) return SourceHealth::unknown("HTTP " + std::to_string(code));
+        // A server error (5xx) can be passing: keep the link unverified and try once more.
+        if (code >= 500) return SourceHealth::unknown("HTTP " + std::to_string(code));
         return SourceHealth::dead("HTTP " + std::to_string(code));
     }
 
@@ -221,13 +224,15 @@ bool isHttpUrl(const std::string& url) {
 }
 
 // One probe of a direct link, with timing and the same judgement rules as the Android app.
-SourceHealth probeOnce(HttpClient& http, const StreamSource& source) {
+SourceHealth probeOnce(HttpClient& http, const StreamSource& source, long timeoutMs = kProbeTimeoutMs) {
     auto started = std::chrono::steady_clock::now();
-    HttpResponse r = http.probe(source.url, source.headers, kProbeTimeoutMs, kProbeBytes);
-    // Some hosts refuse a Range request on a perfectly good file with 400/416/501. Ask
-    // again without the header before calling the link dead.
-    if (r.code == 416 || r.code == 400 || r.code == 501) {
-        r = http.get(source.url, source.headers, kProbeTimeoutMs, kProbeBytes);
+    HttpResponse r = http.probe(source.url, source.headers, timeoutMs, kProbeBytes);
+    // Some hosts refuse a Range request on a perfectly good file with 400/403/405/416/501.
+    // Ask again without the header before calling the link dead; a network failure on the
+    // second request keeps the first answer.
+    if (r.code == 400 || r.code == 403 || r.code == 405 || r.code == 416 || r.code == 501) {
+        const HttpResponse plain = http.get(source.url, source.headers, timeoutMs, kProbeBytes);
+        if (plain.code > 0) r = plain;
     }
     long long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - started)
@@ -236,7 +241,8 @@ SourceHealth probeOnce(HttpClient& http, const StreamSource& source) {
 
     if (r.code == 0) {
         if (r.timedOut) return SourceHealth::unknown("Slow");
-        return SourceHealth::dead("Unreachable");
+        // A socket, DNS or TLS error can be a passing problem: not proof the link is dead.
+        return SourceHealth::unknown("Unreachable");
     }
 
     bool looksLikeHls = source.isM3u8 || strutil::contains(strutil::toLower(source.url), ".m3u8");
@@ -395,7 +401,7 @@ void verifySourcesImpl(HttpClient& http,
                 // A slow first byte is not a verdict: a host that took seconds on a cold
                 // connection often answers at once the second time.
                 std::this_thread::sleep_for(std::chrono::milliseconds(kRetryDelayMs));
-                result = probeOnce(http, s);
+                result = probeOnce(http, s, kProbeRetryTimeoutMs);
                 retried = true;
             }
             // The bytes said HLS even when the URL did not: open it as HLS in the player.
@@ -524,7 +530,7 @@ void retrySourcePage(HttpClient& http,
             if (k >= jobs.size()) break;
             const int idx = jobs[k];
             StreamSource& s = page[static_cast<size_t>(idx)];
-            SourceHealth result = probeOnce(http, s);
+            SourceHealth result = probeOnce(http, s, kProbeRetryTimeoutMs);
             if (result.isHls) s.isM3u8 = true;
             s.health = result;
             logProbeResult(s, result, true);

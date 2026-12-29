@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <iterator>
 #include <regex>
 #include <thread>
@@ -327,6 +328,12 @@ bool mapStream(const json& obj, const std::string& addonName, StreamSource& out)
     out.isM3u8 = strutil::endsWith(urlPathLower(streamUrl), ".m3u8");
     out.isTorrent = isTorrent;
     out.seeders = findSeeders(label);
+    // A torrent with 0 seeders cannot stream: leave it out of the list instead of showing
+    // a dead link. Unknown seeders (-1) stay: One Pace sends no seeder count.
+    if (isTorrent && out.seeders == 0) {
+        applog::info("addons", "dropped torrent with no seeders: " + displayName);
+        return false;
+    }
     out.fileIndex = isTorrent ? fileIndex : -1;
     out.headers = std::move(headers);
 
@@ -368,7 +375,8 @@ const std::vector<std::string>& builtinAddonUrls() {
         "https://cyberflix.elfhosted.com/manifest.json",
         "https://comet.elfhosted.com/manifest.json",
         "https://mediafusion.elfhosted.com/manifest.json",
-        // One Pace: source one is the official addon, source two is the fan-made P2P addon.
+        // One Pace: source one's manifest marks it OUTDATED and points to onepace.e6ip.com;
+        // source two is the current One Pace P2P addon (One Pace, Muhn Pace and other edits).
         "https://fedew04.github.io/OnePaceStremio/manifest.json",
         "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
         "https://addon.notorrent2.workers.dev/manifest.json",
@@ -381,6 +389,65 @@ const std::vector<std::string>& builtinAddonUrls() {
         "https://moviezz.pxxl.pro/u/b798e3d0c4e1041950e826f0818899d4/manifest.json",
     };
     return urls;
+}
+
+namespace {
+constexpr size_t kMaxAddonListUrls = 64;
+}
+
+bool parseAddonList(const std::string& body, std::vector<std::string>& out) {
+    out.clear();
+    const json root = json::parse(body, nullptr, false);
+    if (root.is_discarded()) return false;
+    auto keep = [&out](const json& v) {
+        if (out.size() >= kMaxAddonListUrls) return;
+        std::string raw;
+        if (v.is_string()) {
+            raw = v.get<std::string>();
+        } else if (v.is_object()) {
+            raw = strField(v, "url");
+        }
+        const std::string url = strutil::trim(raw);
+        const std::string lower = strutil::toLower(url);
+        if (lower.compare(0, 7, "http://") != 0 && lower.compare(0, 8, "https://") != 0) return;
+        if (std::find(out.begin(), out.end(), url) != out.end()) return;
+        out.push_back(url);
+    };
+    if (root.is_array()) {
+        for (const json& v : root) keep(v);
+    } else if (root.is_object()) {
+        auto it = root.find("addons");
+        if (it != root.end() && it->is_array()) {
+            for (const json& v : *it) keep(v);
+        }
+    }
+    return !out.empty();
+}
+
+std::vector<std::string> loadAddonListFile(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return {};
+    std::string body;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        body.append(buf, n);
+        if (body.size() > 256 * 1024) break;  // an add-on list is only a few KB
+    }
+    std::fclose(f);
+    std::vector<std::string> urls;
+    if (!parseAddonList(body, urls)) return {};
+    return urls;
+}
+
+bool saveAddonListFile(const std::string& path, const std::string& body) {
+    std::vector<std::string> urls;
+    if (!parseAddonList(body, urls)) return false;
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const size_t written = std::fwrite(body.data(), 1, body.size(), f);
+    const int closed = std::fclose(f);
+    return written == body.size() && closed == 0;
 }
 
 bool parseManifest(const std::string& body, const std::string& manifestUrl, AddonManifest& out) {
@@ -397,9 +464,9 @@ bool parseManifest(const std::string& body, const std::string& manifestUrl, Addo
     // Bundled One Pace addons get clear labels so the two sources are told apart.
     const std::string lowerUrl = strutil::toLower(manifestUrl);
     if (strutil::contains(lowerUrl, "onepacestremio")) {
-        m.name = "One Pace Source One (Official)";
+        m.name = "One Pace Source One (Outdated)";
     } else if (strutil::contains(lowerUrl, "onepace.e6ip.com")) {
-        m.name = "One Pace Source Two (Fan Made)";
+        m.name = "One Pace Source Two (P2P)";
     }
     m.description = strField(root, "description");
     m.version = strField(root, "version");

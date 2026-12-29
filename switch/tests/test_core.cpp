@@ -183,12 +183,49 @@ static void testBuiltinUrls() {
     // The two One Pace addons carry separate labels, whatever their manifest says.
     AddonManifest m;
     CHECK(parseManifest(R"({"id": "com.onepace.fedew", "name": "!!! OUTDATED !!! One Pace Addon"})", onepaceOneUrl, m));
-    CHECK_EQ_STR(m.name, "One Pace Source One (Official)");
+    CHECK_EQ_STR(m.name, "One Pace Source One (Outdated)");
     CHECK(parseManifest(R"({"id": "org.onepace.rdbridge", "name": "One Pace Addon | P2P"})",
                         "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json", m));
-    CHECK_EQ_STR(m.name, "One Pace Source Two (Fan Made)");
+    CHECK_EQ_STR(m.name, "One Pace Source Two (P2P)");
     CHECK(parseManifest(R"({"id": "other", "name": "Other Addon"})", "https://example.com/manifest.json", m));
     CHECK_EQ_STR(m.name, "Other Addon");
+}
+
+static void testAddonList() {
+    std::printf("[test] addon list\n");
+    std::vector<std::string> urls;
+    CHECK(parseAddonList(R"({"addons": ["https://a.example/manifest.json", " https://b.example/manifest.json ", {"url": "https://c.example/manifest.json"}, "https://a.example/manifest.json", "ftp://bad.example/m.json", 7]})",
+                         urls));
+    CHECK_EQ_INT(urls.size(), 3);
+    if (urls.size() == 3) {
+        CHECK_EQ_STR(urls[0], "https://a.example/manifest.json");
+        CHECK_EQ_STR(urls[1], "https://b.example/manifest.json");
+        CHECK_EQ_STR(urls[2], "https://c.example/manifest.json");
+    }
+    CHECK(parseAddonList(R"(["http://plain.example/manifest.json"])", urls));
+    CHECK_EQ_INT(urls.size(), 1);
+    CHECK(!parseAddonList("not json", urls));
+    CHECK(urls.empty());
+    CHECK(!parseAddonList(R"({"addons": []})", urls));
+    CHECK(!parseAddonList(R"json({"addons": ["ftp://x.example", "javascript:alert(1)"]})json", urls));
+    std::string many = "{\"addons\":[";
+    for (int i = 0; i < 80; ++i) {
+        if (i) many += ",";
+        many += "\"https://host" + std::to_string(i) + ".example/manifest.json\"";
+    }
+    many += "]}";
+    CHECK(parseAddonList(many, urls));
+    CHECK_EQ_INT(urls.size(), 64);
+
+    // SD card cache: a valid list round-trips; an invalid list is never written.
+    const std::string path = "build_host/test_addon_list.json";
+    CHECK(saveAddonListFile(path, R"({"addons": ["https://one.example/manifest.json", "https://two.example/manifest.json"]})"));
+    const std::vector<std::string> loaded = loadAddonListFile(path);
+    CHECK_EQ_INT(loaded.size(), 2);
+    if (loaded.size() == 2) CHECK_EQ_STR(loaded[1], "https://two.example/manifest.json");
+    CHECK(!saveAddonListFile(path, "junk"));
+    CHECK(loadAddonListFile("build_host/no_such_addon_list.json").empty());
+    std::remove(path.c_str());
 }
 
 static void testStreamsResponse() {
@@ -263,6 +300,16 @@ static void testStreamsResponse() {
     // A bad body yields nothing instead of throwing.
     CHECK(parseStreamsResponse("{ nope", "HDHub").empty());
     CHECK(parseStreamsResponse(R"({"streams": []})", "HDHub").empty());
+
+    // Torrents: 0 seeders cannot stream and is dropped; a known count stays.
+    auto torrents = parseStreamsResponse(
+        R"({"streams":[{"name":"Torrentio","title":"Show 1080p Seeders: 0","infoHash":"DEAD0001"},{"name":"Torrentio","title":"Show 1080p Seeders: 25","infoHash":"LIVE0002"}]})",
+        "Torrentio");
+    CHECK_EQ_INT(torrents.size(), 1);
+    if (torrents.size() == 1) {
+        CHECK(torrents[0].isTorrent);
+        CHECK_EQ_INT(torrents[0].seeders, 25);
+    }
 }
 
 static void testCinemeta() {
@@ -339,11 +386,11 @@ static void testOnePace() {
     CHECK(isOnePaceAddonUrl("https://onepace.e6ip.com/abc/manifest.json"));
     CHECK(!isOnePaceAddonUrl("https://torrentio.strem.fun/manifest.json"));
 
-    const auto& sources = onePaceSources();
+    const std::vector<OnePaceSource> sources = onePaceSources();
     CHECK_EQ_INT(sources.size(), 2);
     if (sources.size() == 2) {
-        CHECK_EQ_STR(sources[0].label, "One Pace Source One (Official)");
-        CHECK_EQ_STR(sources[1].label, "One Pace Source Two (Fan Made)");
+        CHECK_EQ_STR(sources[0].label, "One Pace Source One (Outdated)");
+        CHECK_EQ_STR(sources[1].label, "One Pace Source Two (P2P)");
         CHECK_EQ_STR(sources[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
         CHECK_EQ_STR(sources[1].baseUrl,
                      "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/");
@@ -362,9 +409,9 @@ static void testOnePace() {
     if (!one.empty()) {
         CHECK_EQ_STR(one[0].item.id, "pp_onepace");
         CHECK_EQ_STR(one[0].item.type, "series");
-        CHECK_EQ_STR(one[0].item.name, "One Pace - Source One (Official)");
+        CHECK_EQ_STR(one[0].item.name, "One Pace - Source One (Outdated)");
         CHECK_EQ_STR(one[0].item.poster, "https://img/one.jpg");
-        CHECK_EQ_STR(one[0].addonName, "One Pace Source One (Official)");
+        CHECK_EQ_STR(one[0].addonName, "One Pace Source One (Outdated)");
         CHECK_EQ_STR(one[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
     }
     const std::string catTwo = R"({"metas":[
@@ -375,10 +422,10 @@ static void testOnePace() {
     auto two = parseOnePaceCatalog(catTwo, sources[1]);
     CHECK_EQ_INT(two.size(), 2);
     if (two.size() == 2) {
-        CHECK_EQ_STR(two[0].item.name, "One Pace - Source Two (Fan Made)");
+        CHECK_EQ_STR(two[0].item.name, "One Pace - Source Two (P2P)");
         CHECK_EQ_STR(two[0].item.imdbRating, "9.0");
         CHECK_EQ_STR(two[1].item.id, "pp_muhnpace");
-        CHECK_EQ_STR(two[1].item.name, "Muhn Pace - Source Two (Fan Made)");
+        CHECK_EQ_STR(two[1].item.name, "Muhn Pace - Source Two (P2P)");
     }
     CHECK(parseOnePaceCatalog("{ nope", sources[0]).empty());
 
@@ -459,6 +506,26 @@ static void testOnePace() {
     half.onGet(sources[0].baseUrl + "catalog/series/seriesCatalog.json", missing);
     half.onGet(sources[1].baseUrl + "catalog/anime/seriesCatalog.json", jsonResponse(catTwo));
     CHECK_EQ_INT(fetchOnePaceTitles(half).size(), 2);
+
+    // The active add-on list decides where the One Pace sources are: an online update can
+    // move them. A missing source has an empty base URL; an empty list is the built-in one.
+    setOnePaceAddonUrls({"https://mirror.example/onepacestremio/manifest.json",
+                         "https://other.example/manifest.json",
+                         "https://mirror.example/onepace.e6ip.com/manifest.json"});
+    const std::vector<OnePaceSource> moved = onePaceSources();
+    CHECK_EQ_INT(moved.size(), 2);
+    if (moved.size() == 2) {
+        CHECK_EQ_STR(moved[0].baseUrl, "https://mirror.example/onepacestremio/");
+        CHECK_EQ_STR(moved[1].baseUrl, "https://mirror.example/onepace.e6ip.com/");
+    }
+    setOnePaceAddonUrls({"https://only.example/onepace.e6ip.com/manifest.json"});
+    CHECK(onePaceSources()[0].baseUrl.empty());
+    CHECK(onePaceBaseUrlFor("pp_onepace").empty());
+    CHECK(onePaceBaseUrlFor("pp_onepacee").find("only.example") != std::string::npos);
+    setOnePaceAddonUrls({});
+    CHECK_EQ_STR(onePaceSources()[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
+    CHECK_EQ_STR(onePaceSources()[1].baseUrl,
+                 "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/");
 }
 
 static void testVerifierRules() {
@@ -477,6 +544,11 @@ static void testVerifierRules() {
     CHECK_EQ_STR(judgeResponse(429, "", "", false).note, "Busy");
     CHECK_EQ_INT((int)judgeResponse(404, "", "", false).status, (int)SourceStatus::DEAD);
     CHECK_EQ_STR(judgeResponse(404, "", "", false).note, "HTTP 404");
+    // A server error is not proof of a dead link: keep it unverified and retry once.
+    CHECK_EQ_INT((int)judgeResponse(502, "", "", false).status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(judgeResponse(502, "", "", false).note, "HTTP 502");
+    CHECK_EQ_INT((int)judgeResponse(503, "text/html", "<html>busy</html>", false).status,
+                 (int)SourceStatus::UNKNOWN);
     CHECK_EQ_INT((int)judgeResponse(200, "application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-VERSION:3", true).status,
                  (int)SourceStatus::WORKING);
     CHECK_EQ_INT((int)judgeResponse(200, "application/vnd.apple.mpegurl", "<html>", true).status,
@@ -557,6 +629,8 @@ static void testVerifierRules() {
     CHECK(shouldRetry(SourceHealth::unknown("Slow")));
     CHECK(shouldRetry(SourceHealth::unknown("Busy")));
     CHECK(shouldRetry(SourceHealth::unknown("")));
+    CHECK(shouldRetry(SourceHealth::unknown("HTTP 503")));
+    CHECK(shouldRetry(SourceHealth::unknown("Unreachable")));
     CHECK(!shouldRetry(SourceHealth::unknown("HTTP 403")));
     CHECK(!shouldRetry(SourceHealth::unknown("HTTP 401")));
     CHECK(!shouldRetry(SourceHealth::unknown("Web player")));
@@ -741,6 +815,90 @@ static void testVerifyRangeRetryAndHls() {
         CHECK(hls->isM3u8);
         CHECK(hls->health.isHls);
     }
+
+    // Hosts that refuse a Range request with 403/405: a plain GET can still work. A plain
+    // GET that also says 403 keeps the link unverified (no second probe).
+    MockHttpClient rangeHttp;
+    HttpResponse range403;
+    range403.code = 403;
+    rangeHttp.queueProbe("https://range403.example/a.mkv", range403);
+    rangeHttp.onGet("https://range403.example/a.mkv", probeOk());
+    HttpResponse range405;
+    range405.code = 405;
+    rangeHttp.queueProbe("https://range405.example/b.mkv", range405);
+    rangeHttp.onGet("https://range405.example/b.mkv", probeOk());
+    rangeHttp.onProbe("https://still403.example/c.mkv", range403);
+    rangeHttp.onGet("https://still403.example/c.mkv", range403);
+    std::vector<StreamSource> ranged;
+    StreamSource r1;
+    r1.serverName = "Range 403";
+    r1.url = "https://range403.example/a.mkv";
+    ranged.push_back(r1);
+    StreamSource r2;
+    r2.serverName = "Range 405";
+    r2.url = "https://range405.example/b.mkv";
+    ranged.push_back(r2);
+    StreamSource r3;
+    r3.serverName = "Still 403";
+    r3.url = "https://still403.example/c.mkv";
+    ranged.push_back(r3);
+    verifySources(rangeHttp, ranged);
+    const StreamSource* fixed403 = findSource(ranged, "Range 403");
+    const StreamSource* fixed405 = findSource(ranged, "Range 405");
+    const StreamSource* still403 = findSource(ranged, "Still 403");
+    CHECK(fixed403 && fixed405 && still403);
+    if (fixed403) CHECK_EQ_INT((int)fixed403->health.status, (int)SourceStatus::WORKING);
+    if (fixed405) CHECK_EQ_INT((int)fixed405->health.status, (int)SourceStatus::WORKING);
+    if (still403) {
+        CHECK_EQ_INT((int)still403->health.status, (int)SourceStatus::UNKNOWN);
+        CHECK_EQ_STR(still403->health.note, "HTTP 403");
+    }
+    CHECK_EQ_INT(rangeHttp.probeCount("https://range403.example/a.mkv"), 1);
+    CHECK(rangeHttp.getCount("https://range403.example/a.mkv") >= 1);
+    CHECK_EQ_INT(rangeHttp.probeCount("https://still403.example/c.mkv"), 1);
+
+    // 5xx and network errors are retried; a link that answers on the retry is Working.
+    MockHttpClient retryHttp;
+    HttpResponse busy503;
+    busy503.code = 503;
+    retryHttp.queueProbe("https://busy.example/a.mkv", busy503);
+    retryHttp.queueProbe("https://busy.example/a.mkv", probeOk());
+    HttpResponse reset;
+    reset.code = 0;
+    reset.error = "Connection reset by peer";
+    retryHttp.queueProbe("https://reset.example/b.mkv", reset);
+    retryHttp.queueProbe("https://reset.example/b.mkv", probeOk());
+    HttpResponse dnsFail;
+    dnsFail.code = 0;
+    dnsFail.error = "Could not resolve host";
+    retryHttp.onProbe("https://down.example/c.mkv", dnsFail);
+    std::vector<StreamSource> flaky;
+    StreamSource f1;
+    f1.serverName = "Busy then fine";
+    f1.url = "https://busy.example/a.mkv";
+    flaky.push_back(f1);
+    StreamSource f2;
+    f2.serverName = "Reset then fine";
+    f2.url = "https://reset.example/b.mkv";
+    flaky.push_back(f2);
+    StreamSource f3;
+    f3.serverName = "Down";
+    f3.url = "https://down.example/c.mkv";
+    flaky.push_back(f3);
+    verifySources(retryHttp, flaky);
+    const StreamSource* busyFine = findSource(flaky, "Busy then fine");
+    const StreamSource* resetFine = findSource(flaky, "Reset then fine");
+    const StreamSource* down = findSource(flaky, "Down");
+    CHECK(busyFine && resetFine && down);
+    if (busyFine) CHECK_EQ_INT((int)busyFine->health.status, (int)SourceStatus::WORKING);
+    if (resetFine) CHECK_EQ_INT((int)resetFine->health.status, (int)SourceStatus::WORKING);
+    if (down) {
+        CHECK_EQ_INT((int)down->health.status, (int)SourceStatus::UNKNOWN);
+        CHECK_EQ_STR(down->health.note, "Unreachable");
+    }
+    CHECK_EQ_INT(retryHttp.probeCount("https://busy.example/a.mkv"), 2);
+    CHECK_EQ_INT(retryHttp.probeCount("https://reset.example/b.mkv"), 2);
+    CHECK_EQ_INT(retryHttp.probeCount("https://down.example/c.mkv"), 2);
 
     // nextWorkingDirectIndex: working direct links only, skipping tried URLs, torrents,
     // dead links and web pages.
@@ -1000,6 +1158,37 @@ static void testCheckSourcePage() {
     CHECK_EQ_INT((int)page[5].health.status, (int)SourceStatus::DEAD);
     CHECK_EQ_INT((int)page[6].health.status, (int)SourceStatus::DEAD);
 
+    // 5xx and network errors are inconclusive: queued for the retry pass; a 503 that
+    // answers on the retry turns Working, a failing host stays Unverified "Unreachable".
+    MockHttpClient flakyHttp;
+    HttpResponse error503;
+    error503.code = 503;
+    flakyHttp.queueProbe("https://busy.example/a.mkv", error503);
+    flakyHttp.queueProbe("https://busy.example/a.mkv", probeOk());
+    HttpResponse networkError;
+    networkError.code = 0;
+    networkError.error = "Could not resolve host";
+    flakyHttp.onProbe("https://down.example/b.mkv", networkError);
+    std::vector<StreamSource> flakyPage;
+    flakyPage.push_back(make("Busy 1080p", "https://busy.example/a.mkv", "1080P"));
+    flakyPage.push_back(make("Down 720p", "https://down.example/b.mkv", "720P"));
+    std::vector<int> flakyRetry = checkSourcePage(flakyHttp, flakyPage);
+    CHECK_EQ_INT((int)flakyPage[0].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(flakyPage[0].health.note, "HTTP 503");
+    CHECK_EQ_INT((int)flakyPage[1].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(flakyPage[1].health.note, "Unreachable");
+    CHECK_EQ_INT(flakyRetry.size(), 2);
+    if (flakyRetry.size() == 2) {
+        CHECK_EQ_INT(flakyRetry[0], 0);
+        CHECK_EQ_INT(flakyRetry[1], 1);
+    }
+    retrySourcePage(flakyHttp, flakyPage, flakyRetry);
+    CHECK_EQ_INT((int)flakyPage[0].health.status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)flakyPage[1].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(flakyPage[1].health.note, "Unreachable");
+    CHECK_EQ_INT(flakyHttp.probeCount("https://busy.example/a.mkv"), 2);
+    CHECK_EQ_INT(flakyHttp.probeCount("https://down.example/b.mkv"), 2);
+
     // Empty page: no probes, no callbacks; out-of-range indexes are ignored.
     std::vector<StreamSource> empty;
     int emptyCalls = 0;
@@ -1227,50 +1416,110 @@ static void testAnimePrefs() {
     std::printf("[test] anime prefs\n");
     CHECK_EQ_STR(animeAudioLabel(AnimeAudio::Subbed), "Subbed");
     CHECK_EQ_STR(animeAudioLabel(AnimeAudio::Dubbed), "Dubbed");
+    CHECK_EQ_STR(animeAudioLabel(AnimeAudio::Both), "Both");
+    CHECK_EQ_STR(animeAudioDetail(AnimeAudio::Subbed), "Japanese audio, English subtitles");
+    CHECK_EQ_STR(animeAudioDetail(AnimeAudio::Dubbed), "English audio");
+    CHECK_EQ_STR(animeAudioDetail(AnimeAudio::Both), "Japanese or English audio");
+    CHECK_EQ_STR(animeBestStreamLabel(AnimeBestStream::Off), "Off");
+    CHECK_EQ_STR(animeBestStreamLabel(AnimeBestStream::Subbed), "Best subbed");
+    CHECK_EQ_STR(animeBestStreamLabel(AnimeBestStream::Dubbed), "Best dubbed");
+    CHECK(animeBestStreamAudio(AnimeBestStream::Subbed) == AnimeAudio::Subbed);
+    CHECK(animeBestStreamAudio(AnimeBestStream::Dubbed) == AnimeAudio::Dubbed);
+    CHECK(animeBestStreamAudio(AnimeBestStream::Off) == AnimeAudio::Subbed);
+
+    // Choices cycle with Right/A (+1) and Left (-1).
+    CHECK(nextAnimeAudio(AnimeAudio::Subbed, 1) == AnimeAudio::Dubbed);
+    CHECK(nextAnimeAudio(AnimeAudio::Dubbed, 1) == AnimeAudio::Both);
+    CHECK(nextAnimeAudio(AnimeAudio::Both, 1) == AnimeAudio::Subbed);
+    CHECK(nextAnimeAudio(AnimeAudio::Subbed, -1) == AnimeAudio::Both);
+    CHECK(nextAnimeBestStream(AnimeBestStream::Off, 1) == AnimeBestStream::Subbed);
+    CHECK(nextAnimeBestStream(AnimeBestStream::Subbed, 1) == AnimeBestStream::Dubbed);
+    CHECK(nextAnimeBestStream(AnimeBestStream::Dubbed, 1) == AnimeBestStream::Off);
+    CHECK(nextAnimeBestStream(AnimeBestStream::Off, -1) == AnimeBestStream::Dubbed);
+
     const std::string path = "build_host/anime_settings_test.txt";
     std::remove(path.c_str());
     AnimePrefs def = loadAnimePrefs(path);
     CHECK(def.audio == AnimeAudio::Subbed);
-    CHECK(!def.autoPlayBest);
+    CHECK(def.bestStream == AnimeBestStream::Off);
 
     AnimePrefs p;
-    p.audio = AnimeAudio::Dubbed;
-    p.autoPlayBest = true;
+    p.audio = AnimeAudio::Both;
+    p.bestStream = AnimeBestStream::Dubbed;
     CHECK(saveAnimePrefs(path, p));
     AnimePrefs got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Both);
+    CHECK(got.bestStream == AnimeBestStream::Dubbed);
+
+    p.audio = AnimeAudio::Dubbed;
+    p.bestStream = AnimeBestStream::Subbed;
+    CHECK(saveAnimePrefs(path, p));
+    got = loadAnimePrefs(path);
     CHECK(got.audio == AnimeAudio::Dubbed);
-    CHECK(got.autoPlayBest);
+    CHECK(got.bestStream == AnimeBestStream::Subbed);
 
     p.audio = AnimeAudio::Subbed;
-    p.autoPlayBest = false;
+    p.bestStream = AnimeBestStream::Off;
     CHECK(saveAnimePrefs(path, p));
     got = loadAnimePrefs(path);
     CHECK(got.audio == AnimeAudio::Subbed);
-    CHECK(!got.autoPlayBest);
+    CHECK(got.bestStream == AnimeBestStream::Off);
 
     // Tolerant parsing: comments, spaces, CRLF, unknown keys, bad values.
     {
         std::FILE* f = std::fopen(path.c_str(), "wb");
         CHECK(f != nullptr);
         if (f) {
-            std::fputs("# anime settings\r\n  audio = DUB \r\nfoo=bar\r\nauto_best=yes\r\n", f);
+            std::fputs("# anime settings\r\n  audio = DUB \r\nfoo=bar\r\nbest_stream = sub\r\n", f);
             std::fclose(f);
         }
     }
     got = loadAnimePrefs(path);
     CHECK(got.audio == AnimeAudio::Dubbed);
-    CHECK(got.autoPlayBest);
+    CHECK(got.bestStream == AnimeBestStream::Subbed);
     {
         std::FILE* f = std::fopen(path.c_str(), "wb");
         CHECK(f != nullptr);
         if (f) {
-            std::fputs("audio=subbed\nauto_best=maybe\n", f);
+            std::fputs("audio=both\nbest_stream=maybe\n", f);
             std::fclose(f);
         }
     }
     got = loadAnimePrefs(path);
-    CHECK(got.audio == AnimeAudio::Subbed);
-    CHECK(!got.autoPlayBest);
+    CHECK(got.audio == AnimeAudio::Both);
+    CHECK(got.bestStream == AnimeBestStream::Off);
+    // Older settings files: auto_best=1 maps to the best stream for the saved audio.
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fputs("audio=dub\nauto_best=1\n", f);
+            std::fclose(f);
+        }
+    }
+    got = loadAnimePrefs(path);
+    CHECK(got.audio == AnimeAudio::Dubbed);
+    CHECK(got.bestStream == AnimeBestStream::Dubbed);
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fputs("audio=sub\nauto_best=1\n", f);
+            std::fclose(f);
+        }
+    }
+    got = loadAnimePrefs(path);
+    CHECK(got.bestStream == AnimeBestStream::Subbed);
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fputs("audio=sub\nauto_best=1\nbest_stream=off\n", f);
+            std::fclose(f);
+        }
+    }
+    got = loadAnimePrefs(path);
+    CHECK(got.bestStream == AnimeBestStream::Off);
     // Empty path and missing file keep the defaults.
     CHECK(loadAnimePrefs("").audio == AnimeAudio::Subbed);
     CHECK(!saveAnimePrefs("", p));
@@ -1310,6 +1559,24 @@ static void testReleaseAudio() {
     CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Foreign, AnimeAudio::Subbed), 3);
     CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dub, AnimeAudio::Dubbed), 0);
     CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Sub, AnimeAudio::Dubbed), 2);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dual, AnimeAudio::Both), 0);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Sub, AnimeAudio::Both), 1);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Dub, AnimeAudio::Both), 1);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Unknown, AnimeAudio::Both), 2);
+    CHECK_EQ_INT(releaseAudioRank(ReleaseAudio::Foreign, AnimeAudio::Both), 3);
+
+    CHECK(releaseAudioAllowed(ReleaseAudio::Sub, AnimeAudio::Subbed));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Dual, AnimeAudio::Subbed));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Unknown, AnimeAudio::Subbed));
+    CHECK(!releaseAudioAllowed(ReleaseAudio::Dub, AnimeAudio::Subbed));
+    CHECK(!releaseAudioAllowed(ReleaseAudio::Foreign, AnimeAudio::Subbed));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Dub, AnimeAudio::Dubbed));
+    CHECK(!releaseAudioAllowed(ReleaseAudio::Sub, AnimeAudio::Dubbed));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Sub, AnimeAudio::Both));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Dub, AnimeAudio::Both));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Dual, AnimeAudio::Both));
+    CHECK(releaseAudioAllowed(ReleaseAudio::Unknown, AnimeAudio::Both));
+    CHECK(!releaseAudioAllowed(ReleaseAudio::Foreign, AnimeAudio::Both));
 }
 
 static void testAudioMatch() {
@@ -1340,6 +1607,12 @@ static void testAudioMatch() {
     CHECK(!audioMatchesPreference({"eng", "fre"}, AnimeAudio::Subbed));
     CHECK(!audioMatchesPreference({"jpn", "jpn"}, AnimeAudio::Dubbed));
     CHECK(!audioMatchesPreference({"spa", "eng"}, AnimeAudio::Subbed));
+    CHECK(audioMatchesPreference({"jpn"}, AnimeAudio::Both));
+    CHECK(audioMatchesPreference({"eng"}, AnimeAudio::Both));
+    CHECK(audioMatchesPreference({"jpn", "eng"}, AnimeAudio::Both));
+    CHECK(audioMatchesPreference({"und"}, AnimeAudio::Both));
+    CHECK(audioMatchesPreference({"spa", "eng"}, AnimeAudio::Both));
+    CHECK(!audioMatchesPreference({"spa", "fre"}, AnimeAudio::Both));
 }
 
 static void testSortSourcesForAudio() {
@@ -1384,6 +1657,22 @@ static void testSortSourcesForAudio() {
     CHECK_EQ_STR(v2[1].serverName, "Show Dub 720p");
     CHECK_EQ_STR(v2[2].serverName, "Untagged 1080p");
     CHECK_EQ_STR(v2[3].serverName, "Show Sub 1080p");
+
+    // Both: dual audio first, then subbed and dubbed releases, then untagged, other last.
+    std::vector<StreamSource> v3;
+    v3.push_back(make("Untagged 1080p", "https://a.example/u.mkv", "1080P", SourceStatus::WORKING, 50));
+    v3.push_back(make("Show Sub 720p", "https://b.example/s.mkv", "720P", SourceStatus::WORKING, 100));
+    v3.push_back(make("Show Dub 1080p", "https://c.example/d.mkv", "1080P", SourceStatus::WORKING, 100));
+    v3.push_back(make("Show Sub 1080p", "https://d.example/s.mkv", "1080P", SourceStatus::WORKING, 200));
+    v3.push_back(make("Show Dual Audio 720p", "https://e.example/x.mkv", "720P", SourceStatus::WORKING, 100));
+    v3.push_back(make("Show French 1080p", "https://f.example/f.mkv", "1080P", SourceStatus::WORKING, 10));
+    sortSourcesForAudio(v3, AnimeAudio::Both);
+    CHECK_EQ_STR(v3[0].serverName, "Show Dual Audio 720p");
+    CHECK_EQ_STR(v3[1].serverName, "Show Dub 1080p");
+    CHECK_EQ_STR(v3[2].serverName, "Show Sub 1080p");
+    CHECK_EQ_STR(v3[3].serverName, "Show Sub 720p");
+    CHECK_EQ_STR(v3[4].serverName, "Untagged 1080p");
+    CHECK_EQ_STR(v3[5].serverName, "Show French 1080p");
 }
 
 static void testPickBestStream() {
@@ -1427,6 +1716,43 @@ static void testPickBestStream() {
     CHECK(j >= 0);
     if (j >= 0) CHECK_EQ_STR(v[static_cast<size_t>(j)].serverName, "Show Dub 1080p");
     CHECK_EQ_INT(pickBestStreamIndex({}, AnimeAudio::Subbed, none), -1);
+
+    // Both: any audio works, dual audio first; untagged is accepted, other languages are not.
+    std::vector<StreamSource> both;
+    both.push_back(make("Show Sub 720p", "https://a.example/s720.mkv", "720P", SourceStatus::WORKING));
+    both.push_back(make("Show Dub 1080p", "https://b.example/d1080.mkv", "1080P", SourceStatus::WORKING));
+    both.push_back(make("Untagged 1080p", "https://c.example/u1080.mkv", "1080P", SourceStatus::WORKING));
+    both.push_back(make("Show Dual Audio 720p", "https://e.example/x720.mkv", "720P", SourceStatus::WORKING));
+    both.push_back(make("Show French 1080p", "https://f.example/f1080.mkv", "1080P", SourceStatus::WORKING));
+    both.push_back(make("Unverified 1080p", "https://d.example/u.mkv", "1080P", SourceStatus::UNKNOWN));
+    sortSourcesForAudio(both, AnimeAudio::Both);
+    std::vector<std::string> bothTried;
+    int k = pickBestStreamIndex(both, AnimeAudio::Both, bothTried);
+    CHECK(k >= 0);
+    if (k >= 0) {
+        CHECK_EQ_STR(both[static_cast<size_t>(k)].serverName, "Show Dual Audio 720p");
+        bothTried.push_back(both[static_cast<size_t>(k)].url);
+    }
+    k = pickBestStreamIndex(both, AnimeAudio::Both, bothTried);
+    CHECK(k >= 0);
+    if (k >= 0) {
+        CHECK_EQ_STR(both[static_cast<size_t>(k)].serverName, "Show Dub 1080p");
+        bothTried.push_back(both[static_cast<size_t>(k)].url);
+    }
+    k = pickBestStreamIndex(both, AnimeAudio::Both, bothTried);
+    CHECK(k >= 0);
+    if (k >= 0) {
+        CHECK_EQ_STR(both[static_cast<size_t>(k)].serverName, "Show Sub 720p");
+        bothTried.push_back(both[static_cast<size_t>(k)].url);
+    }
+    k = pickBestStreamIndex(both, AnimeAudio::Both, bothTried);
+    CHECK(k >= 0);
+    if (k >= 0) {
+        CHECK_EQ_STR(both[static_cast<size_t>(k)].serverName, "Untagged 1080p");
+        bothTried.push_back(both[static_cast<size_t>(k)].url);
+    }
+    // The unverified link and the French release are not auto-played.
+    CHECK_EQ_INT(pickBestStreamIndex(both, AnimeAudio::Both, bothTried), -1);
 
     // verifySourcesForAudio() sorts the verified list for the audio choice.
     MockHttpClient http;
@@ -1689,6 +2015,7 @@ static void testNami() {
 int main() {
     testManifest();
     testBuiltinUrls();
+    testAddonList();
     testStreamsResponse();
     testMpvHeaders();
     testNonVideoSource();

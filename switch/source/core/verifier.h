@@ -18,8 +18,9 @@ SourceHealth judgeResponse(int code,
                            const std::string& bodyPrefix,
                            bool looksLikeHls);
 
-// Inconclusive results worth one more try: "Slow", "Busy", or an empty-note UNKNOWN.
-// HTTP 401/403, "Web player" and "DASH" are stable answers and are not retried.
+// Inconclusive results worth one more try: "Slow", "Busy", "Unreachable", an HTTP 5xx
+// note or an empty-note UNKNOWN. HTTP 401/403, "Web player" and "DASH" are stable
+// answers and are not retried.
 bool shouldRetry(const SourceHealth& health);
 
 bool isTorrentUrl(const std::string& url);
@@ -43,8 +44,9 @@ void sortSources(std::vector<StreamSource>& sources);
 // choice.
 void sortSourcesForAudio(std::vector<StreamSource>& sources, AnimeAudio audio);
 
-// Probe every direct source concurrently (at most 10 at a time, 5 s probe timeout), one
-// retry for inconclusive results after 600 ms, judge torrents by seeders, then sortSources().
+// Probe every direct source concurrently (at most 10 at a time, 8 s probe timeout), one
+// retry for inconclusive results after 600 ms (10 s timeout), judge torrents by seeders,
+// then sortSources().
 void verifySources(HttpClient& http,
                    std::vector<StreamSource>& sources,
                    const std::function<void(int done, int total)>& progress = nullptr);
@@ -66,8 +68,8 @@ std::vector<int> checkSourcePage(
     std::vector<StreamSource>& page,
     const std::function<void(int index, const StreamSource& source)>& onResult = nullptr);
 
-// Probe the listed direct links of a checked page once more (concurrently) and update
-// `page`; onResult runs as each answer arrives.
+// Probe the listed direct links of a checked page once more (concurrently, 10 s timeout)
+// and update `page`; onResult runs as each answer arrives.
 void retrySourcePage(
     HttpClient& http,
     std::vector<StreamSource>& page,
