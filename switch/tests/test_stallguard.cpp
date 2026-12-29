@@ -1,5 +1,6 @@
 // Host unit tests for stream stall detection (switch/source/core/stallguard.*).
 // Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
+#include <cmath>
 #include <cstdio>
 #include <limits>
 
@@ -39,25 +40,71 @@ static void testProgress() {
     StallGuard g;
     double pos = 10.0;
     CHECK(!g.update(true, true, false, false, pos, 1.0));
-    // Advancing position clears the timer, however long playback runs.
+    // Advancing at normal speed clears the timer, however long playback runs.
     for (int i = 0; i < 30; ++i) {
         pos += 0.5;
-        CHECK(!g.update(true, true, false, false, pos, 1.0));
+        CHECK(!g.update(true, true, false, false, pos, 0.5));
         CHECK(g.timer() == 0.0);
     }
     // A tiny position jitter (<= 0.01 s) is not progress.
     CHECK(!g.update(true, true, false, false, pos + 0.005, 2.0));
     CHECK(g.timer() == 2.0);
-    // A change just above 0.01 s is progress and clears the timer.
-    CHECK(!g.update(true, true, false, false, pos + 0.02, 6.0));
+    // A forward seek clears the timer.
+    CHECK(!g.update(true, true, false, false, pos + 30.0, 0.1));
     CHECK(g.timer() == 0.0);
     // Without more progress the 8 s timer starts again from zero.
-    CHECK(!g.update(true, true, false, false, pos + 0.02, 7.0));
-    CHECK(!g.update(true, true, false, false, pos + 0.02, 0.5));
+    CHECK(!g.update(true, true, false, false, pos + 30.0, 7.0));
+    CHECK(!g.update(true, true, false, false, pos + 30.0, 0.5));
     CHECK(g.timer() == 7.5);
-    CHECK(g.update(true, true, false, false, pos + 0.02, 0.5));
+    CHECK(g.update(true, true, false, false, pos + 30.0, 0.5));
     CHECK(g.timer() == 8.0);
-    CHECK(g.update(true, true, false, false, pos + 0.02, 0.1));
+    CHECK(g.update(true, true, false, false, pos + 30.0, 0.1));
+}
+
+static void testTinyProgress() {
+    std::printf("[test] tiny progress steps\n");
+    CHECK(StallGuard::kMinProgressRate == 0.25);
+    // A stream that only creeps (0.02 s of position every 7 s) still counts as stalled:
+    // the tiny steps do not clear the 8 s timer.
+    StallGuard g;
+    double pos = 10.0;
+    CHECK(!g.update(true, true, false, false, pos, 0.1));
+    bool tripped = false;
+    double elapsed = 0.0;
+    for (int i = 0; i < 300 && !tripped; ++i) {
+        if (i % 70 == 69) pos += 0.02;
+        elapsed += 0.1;
+        tripped = g.update(true, true, false, false, pos, 0.1);
+    }
+    CHECK(tripped);
+    CHECK(elapsed > 7.9 && elapsed < 9.0);
+
+    // Slow playback (0.3x) is real progress: the timer stays at zero.
+    g.reset();
+    pos = 100.0;
+    CHECK(!g.update(true, true, false, false, pos, 0.1));
+    bool everTripped = false;
+    for (int i = 0; i < 1200; ++i) {
+        pos += 0.03;
+        if (g.update(true, true, false, false, pos, 0.1)) everTripped = true;
+    }
+    CHECK(!everTripped);
+    CHECK(g.timer() == 0.0);
+
+    // Buffering with the same tiny progress steps still reaches the 45 s limit.
+    g.reset();
+    pos = 200.0;
+    CHECK(!g.update(true, true, false, false, pos, 0.1, true));
+    tripped = false;
+    elapsed = 0.0;
+    for (int i = 0; i < 600 && !tripped; ++i) {
+        if (i % 70 == 69) pos += 0.02;
+        elapsed += 0.1;
+        tripped = g.update(true, true, false, false, pos, 0.1, true);
+    }
+    CHECK(tripped);
+    CHECK(g.bufferingTimer() >= StallGuard::kBufferingTimeoutSec);
+    CHECK(elapsed > 44.9 && elapsed < 46.5);
 }
 
 static void testPause() {
@@ -338,9 +385,86 @@ static void testBudgetProgressReset() {
     CHECK(!b.takeSwitch(FailCause::Stalled));
 }
 
+static void testMainFailoverCounter() {
+    std::printf("[test] main failover counter\n");
+    CHECK(kMaxMainFailovers == 3);
+    CHECK(MainFailoverCounter::kResetPlaySec == 60.0);
+    MainFailoverCounter c;
+    CHECK(c.switches() == 0);
+    CHECK(!c.exhausted());
+    // At most 3 automatic switches; the next one is refused and not counted.
+    CHECK(c.takeSwitch());
+    CHECK(c.takeSwitch());
+    CHECK(c.takeSwitch());
+    CHECK(c.switches() == 3);
+    CHECK(c.exhausted());
+    CHECK(!c.takeSwitch());
+    CHECK(c.switches() == 3);
+
+    // A stream that plays with progress for 60 s clears the count.
+    double pos = 0.0;
+    c.noteProgress(pos, 1.0);  // first sample only records the position
+    CHECK(c.progressSec() == 0.0);
+    for (int i = 0; i < 59; ++i) {
+        pos += 0.5;
+        c.noteProgress(pos, 1.0);
+    }
+    CHECK(c.progressSec() == 59.0);
+    CHECK(c.switches() == 3);
+    pos += 0.5;
+    c.noteProgress(pos, 1.0);
+    CHECK(c.progressSec() == 0.0);
+    CHECK(c.switches() == 0);
+    CHECK(!c.exhausted());
+    // The next switch counts from 1 again.
+    CHECK(c.takeSwitch());
+    CHECK(c.switches() == 1);
+
+    // A frozen or backward stream adds no progress.
+    c.reset();
+    CHECK(c.takeSwitch());
+    CHECK(c.takeSwitch());
+    CHECK(c.switches() == 2);
+    c.noteProgress(50.0, 1.0);
+    for (int i = 0; i < 120; ++i) c.noteProgress(50.0, 1.0);
+    CHECK(c.progressSec() == 0.0);
+    c.noteProgress(20.0, 1.0);  // seek back
+    CHECK(c.progressSec() == 0.0);
+    c.noteProgress(20.5, 1.0);
+    CHECK(c.progressSec() == 1.0);
+    CHECK(c.switches() == 2);
+    // A switch starts the progress count again.
+    CHECK(c.takeSwitch());
+    CHECK(c.switches() == 3);
+    CHECK(c.progressSec() == 0.0);
+    CHECK(c.exhausted());
+    // A short stretch of progress does not clear the used-up count.
+    double p = 100.0;
+    c.noteProgress(p, 1.0);  // first sample of the new stream
+    for (int i = 0; i < 20; ++i) {
+        p += 0.5;
+        c.noteProgress(p, 1.0);
+    }
+    CHECK(c.progressSec() == 20.0);
+    CHECK(c.exhausted());
+    CHECK(!c.takeSwitch());
+    // Bad input is ignored.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    c.noteProgress(nan, 1.0);
+    c.noteProgress(500.0, 0.0);
+    c.noteProgress(500.0, -1.0);
+    CHECK(c.progressSec() == 20.0);
+    // reset() clears everything (a manual pick).
+    c.reset();
+    CHECK(c.switches() == 0);
+    CHECK(c.progressSec() == 0.0);
+    CHECK(!c.exhausted());
+}
+
 int main() {
     testTimeout();
     testProgress();
+    testTinyProgress();
     testPause();
     testSeek();
     testEof();
@@ -349,6 +473,7 @@ int main() {
     testFailoverStart();
     testFailoverBudget();
     testBudgetProgressReset();
+    testMainFailoverCounter();
     std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

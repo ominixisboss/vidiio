@@ -110,17 +110,24 @@ What it does:
   instead of a black screen. If a stream loads but shows no picture (15 seconds for a
   direct link, 45 seconds for a torrent stream), the player logs it and retries the same
   position with software decoding. If there still is no picture after 60 more seconds, it
-  shows a clear error instead of a black screen. In both editions the player treats a
+  shows a clear error instead of a black screen.   In both editions the player treats a
   stream that has loaded, drawn frames and then makes no playback progress for 8 s as
-  failed. While mpv waits for its network cache (slow Wi-Fi), the stream counts as
-  buffering, not stalled: it gets 45 s of buffering before failover. When a stream fails
+  failed. Tiny position steps cannot hold that off: the stall timer counts wall time and
+  only a real forward step (at least a quarter of the time it took) takes time off it, so
+  a stream that moves 0.02 s every 7 s still fails after about 8 s. While mpv waits for
+  its network cache (slow Wi-Fi), the stream counts as buffering, not stalled: it gets
+  45 s of buffering before failover, and the player shows a "Buffering..." sign instead of
+  a frozen picture. The log notes when buffering starts and ends (`stall guard: buffering
+  started at ...` / `stall guard: buffering ended after ...`). When a stream fails
   to load or fails while playing (network error, bad file, unsupported codec, dead
   torrent, stall or long buffering), `vidiio.nro` switches to the next working direct
   source, up to 3 times, before it stops on the error card; the Sources selection follows
   the stream being tried, and a stall or long-buffering failover uses the same 3-switch
-  cap (its switch notice still says "Stream failed."). Vidiio Anime has no 3-switch cap:
+  cap (its switch notice still says "Stream failed."). One stream that plays with progress
+  for 60 s clears that 3-switch count, so switches far apart in a long movie do not add
+  up; a manual source pick also clears it. Vidiio Anime has no 3-switch cap:
   it keeps using the checked sources and checking the next page (see **Best stream**
-  above). On a stall the live position is saved first, and in Vidiio Anime the next
+  above). On a stall the live position is saved first, and in both editions the next
   source starts from it; the position is kept while failover tries sources that fail to
   load. In Vidiio Anime a stalled or long-buffering stream counts against a failover
   budget of 4 switches per playback session: when it is used up, the app stops on the
@@ -314,7 +321,7 @@ anime titles play (the app still only browses anime):
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
   Anime audio choice, best-stream auto-play, paged Sources list and the stall failover
-  extras above (live stall start position, 4-switch budget, switch reasons).
+  extras above (4-switch budget, switch reasons).
 
 ### Check list on the Switch
 

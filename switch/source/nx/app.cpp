@@ -1005,15 +1005,18 @@ struct App::Impl {
     bool animeAutoTrying = false;            // Vidiio Anime: auto-play is loading / testing a stream
     bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
     std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
-    StallGuard animeStall;                    // 8 s stall / 45 s buffering guard (core/stallguard.h)
-    double stallResumePos = -1.0;             // Vidiio Anime: live stall position for the next source
+    StallGuard animeStall;                    // 8 s stall / 45 s buffering guard, both editions (core/stallguard.h)
+    bool stallBuffering = false;              // player is waiting for the network cache (log state)
+    double stallBufferingSec = 0.0;           // seconds the current cache wait has lasted
+    double stallResumePos = -1.0;             // live stall position for the next source after a stall
     std::string stallResumeKey;               // play key the live stall position belongs to
     StallFailoverBudget stallBudget;          // Vidiio Anime: stall/buffering switch budget per session
+    MainFailoverCounter mainFailover;         // Vidiio (main): 3-switch automatic failover counter
     FailCause animeFailCause = FailCause::Failed;  // Vidiio Anime: why the player is switching
     // Auto-switch to the next working direct source when a stream fails in the player.
     std::string playingSourceUrl;                // stream the player is playing (or trying)
     std::vector<std::string> playFailoverTried;  // URLs already tried since the last manual pick
-    int playFailoverCount = 0;                   // automatic switches since the last manual pick
+    int playFailoverCount = 0;                   // Vidiio Anime: automatic switches since the last manual pick
 
     std::string playerTitle;
     std::string playerSub;
@@ -4038,6 +4041,8 @@ void App::Impl::beginPlay(const StreamSource& src) {
     playingSourceUrl = src.url;
     animeAutoAudioChecked = false;
     resetAnimeStall();
+    stallBuffering = false;
+    stallBufferingSec = 0.0;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -4075,7 +4080,6 @@ void App::Impl::beginPlay(const StreamSource& src) {
     // Resume where the viewer stopped (Android: 30 s minimum, not near the end). After a
     // stall, the live stall position wins over the last saved point.
     double resume = progress.resumePosition(playKey);
-#ifdef VIDIIO_ANIME_EDITION
     // A stall position is kept while failover loads sources: if a source fails to load,
     // the next one still starts there. Drop it only when another episode starts.
     if (stallResumePos >= 0.0 && stallResumeKey == playKey) {
@@ -4084,7 +4088,6 @@ void App::Impl::beginPlay(const StreamSource& src) {
     } else {
         clearStallResume();
     }
-#endif
     if (resume > 0.0) {
         hudNotice = "Resumed at " + fmtTime(resume);
         hudNoticeTimer = 4.0f;
@@ -4267,6 +4270,7 @@ const char* App::Impl::animeSwitchReason() const {
 void App::Impl::resetPlayFailover() {
     playFailoverTried.clear();
     playFailoverCount = 0;
+    mainFailover.reset();
 }
 
 // Stall detection (both editions): start fresh after a seek or a new stream.
@@ -4274,7 +4278,7 @@ void App::Impl::resetAnimeStall() {
     animeStall.reset();
 }
 
-// Vidiio Anime: drop the live stall position kept for the next failover start.
+// Drop the live stall position kept for the next failover start (both editions).
 void App::Impl::clearStallResume() {
     stallResumePos = -1.0;
     stallResumeKey.clear();
@@ -4286,7 +4290,6 @@ void App::Impl::clearStallResume() {
 // the next unchecked page and resume auto-play on Sources. Returns false when no candidate
 // is left (then the card is shown).
 bool App::Impl::tryNextSourceAfterError() {
-    constexpr int kMaxFailoverTries = 3;
     if (playingSourceUrl.empty()) return false;
 #ifdef VIDIIO_ANIME_EDITION
     // Vidiio Anime: a stalled or long-buffering stream counts against the failover budget.
@@ -4326,10 +4329,11 @@ bool App::Impl::tryNextSourceAfterError() {
 #endif
     {
         // Vidiio (main build): at most 3 automatic switches in all, stalls and long
-        // buffering included (the player loop feeds them into this error flow). Vidiio
-        // Anime has no 3-switch cap: animeAutoTried and the checked pages decide, with a
-        // separate budget for stalls and long buffering (stallBudget).
-        if (playFailoverCount >= kMaxFailoverTries) return false;
+        // buffering included (the player loop feeds them into this error flow). One
+        // stream that plays with progress for 60 s clears the count (MainFailoverCounter).
+        // Vidiio Anime has no 3-switch cap: animeAutoTried and the checked pages decide,
+        // with a separate budget for stalls and long buffering (stallBudget).
+        if (mainFailover.exhausted()) return false;
         if (playFailoverTried.empty() || playFailoverTried.back() != playingSourceUrl) {
             playFailoverTried.push_back(playingSourceUrl);
         }
@@ -4340,16 +4344,22 @@ bool App::Impl::tryNextSourceAfterError() {
         }
     }
     if (idx < 0 || src.url.empty()) return false;
-    if (kAnimeEdition) animeAutoTried.push_back(src.url);
-    else playFailoverTried.push_back(src.url);
-    ++playFailoverCount;
+    if (kAnimeEdition) {
+        animeAutoTried.push_back(src.url);
+        ++playFailoverCount;
+    } else {
+        // Count the switch in the main failover counter (the cap was checked above).
+        if (!mainFailover.takeSwitch()) return false;
+        playFailoverTried.push_back(src.url);
+    }
     sourcesSel = idx;
     if (kAnimeEdition) sourcesPage = idx / kAnimeSourcesPageSize;
     else sourcesScroll = std::max(0, idx - kRowsSources / 2);
     // Main build shows "n/3"; Vidiio Anime has no fixed cap, so it shows just the count.
     const std::string failoverTries =
         kAnimeEdition ? std::to_string(playFailoverCount)
-                      : std::to_string(playFailoverCount) + "/" + std::to_string(kMaxFailoverTries);
+                      : std::to_string(mainFailover.switches()) + "/" +
+                            std::to_string(kMaxMainFailovers);
     applog::warn("play", "failover " + failoverTries + ": " + playerTitle +
                              " failed; trying " + src.serverName + " | " +
                              sourceStatusLabel(src.health.status));
@@ -4501,6 +4511,8 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     playerReturn = Screen::Sources;
     playingSourceUrl = src.url;
     clearStallResume();
+    stallBuffering = false;
+    stallBufferingSec = 0.0;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -4569,6 +4581,8 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     resetPlayFailover();
     stallBudget.reset();
     clearStallResume();
+    stallBuffering = false;
+    stallBufferingSec = 0.0;
     playerReturn = Screen::Downloads;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
@@ -6561,6 +6575,10 @@ void App::Impl::update(float dt) {
             // Vidiio Anime: a stream that plays with progress for a while clears the stall
             // failover budget, so stalls far apart in a long episode do not add up.
             stallBudget.noteProgress(pos, dt);
+#else
+            // Vidiio (main): a stream that plays with progress for a while clears the
+            // 3-switch failover count, so switches far apart in a long movie do not add up.
+            mainFailover.noteProgress(pos, dt);
 #endif
             // A stream that loaded, drew frames and makes no playback progress for a few
             // seconds counts as failed. While mpv waits for the network cache (slow Wi-Fi)
@@ -6570,6 +6588,23 @@ void App::Impl::update(float dt) {
             // long buffering too); Vidiio Anime runs auto-play / failover with the stall
             // budget and next-page checks.
             const bool buffering = player.isBuffering();
+            // Log when mpv starts and stops waiting for the network cache, so a slow link
+            // can be told apart from a frozen stream in the log.
+            if (buffering != stallBuffering) {
+                if (buffering) {
+                    stallBufferingSec = 0.0;
+                    applog::info("play", "stall guard: buffering started at " + fmtTime(pos) +
+                                             " (" + playerTitle + ")");
+                } else {
+                    char secs[32];
+                    std::snprintf(secs, sizeof(secs), "%.1f", stallBufferingSec);
+                    applog::info("play", "stall guard: buffering ended after " +
+                                             std::string(secs) + " s at " + fmtTime(pos) + " (" +
+                                             playerTitle + ")");
+                }
+                stallBuffering = buffering;
+            }
+            if (buffering) stallBufferingSec += dt;
             if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
                                   player.hasVideoFrame(), paused, player.isEof(), pos, dt,
                                   buffering)) {
@@ -6577,15 +6612,16 @@ void App::Impl::update(float dt) {
                 saveProgressNow(true);
                 const double limit =
                     buffering ? StallGuard::kBufferingTimeoutSec : StallGuard::kTimeoutSec;
-#ifdef VIDIIO_ANIME_EDITION
-                playerError = buffering ? "The stream buffered too long (no playback progress)."
-                                        : "The stream stalled (no playback progress).";
-                animeFailCause = buffering ? FailCause::BufferedTooLong : FailCause::Stalled;
-                // Keep the live stall position for the next source to start from.
+                // Keep the live stall position for the next source to start from (both
+                // editions; beginPlay resumes from it).
                 if (!playingSourceUrl.empty()) {
                     stallResumeKey = playKey;
                     stallResumePos = stallFailoverStart(pos, progress.resumePosition(playKey));
                 }
+#ifdef VIDIIO_ANIME_EDITION
+                playerError = buffering ? "The stream buffered too long (no playback progress)."
+                                        : "The stream stalled (no playback progress).";
+                animeFailCause = buffering ? FailCause::BufferedTooLong : FailCause::Stalled;
                 applog::warn("play",
                              std::string(buffering
                                              ? "stream buffering: no playback progress for "
@@ -6603,7 +6639,6 @@ void App::Impl::update(float dt) {
 #endif
                 break;
             }
-#ifdef VIDIIO_ANIME_EDITION
             // The kept stall position stays while the replacement stream loads. Once a source
             // is loaded and shows a frame, a position change means it plays: drop it. A source
             // that fails to load never gets here, so the next source still starts at the stall
@@ -6613,7 +6648,6 @@ void App::Impl::update(float dt) {
                 std::fabs(pos - stallResumePos) > StallGuard::kMinProgressSec) {
                 clearStallResume();
             }
-#endif
             int ns = 0, ne = 0;
             std::string nName;
             const bool hasNext = computeNextEpisode(ns, ne, nName);
@@ -9521,6 +9555,17 @@ void App::Impl::renderPlayer() {
         ui.textCenter(fit(playerError, 740, 20, false), kScreenW / 2, 338, colors::text, 20);
         ui.textCenter("Press B to go back", kScreenW / 2, 398, colors::textDim, 18);
         return;
+    }
+
+    // mpv is waiting for network data (slow Wi-Fi): say so, so the frozen picture does
+    // not look like a crash. Only after the first frame: until then the screen shows
+    // "Loading stream...".
+    if (playerError.empty() && player.hasVideoFrame() && !player.isPaused() && player.isBuffering()) {
+        const int bw = 200, bh = 44;
+        const int bx = (kScreenW - bw) / 2, by = 92;
+        ui.roundRect(bx, by, bw, bh, 22, {0, 0, 0, 200});
+        ui.circle(bx + 30, by + bh / 2, 6, colors::accent);
+        ui.text("Buffering...", bx + 50, by + 11, colors::text, 20, true);
     }
 
     if (playerLocked) {

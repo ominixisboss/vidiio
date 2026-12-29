@@ -13,8 +13,13 @@ public:
     // Seconds of continuous cache buffering (mpv paused for cache) without progress before
     // the stream counts as failed. Slow Wi-Fi gets this long, not the 8 s stall timeout.
     static constexpr double kBufferingTimeoutSec = 45.0;
-    // Position change (seconds) above this counts as playback progress.
+    // Position change (seconds) above this counts as a progress sample.
     static constexpr double kMinProgressSec = 0.01;
+    // A forward step counts as real playback up to this share of the elapsed time: it
+    // takes delta / kMinProgressRate seconds off the timer. Normal playback (about 1 s
+    // per 1 s) keeps the timer at zero, slow playback (0.3x) still counts, and a stream
+    // that only creeps (0.02 s every 7 s) still reaches the timeout.
+    static constexpr double kMinProgressRate = 0.25;
 
     // Drop the current progress sample: start fresh after a seek or a new stream.
     void reset();
@@ -28,9 +33,12 @@ public:
     //  dt        : seconds since the last call
     //  buffering : mpv paused playback to wait for network data (cache underrun)
     // Paused, EOF, unloaded and picture-less streams never count as failed and clear both
-    // timers. Playback progress (a position change above kMinProgressSec) clears them too.
-    // While buffering, the stall timer does not run: buffering time adds to the longer
-    // buffering timer instead, and the stream fails only when that limit is reached.
+    // timers. Playing time adds to the timer; a forward position step subtracts
+    // delta / kMinProgressRate from it (never below zero), so normal playback keeps the
+    // timer near zero while tiny progress steps cannot hold off the timeout. A backward
+    // seek clears the timers. While buffering, the stall timer does not run: buffering
+    // time adds to the longer buffering timer instead, and the stream fails only when
+    // that limit is reached.
     bool update(bool loaded, bool hasVideo, bool paused, bool eof, double pos, double dt,
                 bool buffering = false);
 
@@ -90,6 +98,40 @@ public:
 
 private:
     int switches_ = 0;         // stall/buffering switches in this session
+    double progressSec_ = 0.0; // progress time of the current stream
+    double lastPos_ = -1.0;    // last position sample, < 0 = none yet
+};
+
+// Vidiio (main build) automatic source failover counter: at most kMaxMainFailovers
+// automatic switches to the next working direct source in one failure session, for load
+// errors, stalls and long buffering combined. A stream that plays with progress for
+// kResetPlaySec clears the count, so switches far apart in a long movie do not add up.
+constexpr int kMaxMainFailovers = 3;
+
+class MainFailoverCounter {
+public:
+    // Seconds of playback progress by one stream that clear the switch count.
+    static constexpr double kResetPlaySec = 60.0;
+
+    void reset();
+
+    // Count one automatic switch and return true. When the cap is used up, count nothing
+    // and return false.
+    bool takeSwitch();
+
+    // Feed playback progress once per player-loop step (pos and dt in seconds). Time adds
+    // up only while the position moves forward (above StallGuard::kMinProgressSec), so a
+    // paused, frozen or buffering stream adds nothing. After kResetPlaySec of progress by
+    // one stream, the switch count goes back to zero. A switch or reset() starts the
+    // progress count again.
+    void noteProgress(double pos, double dt);
+
+    int switches() const { return switches_; }
+    bool exhausted() const { return switches_ >= kMaxMainFailovers; }
+    double progressSec() const { return progressSec_; }
+
+private:
+    int switches_ = 0;         // automatic switches since the last manual pick / reset
     double progressSec_ = 0.0; // progress time of the current stream
     double lastPos_ = -1.0;    // last position sample, < 0 = none yet
 };
