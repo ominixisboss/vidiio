@@ -58,9 +58,11 @@ bool audioTagIsUnknown(const std::string& tag);
 bool audioMatchesPreference(const std::vector<std::string>& tags, AnimeAudio audio);
 
 // Vidiio Anime auto-play: index of the next source to try, -1 when none is left.
-// sources must be ordered best-first (sortSourcesForAudio). Only working direct links
-// count: never a torrent, a web page / broken playlist, or a release tagged for the other
-// audio (or another language).
+// sources must be ordered best-first (sortSourcesForAudio). Working direct links come
+// first; when none is left, torrents with unknown or positive seeders count (One Pace
+// offers only torrents). Never a web page / broken playlist, an unverified direct link,
+// a dead or 0-seeder torrent, or a release tagged for the other audio (or another
+// language).
 int pickBestStreamIndex(const std::vector<StreamSource>& sources,
                         AnimeAudio audio,
                         const std::vector<std::string>& triedUrls);

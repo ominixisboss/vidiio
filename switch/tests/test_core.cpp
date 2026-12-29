@@ -310,6 +310,19 @@ static void testStreamsResponse() {
         CHECK(torrents[0].isTorrent);
         CHECK_EQ_INT(torrents[0].seeders, 25);
     }
+
+    // One Pace P2P stream: a torrent with no seeder count stays; the recruiting notice
+    // (no url, no infoHash) is dropped and the release name leaves the audio tag unknown.
+    auto pace = parseStreamsResponse(
+        R"({"streams":[{"name":"P2P 1080p","title":"Romance Dawn 01\n397.70 MB\n[One Pace][E5F09F49]","infoHash":"cdab4a928dbbff643bbe5531f216eb36a60c85af","sources":["tracker:udp://tracker.opentrackr.org:1337/announce"]},{"name":"One Pace Addon","title":"One Pace is recruiting","infoHash":""}]})",
+        "One Pace Source Two (P2P)");
+    CHECK_EQ_INT(pace.size(), 1);
+    if (pace.size() == 1) {
+        CHECK(pace[0].isTorrent);
+        CHECK_EQ_INT(pace[0].seeders, -1);
+        CHECK(pace[0].url.find("cdab4a928dbbff643bbe5531f216eb36a60c85af") != std::string::npos);
+        CHECK(releaseAudioTag(pace[0].serverName) == ReleaseAudio::Unknown);
+    }
 }
 
 static void testCinemeta() {
@@ -507,8 +520,42 @@ static void testOnePace() {
     half.onGet(sources[1].baseUrl + "catalog/anime/seriesCatalog.json", jsonResponse(catTwo));
     CHECK_EQ_INT(fetchOnePaceTitles(half).size(), 2);
 
+    // The two canonical One Pace manifest URLs: both are always kept in the add-on list,
+    // stale One Pace URLs are replaced and extra copies are dropped.
+    const std::vector<std::string>& paceManifestUrls = onePaceManifestUrls();
+    CHECK_EQ_INT(paceManifestUrls.size(), 2);
+    if (paceManifestUrls.size() == 2) {
+        CHECK_EQ_STR(paceManifestUrls[0], "https://fedew04.github.io/OnePaceStremio/manifest.json");
+        CHECK_EQ_STR(paceManifestUrls[1],
+                     "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json");
+    }
+    std::vector<std::string> addonList = {"https://example.com/manifest.json"};
+    ensureOnePaceManifestUrls(addonList);
+    CHECK_EQ_INT(addonList.size(), 3);
+    if (addonList.size() == 3) {
+        CHECK_EQ_STR(addonList[0], "https://example.com/manifest.json");
+        CHECK_EQ_STR(addonList[1], "https://fedew04.github.io/OnePaceStremio/manifest.json");
+        CHECK_EQ_STR(addonList[2],
+                     "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json");
+    }
+    std::vector<std::string> staleList = {
+        "https://example.com/manifest.json",
+        "https://old.example/OnePaceStremio/manifest.json",
+        "https://onepace.e6ip.com/OLD/manifest.json",
+        "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json"};
+    ensureOnePaceManifestUrls(staleList);
+    CHECK_EQ_INT(staleList.size(), 3);
+    if (staleList.size() == 3) {
+        CHECK_EQ_STR(staleList[0], "https://example.com/manifest.json");
+        CHECK_EQ_STR(staleList[1], "https://fedew04.github.io/OnePaceStremio/manifest.json");
+        CHECK_EQ_STR(staleList[2],
+                     "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json");
+    }
+    ensureOnePaceManifestUrls(staleList);
+    CHECK_EQ_INT(staleList.size(), 3);
+
     // The active add-on list decides where the One Pace sources are: an online update can
-    // move them. A missing source has an empty base URL; an empty list is the built-in one.
+    // move them. A missing source falls back to its canonical URL; an empty list is built in.
     setOnePaceAddonUrls({"https://mirror.example/onepacestremio/manifest.json",
                          "https://other.example/manifest.json",
                          "https://mirror.example/onepace.e6ip.com/manifest.json"});
@@ -519,8 +566,8 @@ static void testOnePace() {
         CHECK_EQ_STR(moved[1].baseUrl, "https://mirror.example/onepace.e6ip.com/");
     }
     setOnePaceAddonUrls({"https://only.example/onepace.e6ip.com/manifest.json"});
-    CHECK(onePaceSources()[0].baseUrl.empty());
-    CHECK(onePaceBaseUrlFor("pp_onepace").empty());
+    CHECK_EQ_STR(onePaceSources()[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
+    CHECK_EQ_STR(onePaceBaseUrlFor("pp_onepace"), "https://fedew04.github.io/OnePaceStremio/");
     CHECK(onePaceBaseUrlFor("pp_onepacee").find("only.example") != std::string::npos);
     setOnePaceAddonUrls({});
     CHECK_EQ_STR(onePaceSources()[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
@@ -1708,7 +1755,12 @@ static void testPickBestStream() {
     CHECK(i >= 0);
     if (i >= 0) CHECK_EQ_STR(v[static_cast<size_t>(i)].url, "https://c.example/u1080.mkv");
     if (i >= 0) tried.push_back(v[static_cast<size_t>(i)].url);
-    // The Dub link, the unverified link, the page and the torrent are not auto-played.
+    // After the working direct links the working torrent is next.
+    i = pickBestStreamIndex(v, AnimeAudio::Subbed, tried);
+    CHECK(i >= 0);
+    if (i >= 0) CHECK_EQ_STR(v[static_cast<size_t>(i)].url, "magnet:?xt=urn:btih:abc");
+    if (i >= 0) tried.push_back(v[static_cast<size_t>(i)].url);
+    // The Dub link, the unverified link and the page are not auto-played.
     CHECK_EQ_INT(pickBestStreamIndex(v, AnimeAudio::Subbed, tried), -1);
 
     std::vector<std::string> none;
@@ -1754,6 +1806,70 @@ static void testPickBestStream() {
     // The unverified link and the French release are not auto-played.
     CHECK_EQ_INT(pickBestStreamIndex(both, AnimeAudio::Both, bothTried), -1);
 
+    // Torrents next to direct links: a working direct link stays first, then torrents.
+    // Unknown-seeder (UNKNOWN "Torrent") torrents count; 0-seeder / dead torrents never do.
+    auto makeTorrent = [](const std::string& name, const std::string& url, int seeders,
+                          SourceStatus st, const std::string& note) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.isTorrent = true;
+        s.seeders = seeders;
+        s.health.status = st;
+        s.health.note = note;
+        return s;
+    };
+    std::vector<std::string> none2;
+    std::vector<StreamSource> mixed;
+    mixed.push_back(makeTorrent("Show Sub Torrent 1080p", "magnet:?xt=urn:btih:mix", -1,
+                                SourceStatus::WORKING, "5 seeders"));
+    mixed.push_back(make("Untagged direct 720p", "https://m.example/u720.mkv", "720P",
+                         SourceStatus::WORKING));
+    sortSourcesForAudio(mixed, AnimeAudio::Subbed);
+    int m = pickBestStreamIndex(mixed, AnimeAudio::Subbed, none2);
+    CHECK(m >= 0);
+    if (m >= 0) CHECK_EQ_STR(mixed[static_cast<size_t>(m)].url, "https://m.example/u720.mkv");
+    std::vector<std::string> mixedTried;
+    mixedTried.push_back("https://m.example/u720.mkv");
+    m = pickBestStreamIndex(mixed, AnimeAudio::Subbed, mixedTried);
+    CHECK(m >= 0);
+    if (m >= 0) CHECK_EQ_STR(mixed[static_cast<size_t>(m)].url, "magnet:?xt=urn:btih:mix");
+
+    // One Pace: only torrents, no audio tag and no seeder count (One Pace sends none).
+    // Best subbed and Best dubbed (Both for One Pace) both pick the torrent.
+    StreamSource onePace = makeTorrent("P2P 1080p · Romance Dawn 01", "magnet:?xt=urn:btih:onepace",
+                                       -1, SourceStatus::UNKNOWN, "Torrent");
+    CHECK(releaseAudioTag(onePace.serverName) == ReleaseAudio::Unknown);
+    std::vector<StreamSource> paceOnly;
+    paceOnly.push_back(onePace);
+    CHECK_EQ_INT(pickBestStreamIndex(paceOnly, AnimeAudio::Subbed, none2), 0);
+    CHECK_EQ_INT(pickBestStreamIndex(paceOnly, AnimeAudio::Dubbed, none2), 0);
+    CHECK_EQ_INT(pickBestStreamIndex(paceOnly, AnimeAudio::Both, none2), 0);
+    std::vector<std::string> paceTried;
+    paceTried.push_back(onePace.url);
+    CHECK_EQ_INT(pickBestStreamIndex(paceOnly, AnimeAudio::Both, paceTried), -1);
+
+    // Torrent audio tags still apply: a Dub torrent is skipped for Subbed; dead or
+    // 0-seeder torrents are never picked, even when their status says WORKING.
+    std::vector<StreamSource> paceMix;
+    paceMix.push_back(onePace);
+    paceMix.push_back(makeTorrent("One Pace Dub 1080p", "magnet:?xt=urn:btih:dub", -1,
+                                  SourceStatus::UNKNOWN, "Torrent"));
+    paceMix.push_back(makeTorrent("Dead torrent 1080p", "magnet:?xt=urn:btih:dead", 0,
+                                  SourceStatus::DEAD, "No seeders"));
+    paceMix.push_back(makeTorrent("Zero seeder 1080p", "magnet:?xt=urn:btih:zero", 0,
+                                  SourceStatus::WORKING, "0 seeders"));
+    sortSourcesForAudio(paceMix, AnimeAudio::Subbed);
+    int p = pickBestStreamIndex(paceMix, AnimeAudio::Subbed, none2);
+    CHECK(p >= 0);
+    if (p >= 0) CHECK_EQ_STR(paceMix[static_cast<size_t>(p)].url, "magnet:?xt=urn:btih:onepace");
+    paceTried.clear();
+    if (p >= 0) paceTried.push_back(paceMix[static_cast<size_t>(p)].url);
+    CHECK_EQ_INT(pickBestStreamIndex(paceMix, AnimeAudio::Subbed, paceTried), -1);
+    int pd = pickBestStreamIndex(paceMix, AnimeAudio::Dubbed, none2);
+    CHECK(pd >= 0);
+    if (pd >= 0) CHECK_EQ_STR(paceMix[static_cast<size_t>(pd)].url, "magnet:?xt=urn:btih:dub");
+
     // verifySourcesForAudio() sorts the verified list for the audio choice.
     MockHttpClient http;
     http.onProbe("https://a.example/s.mkv", probeOk());
@@ -1782,6 +1898,20 @@ static void testPickBestStream() {
         CHECK_EQ_STR(vr[1].serverName, "Untagged 1080p");
         CHECK_EQ_STR(vr[2].serverName, "Show Sub 1080p");
     }
+
+    // One Pace torrents stay UNKNOWN ("Torrent") after verification and are still picked
+    // for Best subbed, Best dubbed and Both (the audio used by One Pace Best dubbed).
+    std::vector<StreamSource> paceVerified;
+    paceVerified.push_back(onePace);
+    verifySourcesForAudio(http, paceVerified, AnimeAudio::Subbed);
+    CHECK_EQ_INT(paceVerified.size(), 1);
+    if (paceVerified.size() == 1) {
+        CHECK_EQ_INT((int)paceVerified[0].health.status, (int)SourceStatus::UNKNOWN);
+        CHECK_EQ_STR(paceVerified[0].health.note, "Torrent");
+    }
+    CHECK_EQ_INT(pickBestStreamIndex(paceVerified, AnimeAudio::Subbed, none2), 0);
+    CHECK_EQ_INT(pickBestStreamIndex(paceVerified, AnimeAudio::Dubbed, none2), 0);
+    CHECK_EQ_INT(pickBestStreamIndex(paceVerified, AnimeAudio::Both, none2), 0);
 }
 
 static void testSourcePages() {

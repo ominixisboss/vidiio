@@ -71,8 +71,14 @@ What it does:
   from the addon, and the episode rows show the arc-local episode number (E01, E02, ...).
   **A** on an episode asks only the One Pace addons for streams, using the addon's own
   video id (for example `RO_1`); watch progress, Continue Watching and Up Next work like
-  any other series. If the addon that serves a title is turned off in Library > Add-ons,
-  the section shows a notice instead of opening it.
+  any other series. The app keeps both One Pace manifest URLs in the add-on list (cached
+  or online) and refreshes the two manifests from their canonical URLs on every One Pace
+  source request (`https://fedew04.github.io/OnePaceStremio/manifest.json` and
+  `https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json`),
+  so a stale add-on list or a manifest that failed at boot does not leave One Pace with no
+  sources. If the addon that serves a title is turned off in Library > Add-ons, the
+  section shows a notice instead of opening it, and a One Pace add-on turned off stays
+  off for the One Pace source refresh.
 - **Season selector**: the Details page of a TV show, a One Pace title or an anime title
   with two or more seasons shows a season bar (`<  Season 1  >`) above the episodes.
   Press **Up** at the first episode (or tap the `<` / `>` arrows) to focus it, **Left / Right**
@@ -295,12 +301,19 @@ anime titles play (the app still only browses anime):
   (find and play the best working subbed stream) and **Best dubbed** (find and play the
   best working dubbed stream); Left/Right or A cycles Off -> Best subbed -> Best dubbed ->
   Off. With Best subbed or Best dubbed on, pressing **A** on an anime episode (or a film's
-  Find sources) finds and plays the best working direct stream for that audio, whatever
-  the Audio row says. If that stream fails to load, or its audio
-  tracks do not match the Best stream choice (for example an English-only file when Best
-  subbed is chosen), or it stalls with no playback progress for 8 s (a stream that waits
-  for its network cache gets 45 s of buffering first), the app tries the next best stream
-  from the live stall position (saved first, and kept if the next source fails to load). When
+  Find sources) finds and plays the best working stream for that audio, whatever the
+  Audio row says. A working direct link is always tried before a torrent. When no working
+  direct link is left, torrents with seeders or with no seeder count are picked too, so
+  Best subbed and Best dubbed also work on One Pace episodes (One Pace offers only
+  torrents, and they show a Torrent badge because its add-on sends no seeder count). One
+  Pace has no English dub: with Best dubbed, One Pace episodes play with Japanese audio
+  and English subtitles (the Both audio mode) instead of stopping on an audio mismatch.
+  If that stream fails to load, or its audio tracks do not match the Best stream choice
+  (for example an English-only file when Best subbed is chosen; One Pace's Best dubbed
+  fallback is the exception), or it stalls with no playback progress for 8 s (a stream
+  that waits for its network cache gets 45 s of buffering first), the app tries the next
+  best stream from the live stall position (saved first, and kept if the next source fails
+  to load). When
   the checked pages have no working link left, it checks the next unchecked page and keeps
   trying; it returns to the Sources list with a
   notice only when every page is checked and none is left, or when the stall / long-buffering
@@ -322,9 +335,10 @@ anime titles play (the app still only browses anime):
   5xx, network error, empty answer) get one more probe 300 ms later in the background with
   a 10 s timeout and can still turn Working after that. Addons that answer late add their
   links to later pages without moving the pages already checked. **Best stream** starts
-  playing as soon as page 1 is checked; when the checked pages have no working link for
-  the chosen Best stream audio, the next unchecked page is checked and auto-play keeps
-  waiting. Up Next / Next Arc and the player's automatic source switch use the same
+  playing as soon as page 1 is checked; direct links come before torrents, and One Pace
+  episodes (torrents only) start on their best torrent. When the checked pages have no
+  working direct link or torrent for the chosen Best stream audio, the next unchecked
+  page is checked and auto-play keeps waiting. Up Next / Next Arc and the player's automatic source switch use the same
   checked choice and page check. **Left/Right**, **LB/RB**, a left/right swipe, or the
   arrows on the **Page 1 / 3** pill change the page; **Up/Down** moves through the links
   and follows the selection to its page. Unverified, wrong-audio and dead links sort to
@@ -336,7 +350,7 @@ anime titles play (the app still only browses anime):
 - **Next Arc**: at the end of a One Pace arc the player shows a "Next Arc" card instead of the "Up Next" card: the next arc's name, its first episode, the 10 second countdown, a **Next Arc** button (tap, or press **RB**) and **Dismiss** (**Y**). When the countdown ends, or the episode reaches its end, the first episode of the next arc plays automatically the same way Up Next plays the next episode. Inside an arc, Up Next works as before. The last arc has no next arc, so playback returns to Sources. Arc progress and Next Arc are only in `vidiio-anime.nro`; `vidiio.nro` keeps its normal Up Next behaviour.
 - **One Piece watch guide**: on the Anime section tap **Watch Guide** (top right, next to the category chips) or press **Y** to open the One Piece Watch Guide. It lists all 33 One Piece story arcs in order (Romance Dawn to Elbaph), grouped by saga, with each arc's anime episode range and a One Pace mark: green **One Pace** (covered), amber **One Pace: in progress** (Egghead), grey **Not in One Pace** (Elbaph). The top card says where to start: **Start here - Romance Dawn (arc 1)**, One Pace episode 1 or anime episode 1, which arcs One Pace covers (arcs 1-31, Romance Dawn to Wano), and where to continue when One Pace ends (the full anime at Egghead, arc 32, episode 1089; Elbaph starts at episode 1156). The Romance Dawn row has a **START HERE** tag and the Egghead row has a **CONTINUE HERE** tag. **Up / Down** moves through the list, **Left / Right** jumps to the previous / next saga, **A** opens the selected arc in One Pace, **B** goes back, touch scrolls and selects rows (tap the selected row again to open it), and tapping the top card jumps back to the first arc. Arc progress marks come from the finished-episode store of every One Pace title you have finished episodes in (One Pace, Muhn Pace, Onigashima Paced, ...); the episode lists of those titles load in the background when the guide opens. An arc whose One Pace episodes are all finished shows a green tick and a **Finished** tag, and an arc with some finished episodes shows an amber **In progress X/Y** tag (finished of total One Pace episodes). When several titles have progress for the same arc, a finished arc beats an in-progress one; between two in-progress arcs the title with the higher finished share wins, then more finished episodes, and ties go to the main One Pace title. **A** on an arc that One Pace covers (or is still releasing) opens the One Pace title that has your progress for that arc (the main One Pace title when no title has progress there): its Details page opens with that arc as the selected season (the season selector shows the arc and the episode list shows its episodes); **A** on an arc One Pace has not covered yet (Elbaph) shows a notice. When the episode lists of a title cannot be loaded (for example offline), the guide still works with the marks of the titles that loaded, and the progress tags stay hidden when none loaded. The guide table itself is offline data (it needs no network) and the guide is only in `vidiio-anime.nro`.
 - **Logo**: the One Piece-style emblem from the NRO icon (straw-hat skull and crossbones on a sunburst, with the red play button) is shown on the boot screen (200 px, with an accent ring) and in the Home header instead of the plain "Vidiio Anime" text. The emblem is built into the NRO (`switch/source/nx/logo_anime.cpp`, generated from `switch/icon_anime.jpg` by `switch/scripts/embed-anime-logo.sh`, which needs only `od` and `awk`), so it needs no SD card file. The Makefile keeps the two in sync: `make anime` runs the generator before every Vidiio Anime build and rewrites `logo_anime.cpp` only when the icon (or the script) changed, so the embedded emblem cannot drift from the icon. To refresh the file by hand: `sh switch/scripts/embed-anime-logo.sh`. If the emblem cannot be loaded, the boot screen and header fall back to the text. The log notes `anime logo ready` at start. `vidiio.nro` keeps its text logo. The icon has black rounded corners in the same style as the main Vidiio icon (`switch/icon.jpg`); the old white corners are gone.
-- **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime and Nami Catalogs add-ons are added on top, for 18 add-ons in all), Nami catalogue loads log `nami: catalogue "<name>": N items` (or `nami: catalogue "<name>" failed: no items`), opening a Nami title logs `nami: open detail: "<title>" (kitsu:ID)` and `nami: resolved kitsu:ID -> AniList N | imdb=tt...`, and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found); a Nami title with an IMDb link logs `anime: stream match from Nami: series tt...`.
+- **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready; One Pace source requests log `onepace: manifests: N of 2 refreshed for RO_1 (M asked)` after refreshing the two One Pace manifests. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime and Nami Catalogs add-ons are added on top, for 18 add-ons in all), Nami catalogue loads log `nami: catalogue "<name>": N items` (or `nami: catalogue "<name>" failed: no items`), opening a Nami title logs `nami: open detail: "<title>" (kitsu:ID)` and `nami: resolved kitsu:ID -> AniList N | imdb=tt...`, and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found); a Nami title with an IMDb link logs `anime: stream match from Nami: series tt...`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
   Anime audio choice, best-stream auto-play, paged Sources list and the stall failover
@@ -395,9 +409,13 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
    shows "No stream match..." and keeps the official links.
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
    `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
-   (Outdated), One Pace Source Two (P2P)`, then `addons: streams from One Pace Source
+   (Outdated), One Pace Source Two (P2P)`, then `onepace: manifests: 2 of 2 refreshed
+   for RO_1 (2 asked)`, `addons: streams from One Pace Source
    One (Outdated): N in X ms`, `sources: page 1 checked: N sources, M working` and
-   `play: start: ... | addon=... | quality=...`.
+   `play: start: ... | addon=... | quality=...`. With Best stream on, auto-play picks the
+   One Pace torrent: `play: auto best: trying torrent ... | audio=Subbed` (or
+   `| audio=Both` when Best dubbed is on, because One Pace has no English dub) and
+   `play: start torrent: ... | audio=...`, followed by the torrent lines below.
 7. **Add-ons**: Library > Add-ons lists AniList Anime, Nami Catalogs and up to 16 manifests: HDHub,
    PlavioHD, PenguPlay, Torrentio, Knightcrawler, Cyberflix, Comet, MediaFusion, One Pace
    Source One, One Pace Source Two, NoTorrent, OpenSubtitles v3, OpenSubtitles v3 Pro,

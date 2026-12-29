@@ -265,17 +265,15 @@ bool audioMatchesPreference(const std::vector<std::string>& tags, AnimeAudio aud
 int pickBestStreamIndex(const std::vector<StreamSource>& sources,
                         AnimeAudio audio,
                         const std::vector<std::string>& triedUrls) {
-    // Best audio rank first, then list order (which is the sorted best-first order).
-    int best = -1;
-    int bestRank = 99;
+    // Working direct links first, then torrents (One Pace offers only torrents). Inside
+    // each group: best audio rank first, then list order (the sorted best-first order).
+    int bestDirect = -1;
+    int bestDirectRank = 99;
+    int bestTorrent = -1;
+    int bestTorrentRank = 99;
     for (int i = 0; i < static_cast<int>(sources.size()); ++i) {
         const StreamSource& s = sources[static_cast<size_t>(i)];
-        if (s.url.empty() || s.isTorrent || s.url.compare(0, 7, "magnet:") == 0) continue;
-        if (s.health.status != SourceStatus::WORKING) continue;
-        if (isNonVideoSource(s)) continue;
-        const ReleaseAudio tag = releaseAudioTag(s.serverName);
-        if (!releaseAudioAllowed(tag, audio)) continue;  // other audio, or another language
-        const int rank = releaseAudioRank(tag, audio);
+        if (s.url.empty()) continue;
         bool tried = false;
         for (const std::string& url : triedUrls) {
             if (url == s.url) {
@@ -284,12 +282,31 @@ int pickBestStreamIndex(const std::vector<StreamSource>& sources,
             }
         }
         if (tried) continue;
-        if (best < 0 || rank < bestRank) {
-            best = i;
-            bestRank = rank;
+        const bool torrent = s.isTorrent || s.url.compare(0, 7, "magnet:") == 0;
+        if (torrent) {
+            // Torrents are judged by seeders: dead or 0-seeder torrents never play;
+            // unknown seeders stay (One Pace sends no seeder count). Unknown direct links
+            // are still left out.
+            if (s.health.status == SourceStatus::DEAD || s.health.status == SourceStatus::CHECKING) continue;
+            if (s.seeders == 0) continue;
+        } else {
+            if (s.health.status != SourceStatus::WORKING) continue;
+            if (isNonVideoSource(s)) continue;
+        }
+        const ReleaseAudio tag = releaseAudioTag(s.serverName);
+        if (!releaseAudioAllowed(tag, audio)) continue;  // other audio, or another language
+        const int rank = releaseAudioRank(tag, audio);
+        if (torrent) {
+            if (bestTorrent < 0 || rank < bestTorrentRank) {
+                bestTorrent = i;
+                bestTorrentRank = rank;
+            }
+        } else if (bestDirect < 0 || rank < bestDirectRank) {
+            bestDirect = i;
+            bestDirectRank = rank;
         }
     }
-    return best;
+    return bestDirect >= 0 ? bestDirect : bestTorrent;
 }
 
 int sourcePageCount(int total, int pageSize) {

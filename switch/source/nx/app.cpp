@@ -1248,6 +1248,7 @@ struct App::Impl {
     void toggleAnimeAudio(int delta);
     void cycleAnimeBestStream(int delta);
     AnimeAudio animePickAudio() const;
+    bool isOnePacePlayback() const;
     void applyPlayerLanguageMode();
     bool tryNextAutoStream();
     void autoPlayGiveUp(const std::string& notice);
@@ -1376,6 +1377,7 @@ bool App::Impl::init() {
     screen = Screen::Boot;
     addonUrls = loadAddonListFile(kAddonListPath);
     if (addonUrls.empty()) addonUrls = builtinAddonUrls();
+    ensureOnePaceManifestUrls(addonUrls);
     setOnePaceAddonUrls(addonUrls);
     applog::info("app", "add-on list: " + std::to_string(addonUrls.size()) + " URLs (online cache or built in)");
     startManifests();
@@ -1549,12 +1551,14 @@ void App::Impl::updateAddons() {
     applog::info("addons", "update: fetching the online add-on list");
     launch([this, state, currentUrls]() {
         std::vector<std::string> urls = currentUrls;
+        ensureOnePaceManifestUrls(urls);
         std::string onlineBody;
         bool onlineList = false;
         const HttpResponse lr = http.get(kAddonListUrl, {}, 15000);
         if (lr.code >= 200 && lr.code < 300) {
             std::vector<std::string> parsed;
             if (parseAddonList(lr.body, parsed)) {
+                ensureOnePaceManifestUrls(parsed);
                 urls = std::move(parsed);
                 onlineBody = lr.body;
                 onlineList = true;
@@ -1632,6 +1636,7 @@ void App::Impl::applyAddonsUpdate(std::vector<std::string> urls, std::vector<Add
     }
     addons = std::move(next);
     addonUrls = std::move(urls);
+    ensureOnePaceManifestUrls(addonUrls);
     setOnePaceAddonUrls(addonUrls);
     addonsSel = std::max(0, std::min(addonsSel, static_cast<int>(addons.size()) - 1));
     // One Pace titles, details and the guide read the add-ons that just changed: reload them.
@@ -2717,6 +2722,19 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         const std::string sid = id.substr(0, id.find(':'));
         if (isOnePaceId(sid)) onePaceSeries = sid;
     }
+    // Vidiio Anime: remember when the viewer turned a One Pace add-on off. One Pace
+    // episodes refresh both One Pace manifests from their own URLs on every request, so
+    // the turn-off state comes from the loaded add-on list.
+    bool onePaceOneDisabled = false;
+    bool onePaceTwoDisabled = false;
+    if (!onePaceSeries.empty()) {
+        for (const AddonEntry& e : addons) {
+            if (!isOnePaceAddonUrl(e.manifest.manifestUrl)) continue;
+            const std::string lowerUrl = strutil::toLower(e.manifest.manifestUrl);
+            if (strutil::contains(lowerUrl, "onepacestremio")) onePaceOneDisabled = !e.enabled;
+            else if (strutil::contains(lowerUrl, "onepace.e6ip.com")) onePaceTwoDisabled = !e.enabled;
+        }
+    }
     std::vector<AddonManifest> enabled;
     std::string enabledNames;
     for (const AddonEntry& e : addons) {
@@ -2736,7 +2754,8 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
                                 std::to_string(enabled.size()) + "): " +
                                 (enabledNames.empty() ? std::string("none") : enabledNames));
 
-    launch([this, state, enabled, type, id, streamId, onePaceSeries, animeSort, audioPref]() {
+    launch([this, state, enabled, type, id, streamId, onePaceSeries, animeSort, audioPref,
+            onePaceOneDisabled, onePaceTwoDisabled]() {
         // One Pace episodes: streams are requested with the add-on video id ("RO_1"), not the
         // progress key ("pp_onepace:1:1"). Resolve it from the One Pace meta when the caller
         // did not pass it (for example after a restart).
@@ -2800,8 +2819,44 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
                 }
             }
         };
+        // Vidiio Anime: One Pace episodes always use the two bundled One Pace add-ons.
+        // Refresh their manifests from the canonical One Pace URLs on every request, so a
+        // stale cached add-on list or a manifest that failed at boot never leaves One Pace
+        // with no sources. An add-on the viewer turned off stays off, and the manifest
+        // loaded at boot is used when a refresh fails.
+        std::vector<AddonManifest> ask = enabled;
+        if (!onePaceSeries.empty()) {
+            const std::vector<std::string>& paceUrls = onePaceManifestUrls();
+            std::vector<AddonManifest> fresh = loadAddonManifests(http, paceUrls);
+            ask.clear();
+            for (size_t k = 0; k < paceUrls.size(); ++k) {
+                if (k == 0 ? onePaceOneDisabled : onePaceTwoDisabled) continue;
+                const std::string needle = k == 0 ? "onepacestremio" : "onepace.e6ip.com";
+                bool added = false;
+                for (AddonManifest& m : fresh) {
+                    if (!strutil::contains(strutil::toLower(m.manifestUrl), needle)) continue;
+                    ask.push_back(std::move(m));
+                    added = true;
+                    break;
+                }
+                if (added) continue;
+                for (const AddonManifest& m : enabled) {
+                    if (!strutil::contains(strutil::toLower(m.manifestUrl), needle)) continue;
+                    ask.push_back(m);
+                    break;
+                }
+            }
+            applog::info("onepace", "manifests: " + std::to_string(fresh.size()) + " of " +
+                                        std::to_string(paceUrls.size()) + " refreshed for " + requestId +
+                                        " (" + std::to_string(ask.size()) + " asked)");
+            if (ask.empty() && (!onePaceOneDisabled || !onePaceTwoDisabled)) {
+                std::lock_guard<std::mutex> lk(state->m);
+                state->error =
+                    "Could not load the One Pace add-ons. Check the connection and press Y to try again.";
+            }
+        }
         std::vector<StreamSource> fetched =
-            fetchStreams(http, enabled, type, requestId, nullptr, onAddon);
+            fetchStreams(http, ask, type, requestId, nullptr, onAddon);
         applog::info("sources", "fetched " + std::to_string(fetched.size()) + " sources for " + requestId);
         if (fetched.empty()) applog::warn("sources", "no sources returned by enabled addons");
 
@@ -3104,13 +3159,23 @@ void App::Impl::cycleAnimeBestStream(int delta) {
 #endif
 }
 
+bool App::Impl::isOnePacePlayback() const {
+    if (sourceId.empty()) return false;
+    return isOnePaceId(sourceId.substr(0, sourceId.find(':')));
+}
+
 // Audio for the next stream to try: the Best stream target while auto-play waits for a page,
 // tests a stream, or plays an auto-started stream; the Audio setting otherwise (manual
 // playback and its failover).
 AnimeAudio App::Impl::animePickAudio() const {
     if (kAnimeEdition && animePrefs.bestStream != AnimeBestStream::Off &&
         (animeAutoPending || animeAutoTrying || animeAutoSession)) {
-        return animeBestStreamAudio(animePrefs.bestStream);
+        const AnimeAudio want = animeBestStreamAudio(animePrefs.bestStream);
+        // One Pace has no English dub, only subbed torrents (Japanese audio, English
+        // subtitles). Best dubbed plays One Pace with Both so the audio check passes and
+        // English subtitles stay on instead of giving up on every One Pace episode.
+        if (want == AnimeAudio::Dubbed && isOnePacePlayback()) return AnimeAudio::Both;
+        return want;
     }
     return animePrefs.audio;
 }
@@ -4317,10 +4382,10 @@ void App::Impl::beginPlay(const StreamSource& src) {
     screen = Screen::Player;
 }
 
-// Vidiio Anime: index of the best checked working stream for the chosen audio, skipping
-// the URLs in tried. When none is ready, queue the next unchecked page and set waiting
-// while a page check, a retry or an addon is still left. Returns -1 when no stream can be
-// played yet.
+// Vidiio Anime: index of the best checked stream for the chosen audio (a working direct
+// link first, then a torrent), skipping the URLs in tried. When none is ready, queue the
+// next unchecked page and set waiting while a page check, a retry or an addon is still
+// left. Returns -1 when no stream can be played yet.
 int App::Impl::nextAnimeStream(const std::vector<std::string>& tried, bool& waiting) {
 #ifdef VIDIIO_ANIME_EDITION
     waiting = false;
@@ -4366,10 +4431,13 @@ void App::Impl::startAnimeAutoStream(int idx) {
     animeAutoTried.push_back(src.url);
     sourcesSel = idx;
     sourcesPage = idx / kAnimeSourcesPageSize;
-    applog::info("play", "auto best: trying " + src.serverName + " | " +
-                             sourceStatusLabel(src.health.status) +
-                             (src.health.note.empty() ? std::string() : " " + src.health.note));
-    beginPlay(src);
+    const bool torrent = src.isTorrent || src.url.compare(0, 7, "magnet:") == 0;
+    applog::info("play", "auto best: trying " + std::string(torrent ? "torrent " : "") +
+                             src.serverName + " | " + sourceStatusLabel(src.health.status) +
+                             (src.health.note.empty() ? std::string() : " " + src.health.note) +
+                             " | audio=" + animeAudioLabel(animePickAudio()));
+    if (torrent) beginPlayTorrent(src);
+    else beginPlay(src);
 #else
     (void)idx;
 #endif
@@ -4401,9 +4469,10 @@ void App::Impl::parkAnimeAuto(const std::string& notice) {
 #endif
 }
 
-// Vidiio Anime auto-play: try the next untried working direct source for the chosen audio.
-// When the checked pages run out of working links, the next unchecked page is checked and
-// auto-play resumes on Sources. Returns false when no stream is left.
+// Vidiio Anime auto-play: try the next untried working source for the chosen audio (direct
+// links first, then torrents). When the checked pages run out of working links, the next
+// unchecked page is checked and auto-play resumes on Sources. Returns false when no stream
+// is left.
 bool App::Impl::tryNextAutoStream() {
 #ifdef VIDIIO_ANIME_EDITION
     if (!animeAutoTrying) return false;
@@ -4525,8 +4594,8 @@ void App::Impl::clearStallState() {
 }
 
 // The current stream failed in the player (network, bad container, unsupported codec, no
-// video track, dead torrent). Switch to the next working direct source instead of stopping
-// on an error card. Vidiio Anime: when the checked pages have no working link left, check
+// video track, dead torrent). Switch to the next working source instead of stopping on an
+// error card. Vidiio Anime: when the checked pages have no working link left, check
 // the next unchecked page and resume auto-play on Sources. Returns false when no candidate
 // is left (then the card is shown).
 bool App::Impl::tryNextSourceAfterError() {
@@ -4604,7 +4673,8 @@ bool App::Impl::tryNextSourceAfterError() {
                              " failed; trying " + src.serverName + " | " +
                              sourceStatusLabel(src.health.status));
     const std::string switchNotice = animeSwitchReason();
-    beginPlay(src);
+    if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
+    else beginPlay(src);
     hudNotice = switchNotice + " Trying another source (" + failoverTries + ")";
     hudNoticeTimer = 3.5f;
     return true;
@@ -4747,10 +4817,12 @@ void App::Impl::refreshDownloads() {
 }
 
 void App::Impl::beginPlayTorrent(const StreamSource& src) {
-    playbackAudio = animePrefs.audio;
+    playbackAudio = animePickAudio();
     applog::info("play", "start torrent: " + src.serverName + " | addon=" + src.sourceName +
                              " | quality=" + src.quality + " | seeders=" + std::to_string(src.seeders) +
-                             " | fileIdx=" + std::to_string(src.fileIndex));
+                             " | fileIdx=" + std::to_string(src.fileIndex) +
+                             (kAnimeEdition ? std::string(" | audio=") + animeAudioLabel(playbackAudio)
+                                            : std::string()));
     stopTorrent();
     playerReturn = Screen::Sources;
     playingSourceUrl = src.url;
@@ -4782,6 +4854,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     progressTick = 0.0f;
     progressSaveTick = 0.0f;
     audioWarnLogged = false;
+    animeAutoAudioChecked = false;
     subtitleApplyAttempts = 0;
     subMenuOpen = false;
     subDownload.reset();
@@ -4790,6 +4863,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     upNextStarted = false;
     skipIntro.reset();
     startSubtitles();
+    applyPlayerLanguageMode();
     std::string err;
     if (!TorrentStream::instance().start(src.url, src.fileIndex, err)) {
         playerError = "Torrent failed: " + (err.empty() ? std::string("could not start") : err);

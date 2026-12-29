@@ -19,6 +19,15 @@ bool isOnePaceId(const std::string& id);
 // True for the manifest URL of either bundled One Pace addon.
 bool isOnePaceAddonUrl(const std::string& manifestUrl);
 
+// Canonical manifest URLs of the two bundled One Pace add-ons: Source One (Outdated,
+// fedew04) first, Source Two (P2P, e6ip) second.
+const std::vector<std::string>& onePaceManifestUrls();
+
+// Ensure both One Pace manifest URLs are in the list: a stale One Pace URL (any URL
+// isOnePaceAddonUrl() matches) is replaced by the canonical URL and extra copies are
+// dropped; missing ones are added at the end. Other URLs keep their order.
+void ensureOnePaceManifestUrls(std::vector<std::string>& manifestUrls);
+
 // Base URL of the One Pace addon that serves a meta id: source one for "pp_onepace",
 // source two for the other One Pace edits. Empty for ids that are not One Pace ids or when
 // that source is not in the active add-on list.

@@ -7,6 +7,7 @@
 #include "strutil.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -107,6 +108,36 @@ bool isOnePaceAddonUrl(const std::string& manifestUrl) {
     return strutil::contains(lower, "onepacestremio") || strutil::contains(lower, "onepace.e6ip.com");
 }
 
+const std::vector<std::string>& onePaceManifestUrls() {
+    static const std::vector<std::string> urls = {
+        "https://fedew04.github.io/OnePaceStremio/manifest.json",
+        "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
+    };
+    return urls;
+}
+
+void ensureOnePaceManifestUrls(std::vector<std::string>& manifestUrls) {
+    const std::vector<std::string>& canonical = onePaceManifestUrls();
+    for (size_t k = 0; k < canonical.size(); ++k) {
+        const char* needle = k == 0 ? "onepacestremio" : "onepace.e6ip.com";
+        bool replaced = false;
+        for (size_t i = 0; i < manifestUrls.size();) {
+            if (!strutil::contains(strutil::toLower(manifestUrls[i]), needle)) {
+                ++i;
+                continue;
+            }
+            if (!replaced) {
+                if (manifestUrls[i] != canonical[k]) manifestUrls[i] = canonical[k];
+                replaced = true;
+                ++i;
+            } else {
+                manifestUrls.erase(manifestUrls.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+        if (!replaced) manifestUrls.push_back(canonical[k]);
+    }
+}
+
 void setOnePaceAddonUrls(const std::vector<std::string>& manifestUrls) {
     std::lock_guard<std::mutex> lk(gAddonUrlsMutex);
     gAddonUrls = manifestUrls;
@@ -119,11 +150,14 @@ std::vector<OnePaceSource> onePaceSources() {
         urls = gAddonUrls;
     }
     if (urls.empty()) urls = builtinAddonUrls();
+    // A list that misses one of the bundled One Pace add-ons still uses its canonical URL.
+    std::string sourceOne = baseForNeedle(urls, "onepacestremio");
+    std::string sourceTwo = baseForNeedle(urls, "onepace.e6ip.com");
+    if (sourceOne.empty()) sourceOne = baseOf(onePaceManifestUrls()[0]);
+    if (sourceTwo.empty()) sourceTwo = baseOf(onePaceManifestUrls()[1]);
     return {
-        {"One Pace Source One (Outdated)", "Source One (Outdated)", baseForNeedle(urls, "onepacestremio"),
-         "series", "seriesCatalog"},
-        {"One Pace Source Two (P2P)", "Source Two (P2P)", baseForNeedle(urls, "onepace.e6ip.com"), "anime",
-         "seriesCatalog"},
+        {"One Pace Source One (Outdated)", "Source One (Outdated)", sourceOne, "series", "seriesCatalog"},
+        {"One Pace Source Two (P2P)", "Source Two (P2P)", sourceTwo, "anime", "seriesCatalog"},
     };
 }
 
