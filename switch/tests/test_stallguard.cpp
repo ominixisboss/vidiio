@@ -1,0 +1,158 @@
+// Host unit tests for stream stall detection (switch/source/core/stallguard.*).
+// Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
+#include <cstdio>
+
+#include "core/stallguard.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        ++g_checks;                                                              \
+        if (!(cond)) {                                                           \
+            ++g_failures;                                                        \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+// The helper's rule: loaded, picture shown, playing, same position for kTimeoutSec.
+static void testTimeout() {
+    std::printf("[test] timeout\n");
+    StallGuard g;
+    // First step only records the position: never stalled yet.
+    CHECK(!g.update(true, true, false, false, 10.0, 100.0));
+    CHECK(g.timer() == 0.0);
+    // 7.5 s without progress is not enough.
+    for (int i = 0; i < 15; ++i) CHECK(!g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    // The 8 s mark counts as stalled.
+    CHECK(g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    // A stall stays reported until the stream is reset or makes progress.
+    CHECK(g.update(true, true, false, false, 10.0, 0.5));
+}
+
+static void testProgress() {
+    std::printf("[test] position progress\n");
+    StallGuard g;
+    double pos = 10.0;
+    CHECK(!g.update(true, true, false, false, pos, 1.0));
+    // Advancing position clears the timer, however long playback runs.
+    for (int i = 0; i < 30; ++i) {
+        pos += 0.5;
+        CHECK(!g.update(true, true, false, false, pos, 1.0));
+        CHECK(g.timer() == 0.0);
+    }
+    // A tiny position jitter (<= 0.01 s) is not progress.
+    CHECK(!g.update(true, true, false, false, pos + 0.005, 2.0));
+    CHECK(g.timer() == 2.0);
+    // A change just above 0.01 s is progress and clears the timer.
+    CHECK(!g.update(true, true, false, false, pos + 0.02, 6.0));
+    CHECK(g.timer() == 0.0);
+    // Without more progress the 8 s timer starts again from zero.
+    CHECK(!g.update(true, true, false, false, pos + 0.02, 7.0));
+    CHECK(!g.update(true, true, false, false, pos + 0.02, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, pos + 0.02, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.update(true, true, false, false, pos + 0.02, 0.1));
+}
+
+static void testPause() {
+    std::printf("[test] pause\n");
+    StallGuard g;
+    CHECK(!g.update(true, true, false, false, 30.0, 1.0));
+    CHECK(!g.update(true, true, false, false, 30.0, 7.0));
+    CHECK(g.timer() == 7.0);
+    // A long pause never counts as a stall and clears the timer.
+    CHECK(!g.update(true, true, true, false, 30.0, 60.0));
+    CHECK(g.timer() == 0.0);
+    // After resume the stream gets the full 8 s again at the same position.
+    for (int i = 0; i < 14; ++i) CHECK(!g.update(true, true, false, false, 30.0, 0.5));
+    CHECK(!g.update(true, true, false, false, 30.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, 30.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.update(true, true, false, false, 30.0, 0.5));
+}
+
+static void testSeek() {
+    std::printf("[test] seek\n");
+    // A seek that moves the position counts as progress, even without reset().
+    StallGuard g;
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    CHECK(!g.update(true, true, false, false, 10.0, 7.0));
+    CHECK(g.timer() == 7.0);
+    CHECK(!g.update(true, true, false, false, 70.0, 0.1));
+    CHECK(g.timer() == 0.0);
+    // The new position is the sample for the next 8 s.
+    CHECK(!g.update(true, true, false, false, 70.0, 7.0));
+    CHECK(!g.update(true, true, false, false, 70.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, 70.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.update(true, true, false, false, 70.0, 0.1));
+
+    // reset() (called after a player seek) drops the old sample too.
+    g.reset();
+    CHECK(g.timer() == 0.0);
+    CHECK(!g.update(true, true, false, false, 70.0, 5.0));
+    CHECK(g.timer() == 0.0);
+    CHECK(!g.update(true, true, false, false, 70.0, 7.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, 70.0, 0.5));
+}
+
+static void testEof() {
+    std::printf("[test] end of file\n");
+    StallGuard g;
+    CHECK(!g.update(true, true, false, false, 1400.0, 1.0));
+    CHECK(!g.update(true, true, false, false, 1400.0, 7.0));
+    CHECK(g.timer() == 7.0);
+    // EOF is not a stall and clears the timer, even after a long time.
+    CHECK(!g.update(true, true, false, true, 1400.0, 60.0));
+    CHECK(g.timer() == 0.0);
+    // Playing again after EOF starts with a fresh sample.
+    CHECK(!g.update(true, true, false, false, 1400.0, 5.0));
+    CHECK(g.timer() == 0.0);
+    CHECK(!g.update(true, true, false, false, 1400.0, 7.0));
+    CHECK(!g.update(true, true, false, false, 1400.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, 1400.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.update(true, true, false, false, 1400.0, 0.1));
+}
+
+static void testInactive() {
+    std::printf("[test] not loaded or no video frame\n");
+    StallGuard g;
+    // Not loaded: no stall, timer cleared.
+    CHECK(!g.update(false, true, false, false, 10.0, 60.0));
+    CHECK(g.timer() == 0.0);
+    CHECK(!g.update(false, true, false, false, 10.0, 60.0));
+    // Loaded but no picture yet: no stall, timer cleared.
+    CHECK(!g.update(true, false, false, false, 10.0, 1.0));
+    CHECK(!g.update(true, false, false, false, 10.0, 7.0));
+    CHECK(g.timer() == 0.0);
+    CHECK(!g.update(true, false, false, false, 10.0, 60.0));
+    // Once a picture is shown, a still position starts the 8 s timer.
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    CHECK(!g.update(true, true, false, false, 10.0, 7.0));
+    CHECK(!g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.update(true, true, false, false, 10.0, 0.1));
+}
+
+int main() {
+    testTimeout();
+    testProgress();
+    testPause();
+    testSeek();
+    testEof();
+    testInactive();
+    std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

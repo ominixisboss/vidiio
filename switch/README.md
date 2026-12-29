@@ -646,7 +646,8 @@ and the request URLs), the bundled add-on list (all 16 manifests: the stream add
 and fallback), the download helpers and index, the One Pace arc progress store and arc helpers (finished episodes, unmarking an episode and a whole arc, arc completion, arc ends, next arc, JSON round trip), the One Piece watch guide (33 arcs in story order, saga starts, anime episode ranges, One Pace coverage marks, the start arc and the continue arc, arc name matching, finished / in progress arc states, and merged marks across several One Pace titles with the title to open for each arc), and the torrent
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer bitfields,
 trackers, piece
-mapping, HTTP Range helpers, MSE/PE protocol encryption).
+mapping, HTTP Range helpers, MSE/PE protocol encryption), and the Vidiio Anime stream stall
+guard (pause, seek, EOF, position progress and the 8 s timeout).
 
 ## Limitations
 

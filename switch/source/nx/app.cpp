@@ -25,6 +25,7 @@
 #include "core/nami.h"
 #include "core/onepace.h"
 #include "core/progress.h"
+#include "core/stallguard.h"
 #include "core/strutil.h"
 #include "core/subtitles.h"
 #include "core/theme.h"
@@ -75,11 +76,6 @@ constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 // addons fill the first 10 links), and inconclusive links get one more probe after this.
 constexpr int kAnimePage1SettleMs = 1200;
 constexpr int kAnimeRetryDelayMs = 300;
-#ifdef VIDIIO_ANIME_EDITION
-// Vidiio Anime: a stream that played and then makes no playback progress for this many
-// seconds counts as failed (auto-play and failover move to the next source or page).
-constexpr float kAnimeStallSec = 8.0f;
-#endif
 
 // Vidiio Anime: the embedded One Piece emblem on the boot screen and the Home header.
 constexpr int kBootLogoSize = 200;
@@ -1009,8 +1005,7 @@ struct App::Impl {
     bool animeAutoTrying = false;            // Vidiio Anime: auto-play is loading / testing a stream
     bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
     std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
-    float animeStallTimer = 0.0f;             // Vidiio Anime: seconds without playback progress
-    double animeStallPos = -1.0;              // Vidiio Anime: position seen on the last progress frame
+    StallGuard animeStall;                    // Vidiio Anime: 8 s stall detection (core/stallguard.h)
     // Auto-switch to the next working direct source when a stream fails in the player.
     std::string playingSourceUrl;                // stream the player is playing (or trying)
     std::vector<std::string> playFailoverTried;  // URLs already tried since the last manual pick
@@ -4216,8 +4211,7 @@ void App::Impl::resetPlayFailover() {
 
 // Vidiio Anime stall detection: start fresh after a seek or a new stream.
 void App::Impl::resetAnimeStall() {
-    animeStallTimer = 0.0f;
-    animeStallPos = -1.0;
+    animeStall.reset();
 }
 
 // The current stream failed in the player (network, bad container, unsupported codec, no
@@ -6462,28 +6456,14 @@ void App::Impl::update(float dt) {
             // Vidiio Anime: a stream that loaded and drew frames but makes no playback progress
             // for a few seconds counts as failed. The error flow below then runs the same
             // auto-play / failover next-source and next-page checks.
-            if (!playingSourceUrl.empty() && player.isFileLoaded() && player.hasVideoFrame() &&
-                !player.isEof()) {
-                if (paused) {
-                    animeStallTimer = 0.0f;
-                    animeStallPos = pos;
-                } else if (animeStallPos < 0.0 || std::fabs(pos - animeStallPos) > 0.01) {
-                    animeStallPos = pos;
-                    animeStallTimer = 0.0f;
-                } else {
-                    animeStallTimer += dt;
-                    if (animeStallTimer >= kAnimeStallSec) {
-                        playerError = "The stream stalled (no playback progress).";
-                        applog::warn("play", "stream stalled: no playback progress for " +
-                                                 std::to_string(static_cast<int>(kAnimeStallSec)) +
-                                                 " s at " + fmtTime(pos) + " (" + playerTitle +
-                                                 "): treating as failed");
-                        break;
-                    }
-                }
-            } else {
-                animeStallTimer = 0.0f;
-                animeStallPos = -1.0;
+            if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
+                                  player.hasVideoFrame(), paused, player.isEof(), pos, dt)) {
+                playerError = "The stream stalled (no playback progress).";
+                applog::warn("play", "stream stalled: no playback progress for " +
+                                         std::to_string(static_cast<int>(StallGuard::kTimeoutSec)) +
+                                         " s at " + fmtTime(pos) + " (" + playerTitle +
+                                         "): treating as failed");
+                break;
             }
 #endif
             int ns = 0, ne = 0;

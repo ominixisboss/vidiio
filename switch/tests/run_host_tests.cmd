@@ -68,6 +68,11 @@ if errorlevel 1 exit /b 1
 build_host\test_arcprogress.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_stallguard.exe test_stallguard.cpp ..\source\core\stallguard.cpp
+if errorlevel 1 exit /b 1
+build_host\test_stallguard.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++17 /EHsc /MD /W3 /utf-8 /I "..\source" /I "." /Fo:build_host\ /Fe:build_host\test_watchguide.exe test_watchguide.cpp ..\source\core\watchguide.cpp
 if errorlevel 1 exit /b 1
 build_host\test_watchguide.exe
