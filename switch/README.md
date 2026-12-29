@@ -117,7 +117,11 @@ What it does:
   a stream that moves 0.02 s every 7 s still fails after about 8 s. While mpv waits for
   its network cache (slow Wi-Fi), the stream counts as buffering, not stalled: it gets
   45 s of buffering before failover, and the player shows a "Buffering..." sign instead of
-  a frozen picture. The log notes when buffering starts and ends (`stall guard: buffering
+  a frozen picture. A mode change keeps the other timer: a brief buffering report cannot
+  reset the 8 s stall timer, and a brief playing step cannot reset the 45 s buffering
+  timer. Real progress takes credit off both. Leaving the player, starting a new episode
+  or picking a source manually clears the stall state and ends an open buffering log
+  line. The log notes when buffering starts and ends (`stall guard: buffering
   started at ...` / `stall guard: buffering ended after ...`). When a stream fails
   to load or fails while playing (network error, bad file, unsupported codec, dead
   torrent, stall or long buffering), `vidiio.nro` switches to the next working direct
@@ -129,12 +133,13 @@ What it does:
   it keeps using the checked sources and checking the next page (see **Best stream**
   above). On a stall the live position is saved first, and in both editions the next
   source starts from it; the position is kept while failover tries sources that fail to
-  load. In Vidiio Anime a stalled or long-buffering stream counts against a failover
-  budget of 4 switches per playback session: when it is used up, the app stops on the
-  Sources list with a notice ("Streams kept stalling or buffering. Pick another source.")
-  instead of checking more pages. One stream that plays with progress for 60 s clears the
-  budget, so stalls far apart in a long episode do not add up; a stream that stalls soon
-  after loading does not clear it. The HUD notice on a Vidiio Anime switch says why
+  load and while Vidiio Anime auto-play checks the next page. In Vidiio Anime a stalled
+  or long-buffering stream counts against a failover budget of 4 switches per playback
+  session: when it is used up, the app stops on the Sources list with a notice ("Streams
+  kept stalling or buffering. Pick another source.") instead of checking more pages. One
+  stream that plays with progress for 60 s clears the budget, so stalls far apart in a
+  long episode do not add up; a stream that stalls soon after loading does not clear it.
+  The HUD notice on a Vidiio Anime switch says why
   ("Stream stalled.", "Stream buffered too long.", "Stream failed." or "Audio does not
   match.").
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
@@ -673,8 +678,8 @@ core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer
 trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption), and the Vidiio Anime stream stall
 guard (pause, seek, EOF, position progress, the 8 s timeout, cache buffering with its
-45 s timeout, the failover start position, and the stall/buffering failover budget with
-its 60 s progress reset).
+45 s timeout, mode changes that keep the other timer, the failover start position, and
+the stall/buffering failover budget with its 60 s progress reset).
 
 ## Limitations
 

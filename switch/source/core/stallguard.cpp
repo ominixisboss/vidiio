@@ -63,18 +63,17 @@ bool StallGuard::update(bool loaded, bool hasVideo, bool paused, bool eof, doubl
         // zero. Tiny steps (0.02 s every 7 s) earn little and cannot hold off the timeout.
         credit = delta / kMinProgressRate;
     }
-    if (buffering) {
-        // mpv waits for network data: playback is not frozen, so weak Wi-Fi does not trip
-        // the 8 s stall rule. A cache that never fills still fails after the longer limit.
-        timer_ = 0.0;
-        bufferingTimer_ += dt - credit;
-        if (bufferingTimer_ < 0.0) bufferingTimer_ = 0.0;
-        return bufferingTimer_ >= kBufferingTimeoutSec;
-    }
-    bufferingTimer_ = 0.0;
-    timer_ += dt - credit;
-    if (timer_ < 0.0) timer_ = 0.0;
-    return timer_ >= kTimeoutSec;
+    // Only the active timer adds time without progress. Both timers keep their value on a
+    // mode change, and progress takes credit off both: a freeze, a brief buffering report,
+    // then a freeze again still reaches failover. mpv waiting for network data is not a
+    // frozen stream, so weak Wi-Fi gets the longer buffering limit instead of the 8 s one.
+    double& active = buffering ? bufferingTimer_ : timer_;
+    double& other = buffering ? timer_ : bufferingTimer_;
+    active += dt - credit;
+    other -= credit;
+    if (active < 0.0) active = 0.0;
+    if (other < 0.0) other = 0.0;
+    return active >= (buffering ? kBufferingTimeoutSec : kTimeoutSec);
 }
 
 double stallFailoverStart(double stallPos, double savedResume) {

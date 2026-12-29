@@ -1173,6 +1173,8 @@ struct App::Impl {
     void parkAnimeAuto(const std::string& notice);
     void resetAnimeStall();
     void clearStallResume();
+    void endStallBuffering();
+    void clearStallState();
 
     // Actions
     void openItem(const MediaItem& item);
@@ -2522,6 +2524,7 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     animeAutoAudioChecked = false;
     animeAutoTried.clear();
     playingSourceUrl.clear();
+    clearStallState();
     resetPlayFailover();
     stallBudget.reset();
     const bool animeSort = kAnimeEdition;
@@ -3650,6 +3653,7 @@ void App::Impl::handleTap(float tx, float ty) {
                         animeAutoTrying = false;
                         animeAutoTried.clear();
                     }
+                    clearStallState();
                     resetPlayFailover();
                     stallBudget.reset();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
@@ -3723,6 +3727,8 @@ void App::Impl::handleTap(float tx, float ty) {
                 autoPlayNextSource = false;
                 upNext.stop();
                 skipIntro.reset();
+                clearStallState();
+                stallBudget.reset();
                 player.stop();
                 stopTorrent();
                 screen = playerReturn;
@@ -4040,9 +4046,8 @@ void App::Impl::beginPlay(const StreamSource& src) {
     playerReturn = Screen::Sources;
     playingSourceUrl = src.url;
     animeAutoAudioChecked = false;
+    endStallBuffering();
     resetAnimeStall();
-    stallBuffering = false;
-    stallBufferingSec = 0.0;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -4175,6 +4180,11 @@ void App::Impl::parkAnimeAuto(const std::string& notice) {
     animeFailCause = FailCause::Failed;
     playerLocked = false;
     unlockHold = 0.0f;
+    // Auto-play continues after the page check: keep the live stall position and the
+    // failover budget for the next stream, and only end the buffering log and reset the
+    // guard.
+    endStallBuffering();
+    resetAnimeStall();
     player.stop();
     stopTorrent();
     screen = Screen::Sources;
@@ -4218,6 +4228,8 @@ void App::Impl::autoPlayGiveUp(const std::string& notice) {
     animeFailCause = FailCause::Failed;
     playerLocked = false;
     unlockHold = 0.0f;
+    clearStallState();
+    stallBudget.reset();
     player.stop();
     stopTorrent();
     screen = Screen::Sources;
@@ -4241,8 +4253,7 @@ void App::Impl::animeStallBudgetStop() {
     animeAutoTried.clear();
     playerError.clear();
     animeFailCause = FailCause::Failed;
-    clearStallResume();
-    resetAnimeStall();
+    clearStallState();
     playerLocked = false;
     unlockHold = 0.0f;
     player.stop();
@@ -4253,6 +4264,7 @@ void App::Impl::animeStallBudgetStop() {
     applog::warn("play", "stall budget: stopped after " +
                              std::to_string(stallBudget.switches()) +
                              " stalled/buffering switches: " + notice);
+    stallBudget.reset();
 #endif
 }
 
@@ -4282,6 +4294,26 @@ void App::Impl::resetAnimeStall() {
 void App::Impl::clearStallResume() {
     stallResumePos = -1.0;
     stallResumeKey.clear();
+}
+
+// Close an open buffering log line and clear the cache-wait state (both editions).
+void App::Impl::endStallBuffering() {
+    if (stallBuffering) {
+        char secs[32];
+        std::snprintf(secs, sizeof(secs), "%.1f", stallBufferingSec);
+        applog::info("play", "stall guard: buffering ended after " + std::string(secs) +
+                                 " s at " + fmtTime(player.position()) + " (" + playerTitle + ")");
+    }
+    stallBuffering = false;
+    stallBufferingSec = 0.0;
+}
+
+// Clear all stall state when playback ends, a new episode starts, or the viewer picks a
+// source: close the buffering log line, reset the guard, and drop the kept stall position.
+void App::Impl::clearStallState() {
+    endStallBuffering();
+    resetAnimeStall();
+    clearStallResume();
 }
 
 // The current stream failed in the player (network, bad container, unsupported codec, no
@@ -4433,6 +4465,7 @@ void App::Impl::confirmTorrentFile(int pickIndex) {
         skipIntro.reset();
         eofTimer = 0.0f;
         subMenuOpen = false;
+        clearStallState();
         player.stop();
         torrentLoaded = false;
         torrentPickResolved = true;
@@ -4494,6 +4527,8 @@ void App::Impl::cancelTorrentPlayback() {
     subMenuOpen = false;
     upNext.stop();
     skipIntro.reset();
+    clearStallState();
+    stallBudget.reset();
     player.stop();
     stopTorrent();
     screen = playerReturn;
@@ -4510,9 +4545,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     stopTorrent();
     playerReturn = Screen::Sources;
     playingSourceUrl = src.url;
-    clearStallResume();
-    stallBuffering = false;
-    stallBufferingSec = 0.0;
+    clearStallState();
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -4580,9 +4613,7 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     playingSourceUrl.clear();
     resetPlayFailover();
     stallBudget.reset();
-    clearStallResume();
-    stallBuffering = false;
-    stallBufferingSec = 0.0;
+    clearStallState();
     playerReturn = Screen::Downloads;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
@@ -5115,6 +5146,7 @@ void App::Impl::goToNextEpisode() {
                                  (name.empty() ? std::string() : " \"" + name + "\""));
     }
     saveProgressNow(true);
+    clearStallState();
     stopTorrent();
     player.stop();
     upNext.stop();
@@ -6296,6 +6328,7 @@ void App::Impl::update(float dt) {
                         animeAutoTrying = false;
                         animeAutoTried.clear();
                     }
+                    clearStallState();
                     resetPlayFailover();
                     stallBudget.reset();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
@@ -6396,6 +6429,8 @@ void App::Impl::update(float dt) {
                 if (b) {
                     playerLocked = false;
                     unlockHold = 0.0f;
+                    clearStallState();
+                    stallBudget.reset();
                     player.stop();
                     stopTorrent();
                     playerError.clear();
@@ -6582,8 +6617,9 @@ void App::Impl::update(float dt) {
 #endif
             // A stream that loaded, drew frames and makes no playback progress for a few
             // seconds counts as failed. While mpv waits for the network cache (slow Wi-Fi)
-            // the 8 s stall timer does not run: buffering gets the longer buffering timeout
-            // instead. The error flow below then runs the failover checks: the main build
+            // the 8 s stall timer pauses: the longer 45 s buffering timer runs instead, and
+            // a mode change keeps the other timer rather than clearing it. The error flow
+            // below then runs the failover checks: the main build
             // switches to the next working direct source (its 3-switch cap counts stalls and
             // long buffering too); Vidiio Anime runs auto-play / failover with the stall
             // budget and next-page checks.
@@ -6592,17 +6628,13 @@ void App::Impl::update(float dt) {
             // can be told apart from a frozen stream in the log.
             if (buffering != stallBuffering) {
                 if (buffering) {
+                    stallBuffering = true;
                     stallBufferingSec = 0.0;
                     applog::info("play", "stall guard: buffering started at " + fmtTime(pos) +
                                              " (" + playerTitle + ")");
                 } else {
-                    char secs[32];
-                    std::snprintf(secs, sizeof(secs), "%.1f", stallBufferingSec);
-                    applog::info("play", "stall guard: buffering ended after " +
-                                             std::string(secs) + " s at " + fmtTime(pos) + " (" +
-                                             playerTitle + ")");
+                    endStallBuffering();
                 }
-                stallBuffering = buffering;
             }
             if (buffering) stallBufferingSec += dt;
             if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
@@ -6777,6 +6809,8 @@ void App::Impl::update(float dt) {
                     skipIntro.reset();
                     playerLocked = false;
                     unlockHold = 0.0f;
+                    clearStallState();
+                    stallBudget.reset();
                     player.stop();
                     stopTorrent();
                     screen = playerReturn;
@@ -6865,6 +6899,8 @@ void App::Impl::update(float dt) {
                 if (eofTimer > 1.0f) {
                     applog::info("play", "end of file: back to sources");
                     saveProgressNow(true);
+                    clearStallState();
+                    stallBudget.reset();
                     player.stop();
                     stopTorrent();
                     screen = playerReturn;

@@ -202,10 +202,11 @@ static void testBuffering() {
     CHECK(!g.update(true, true, false, false, 10.0, 20.0, true));
     CHECK(g.timer() == 0.0);
     CHECK(g.bufferingTimer() == 20.0);
-    // After the buffer fills, the stream gets the full 8 s to show progress.
+    // After the buffer fills, the stream gets the full 8 s to show progress. The buffering
+    // timer is kept across the mode change, not cleared, until progress takes it down.
     for (int i = 0; i < 15; ++i) CHECK(!g.update(true, true, false, false, 10.0, 0.5));
     CHECK(g.timer() == 7.5);
-    CHECK(g.bufferingTimer() == 0.0);
+    CHECK(g.bufferingTimer() == 20.0);
     CHECK(g.update(true, true, false, false, 10.0, 0.5));
     CHECK(g.timer() == 8.0);
 
@@ -215,18 +216,25 @@ static void testBuffering() {
     for (int i = 0; i < 44; ++i) CHECK(!g.update(true, true, false, false, 10.0, 1.0, true));
     CHECK(g.bufferingTimer() == 44.0);
     CHECK(g.timer() == 0.0);
-    CHECK(g.bufferingTimer() == 44.0);
     CHECK(g.update(true, true, false, false, 10.0, 1.0, true));
     CHECK(g.bufferingTimer() == 45.0);
     // The failure stays reported until reset or progress.
     CHECK(g.update(true, true, false, false, 10.0, 0.5, true));
 
-    // Progress clears the buffering timer too.
+    // Real progress takes credit off the buffering timer too: one 0.5 s step at normal
+    // speed earns 2 s of credit, and enough progress clears the timer.
     g.reset();
     CHECK(!g.update(true, true, false, false, 10.0, 1.0));
     for (int i = 0; i < 30; ++i) CHECK(!g.update(true, true, false, false, 10.0, 1.0, true));
     CHECK(g.bufferingTimer() == 30.0);
     CHECK(!g.update(true, true, false, false, 10.5, 0.5));
+    CHECK(g.bufferingTimer() == 28.0);
+    CHECK(g.timer() == 0.0);
+    double p = 10.5;
+    for (int i = 0; i < 14; ++i) {
+        p += 0.5;
+        CHECK(!g.update(true, true, false, false, p, 0.5));
+    }
     CHECK(g.bufferingTimer() == 0.0);
     CHECK(g.timer() == 0.0);
 
@@ -248,6 +256,54 @@ static void testBuffering() {
     CHECK(g.bufferingTimer() == 0.0);
     CHECK(!g.update(true, true, false, false, 10.0, 15.0, true));
     CHECK(g.bufferingTimer() == 15.0);
+}
+
+static void testModeFlicker() {
+    std::printf("[test] mode flicker\n");
+    // A stream that freezes for 7.5 s, reports buffering for one short step, then freezes
+    // again must not reset the stall timer. Each mode change used to clear the other
+    // timer, so this pattern could avoid failover forever.
+    StallGuard g;
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    for (int i = 0; i < 15; ++i) CHECK(!g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(!g.update(true, true, false, false, 10.0, 0.5, true));
+    CHECK(g.timer() == 7.5);  // kept while buffering
+    CHECK(g.bufferingTimer() == 0.5);
+    // Freezing again reaches the 8 s stall limit right away.
+    CHECK(g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 8.0);
+    CHECK(g.bufferingTimer() == 0.5);  // still kept while playing
+
+    // Repeated short buffering reports never clear the stall timer: it reaches 8 s of
+    // no-progress playing time in the second cycle.
+    g.reset();
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    bool tripped = false;
+    double playSec = 0.0;
+    for (int cycle = 0; cycle < 10 && !tripped; ++cycle) {
+        for (int i = 0; i < 15 && !tripped; ++i) {
+            playSec += 0.5;
+            tripped = g.update(true, true, false, false, 10.0, 0.5);
+        }
+        if (tripped) break;
+        CHECK(!g.update(true, true, false, false, 10.0, 0.5, true));
+    }
+    CHECK(tripped);
+    CHECK(playSec == 8.0);
+
+    // The other direction works too: a long cache wait, one brief playing step, then
+    // buffering again still reaches the 45 s buffering limit.
+    g.reset();
+    CHECK(!g.update(true, true, false, false, 20.0, 1.0));
+    for (int i = 0; i < 44; ++i) CHECK(!g.update(true, true, false, false, 20.0, 1.0, true));
+    CHECK(g.bufferingTimer() == 44.0);
+    CHECK(!g.update(true, true, false, false, 20.0, 0.5));
+    CHECK(g.bufferingTimer() == 44.0);
+    CHECK(g.timer() == 0.5);
+    CHECK(g.update(true, true, false, false, 20.0, 1.0, true));
+    CHECK(g.bufferingTimer() == 45.0);
+    CHECK(g.timer() == 0.5);
 }
 
 static void testFailoverStart() {
@@ -470,6 +526,7 @@ int main() {
     testEof();
     testInactive();
     testBuffering();
+    testModeFlicker();
     testFailoverStart();
     testFailoverBudget();
     testBudgetProgressReset();

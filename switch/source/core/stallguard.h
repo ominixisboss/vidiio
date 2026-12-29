@@ -10,8 +10,9 @@ class StallGuard {
 public:
     // Seconds without playback progress before the stream counts as stalled.
     static constexpr double kTimeoutSec = 8.0;
-    // Seconds of continuous cache buffering (mpv paused for cache) without progress before
-    // the stream counts as failed. Slow Wi-Fi gets this long, not the 8 s stall timeout.
+    // Seconds of cache buffering (mpv paused for cache) without progress before the
+    // stream counts as failed. Slow Wi-Fi gets this long, not the 8 s stall timeout.
+    // The timer keeps its value when the stream plays again, and progress takes it down.
     static constexpr double kBufferingTimeoutSec = 45.0;
     // Position change (seconds) above this counts as a progress sample.
     static constexpr double kMinProgressSec = 0.01;
@@ -36,9 +37,11 @@ public:
     // timers. Playing time adds to the timer; a forward position step subtracts
     // delta / kMinProgressRate from it (never below zero), so normal playback keeps the
     // timer near zero while tiny progress steps cannot hold off the timeout. A backward
-    // seek clears the timers. While buffering, the stall timer does not run: buffering
-    // time adds to the longer buffering timer instead, and the stream fails only when
-    // that limit is reached.
+    // seek clears the timers. Only the active timer adds time, but a mode change keeps
+    // the other timer's value: a brief buffering report cannot reset the 8 s stall timer,
+    // and a brief playing step cannot reset the 45 s buffering timer. Real progress takes
+    // credit off both timers. While buffering, time adds to the longer buffering timer
+    // instead, and the stream fails only when that limit is reached.
     bool update(bool loaded, bool hasVideo, bool paused, bool eof, double pos, double dt,
                 bool buffering = false);
 
@@ -47,7 +50,7 @@ public:
 
 private:
     double timer_ = 0.0;           // seconds without playback progress (not buffering)
-    double bufferingTimer_ = 0.0;  // seconds waiting for the network cache
+    double bufferingTimer_ = 0.0;  // seconds waiting for the network cache (kept on mode change)
     double lastPos_ = -1.0;        // position seen on the last progress frame, < 0 = none yet
 };
 
