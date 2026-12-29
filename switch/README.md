@@ -119,7 +119,12 @@ What it does:
   mpv waits for its network cache (slow Wi-Fi), the stream counts as buffering, not
   stalled: it gets 45 s of buffering before failover. On a stall the live position is
   saved first, and the next source starts from it; the position is kept while failover
-  tries sources that fail to load.
+  tries sources that fail to load. A stalled or long-buffering stream counts against a
+  failover budget of 4 switches per playback session: when it is used up, the app stops
+  on the Sources list with a notice ("Streams kept stalling or buffering. Pick another
+  source.") instead of checking more pages. The HUD notice on a switch says why
+  ("Stream stalled.", "Stream buffered too long.", "Stream failed." or "Audio does not
+  match.").
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
@@ -267,7 +272,8 @@ anime titles play (the app still only browses anime):
   stall position (saved first, and kept if the next source fails to load). When
   the checked pages have no working link left, it checks the next unchecked page and keeps
   trying; it returns to the Sources list with a
-  notice only when every page is checked and none is left. Up Next / Next Arc uses the same
+  notice only when every page is checked and none is left, or when the stall / long-buffering
+  failover budget (4 switches per playback session) is used up. Up Next / Next Arc uses the same
   checked choice (the next episode never starts on an unverified link), and so does the
   player's automatic switch when a stream fails. Both choices are saved in
   `sdmc:/switch/vidiio/anime_settings.txt`.
@@ -654,7 +660,7 @@ core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer
 trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption), and the Vidiio Anime stream stall
 guard (pause, seek, EOF, position progress, the 8 s timeout, cache buffering with its
-45 s timeout, and the failover start position).
+45 s timeout, the failover start position, and the stall/buffering failover budget).
 
 ## Limitations
 

@@ -47,3 +47,32 @@ private:
 // position under 30 s is kept, and one near the end is kept too: the viewer was already
 // watching from there.
 double stallFailoverStart(double stallPos, double savedResume);
+
+// Why a Vidiio Anime stream failed in the player, for the switch notice and the budget.
+// Only Stalled and BufferedTooLong count against the stall failover budget.
+enum class FailCause { Failed, Stalled, BufferedTooLong, AudioMismatch };
+
+// Vidiio Anime stall and buffering failover budget: in one playback session at most this
+// many automatic source switches may come from a stalled or long-buffering stream. More
+// than that means most links stall, so the app stops with a notice instead of checking
+// page after page.
+constexpr int kMaxStallFailovers = 4;
+
+// Counts automatic source switches caused by a stalled or long-buffering stream in one
+// playback session. A new episode or a manual source pick resets it.
+class StallFailoverBudget {
+public:
+    void reset();
+
+    // Count one automatic switch caused by cause and say if it is allowed. Failed and
+    // AudioMismatch are always allowed and do not use the budget. Stalled and
+    // BufferedTooLong are allowed while fewer than kMaxStallFailovers such switches were
+    // made; after that they return false (stop with a notice, switch no more).
+    bool takeSwitch(FailCause cause);
+
+    int switches() const { return switches_; }
+    bool exhausted() const { return switches_ >= kMaxStallFailovers; }
+
+private:
+    int switches_ = 0;  // stall/buffering switches made in this session
+};

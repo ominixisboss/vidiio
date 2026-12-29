@@ -1008,6 +1008,8 @@ struct App::Impl {
     StallGuard animeStall;                    // Vidiio Anime: 8 s stall detection (core/stallguard.h)
     double stallResumePos = -1.0;             // Vidiio Anime: live stall position for the next source
     std::string stallResumeKey;               // play key the live stall position belongs to
+    StallFailoverBudget stallBudget;          // Vidiio Anime: stall/buffering switch budget per session
+    FailCause animeFailCause = FailCause::Failed;  // Vidiio Anime: why the player is switching
     // Auto-switch to the next working direct source when a stream fails in the player.
     std::string playingSourceUrl;                // stream the player is playing (or trying)
     std::vector<std::string> playFailoverTried;  // URLs already tried since the last manual pick
@@ -1213,6 +1215,8 @@ struct App::Impl {
     void applyPlayerLanguageMode();
     bool tryNextAutoStream();
     void autoPlayGiveUp(const std::string& notice);
+    void animeStallBudgetStop();
+    const char* animeSwitchReason() const;
     bool tryNextSourceAfterError();
     void resetPlayFailover();
 
@@ -2516,6 +2520,7 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     animeAutoTried.clear();
     playingSourceUrl.clear();
     resetPlayFailover();
+    stallBudget.reset();
     const bool animeSort = kAnimeEdition;
     const AnimeAudio audioPref = animePrefs.audio;
 
@@ -3643,6 +3648,7 @@ void App::Impl::handleTap(float tx, float ty) {
                         animeAutoTried.clear();
                     }
                     resetPlayFailover();
+                    stallBudget.reset();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -4037,6 +4043,7 @@ void App::Impl::beginPlay(const StreamSource& src) {
         if (playerReady) player.setVolume(volume);
     }
     playerError.clear();
+    animeFailCause = FailCause::Failed;
     if (!playerReady) {
         playerError = "The player could not be started.";
         applog::error("play", "player init failed");
@@ -4162,6 +4169,7 @@ void App::Impl::parkAnimeAuto(const std::string& notice) {
     animeAutoTrying = false;
     animeAutoAudioChecked = false;
     playerError.clear();
+    animeFailCause = FailCause::Failed;
     playerLocked = false;
     unlockHold = 0.0f;
     player.stop();
@@ -4187,8 +4195,8 @@ bool App::Impl::tryNextAutoStream() {
         return true;
     }
     if (!waiting) return false;
-    parkAnimeAuto(std::string("Checking the next page for a ") + animeAudioLabel(animePrefs.audio) +
-                  " stream...");
+    parkAnimeAuto(std::string(animeSwitchReason()) + " Checking the next page for a " +
+                  animeAudioLabel(animePrefs.audio) + " stream...");
     applog::info("play", "auto best: no working link on the checked pages; checking the next page");
     return true;
 #else
@@ -4204,6 +4212,7 @@ void App::Impl::autoPlayGiveUp(const std::string& notice) {
     animeAutoAudioChecked = false;
     animeAutoTried.clear();
     playerError.clear();
+    animeFailCause = FailCause::Failed;
     playerLocked = false;
     unlockHold = 0.0f;
     player.stop();
@@ -4215,6 +4224,43 @@ void App::Impl::autoPlayGiveUp(const std::string& notice) {
 #else
     (void)notice;
 #endif
+}
+
+// Vidiio Anime: the stall and buffering failover budget is used up. Stop and return to the
+// Sources list with a clear notice instead of checking more sources and pages.
+void App::Impl::animeStallBudgetStop() {
+#ifdef VIDIIO_ANIME_EDITION
+    const std::string notice = "Streams kept stalling or buffering. Pick another source.";
+    animeAutoPending = false;
+    autoPlayNextSource = false;
+    animeAutoTrying = false;
+    animeAutoAudioChecked = false;
+    animeAutoTried.clear();
+    playerError.clear();
+    animeFailCause = FailCause::Failed;
+    clearStallResume();
+    resetAnimeStall();
+    playerLocked = false;
+    unlockHold = 0.0f;
+    player.stop();
+    stopTorrent();
+    screen = Screen::Sources;
+    hudNotice = notice;
+    hudNoticeTimer = 5.0f;
+    applog::warn("play", "stall budget: stopped after " +
+                             std::to_string(stallBudget.switches()) +
+                             " stalled/buffering switches: " + notice);
+#endif
+}
+
+// Vidiio Anime: short HUD text that says why the player switched away from a stream.
+const char* App::Impl::animeSwitchReason() const {
+#ifdef VIDIIO_ANIME_EDITION
+    if (animeFailCause == FailCause::Stalled) return "Stream stalled.";
+    if (animeFailCause == FailCause::BufferedTooLong) return "Stream buffered too long.";
+    if (animeFailCause == FailCause::AudioMismatch) return "Audio does not match.";
+#endif
+    return "Stream failed.";
 }
 
 // Start a fresh failure-failover session: the next stream the viewer picks may auto-switch.
@@ -4242,6 +4288,14 @@ void App::Impl::clearStallResume() {
 bool App::Impl::tryNextSourceAfterError() {
     constexpr int kMaxFailoverTries = 3;
     if (playingSourceUrl.empty()) return false;
+#ifdef VIDIIO_ANIME_EDITION
+    // Vidiio Anime: a stalled or long-buffering stream counts against the failover budget.
+    // Once the budget is used up, stop with a notice instead of checking more pages.
+    if (kAnimeEdition && !stallBudget.takeSwitch(animeFailCause)) {
+        animeStallBudgetStop();
+        return true;
+    }
+#endif
     std::shared_ptr<SourcesState> st = sourcesState;
     StreamSource src;
     int idx = -1;
@@ -4256,7 +4310,7 @@ bool App::Impl::tryNextSourceAfterError() {
             if (!waiting) return false;
             // Check the next unchecked page, then let auto-play on Sources start the stream.
             resetPlayFailover();
-            parkAnimeAuto(std::string("Checking the next page for a ") +
+            parkAnimeAuto(std::string(animeSwitchReason()) + " Checking the next page for a " +
                           animeAudioLabel(animePrefs.audio) + " stream...");
             applog::warn("play",
                          "failover: no working link on the checked pages; checking the next page");
@@ -4271,8 +4325,9 @@ bool App::Impl::tryNextSourceAfterError() {
     } else
 #endif
     {
-        // Vidiio (main build): at most 3 automatic switches. Vidiio Anime has no cap:
-        // animeAutoTried and the checked pages decide when to stop.
+        // Vidiio (main build): at most 3 automatic switches. Vidiio Anime has no 3-switch
+        // cap: animeAutoTried and the checked pages decide, with a separate budget for
+        // stalls and long buffering (stallBudget).
         if (playFailoverCount >= kMaxFailoverTries) return false;
         if (playFailoverTried.empty() || playFailoverTried.back() != playingSourceUrl) {
             playFailoverTried.push_back(playingSourceUrl);
@@ -4297,8 +4352,9 @@ bool App::Impl::tryNextSourceAfterError() {
     applog::warn("play", "failover " + failoverTries + ": " + playerTitle +
                              " failed; trying " + src.serverName + " | " +
                              sourceStatusLabel(src.health.status));
+    const std::string switchNotice = animeSwitchReason();
     beginPlay(src);
-    hudNotice = "Stream failed. Trying another source (" + failoverTries + ")";
+    hudNotice = switchNotice + " Trying another source (" + failoverTries + ")";
     hudNoticeTimer = 3.5f;
     return true;
 }
@@ -4449,6 +4505,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
         if (playerReady) player.setVolume(volume);
     }
     playerError.clear();
+    animeFailCause = FailCause::Failed;
     if (!playerReady) {
         playerError = "The player could not be started.";
         applog::error("play", "player init failed");
@@ -4509,6 +4566,7 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     stopTorrent();
     playingSourceUrl.clear();
     resetPlayFailover();
+    stallBudget.reset();
     clearStallResume();
     playerReturn = Screen::Downloads;
     if (!playerReady) {
@@ -4516,6 +4574,7 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
         if (playerReady) player.setVolume(volume);
     }
     playerError.clear();
+    animeFailCause = FailCause::Failed;
     if (!playerReady) {
         playerError = "The player could not be started.";
         applog::error("play", "player init failed");
@@ -6223,6 +6282,7 @@ void App::Impl::update(float dt) {
                         animeAutoTried.clear();
                     }
                     resetPlayFailover();
+                    stallBudget.reset();
                     if (src.isTorrent || src.url.compare(0, 7, "magnet:") == 0) beginPlayTorrent(src);
                     else beginPlay(src);
                 }
@@ -6290,13 +6350,26 @@ void App::Impl::update(float dt) {
             // stream instead.
             if (kAnimeEdition && animeAutoTrying && (!err.empty() || !playerError.empty())) {
                 const std::string why = !err.empty() ? err : playerError;
+                const std::string switchNotice = animeSwitchReason();
                 applog::warn("play", "auto best: " + playerTitle + " failed: " + why);
-                if (tryNextAutoStream()) break;
+                // A stalled or long-buffering stream counts against the failover budget.
+                if (!stallBudget.takeSwitch(animeFailCause)) {
+                    animeStallBudgetStop();
+                    break;
+                }
+                if (tryNextAutoStream()) {
+                    if (!animeAutoPending) {
+                        hudNotice = switchNotice + " Trying another source";
+                        hudNoticeTimer = 3.5f;
+                    }
+                    break;
+                }
                 autoPlayGiveUp("No stream loaded. Pick one from the list.");
                 break;
             }
             if (!err.empty() && playerError.empty()) {
                 playerError = err;
+                animeFailCause = FailCause::Failed;
                 applog::error("play", "playback failed: " + err);
                 saveProgressNow(true);
                 stopTorrent();
@@ -6311,6 +6384,7 @@ void App::Impl::update(float dt) {
                     player.stop();
                     stopTorrent();
                     playerError.clear();
+                    animeFailCause = FailCause::Failed;
                     screen = playerReturn;
                 }
                 break;
@@ -6331,7 +6405,15 @@ void App::Impl::update(float dt) {
                     applog::info("play", "auto best: " + playerTitle + " audio [" + tagList +
                                              "] does not match " + animeAudioLabel(animePrefs.audio) +
                                              ": trying next");
-                    if (tryNextAutoStream()) break;
+                    animeFailCause = FailCause::AudioMismatch;
+                    const std::string switchNotice = animeSwitchReason();
+                    if (tryNextAutoStream()) {
+                        if (!animeAutoPending) {
+                            hudNotice = switchNotice + " Trying another source";
+                            hudNoticeTimer = 3.5f;
+                        }
+                        break;
+                    }
                     autoPlayGiveUp(std::string("No stream matched ") + animeAudioLabel(animePrefs.audio) +
                                    " audio. Pick one from the list.");
                     break;
@@ -6486,6 +6568,7 @@ void App::Impl::update(float dt) {
                                   buffering)) {
                 playerError = buffering ? "The stream buffered too long (no playback progress)."
                                         : "The stream stalled (no playback progress).";
+                animeFailCause = buffering ? FailCause::BufferedTooLong : FailCause::Stalled;
                 // Save progress with the live position before the failover switches the
                 // source, and keep that position for the next source to start from.
                 saveProgressNow(true);

@@ -46,3 +46,14 @@ double stallFailoverStart(double stallPos, double savedResume) {
     if (!std::isfinite(stallPos) || stallPos <= 0.0) return saved;
     return stallPos;
 }
+
+void StallFailoverBudget::reset() {
+    switches_ = 0;
+}
+
+bool StallFailoverBudget::takeSwitch(FailCause cause) {
+    if (cause == FailCause::Failed || cause == FailCause::AudioMismatch) return true;
+    if (switches_ >= kMaxStallFailovers) return false;
+    ++switches_;
+    return true;
+}

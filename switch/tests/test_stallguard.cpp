@@ -225,6 +225,43 @@ static void testFailoverStart() {
     CHECK(stallFailoverStart(nan, nan) == 0.0);
 }
 
+static void testFailoverBudget() {
+    std::printf("[test] stall failover budget\n");
+    CHECK(kMaxStallFailovers == 4);
+    StallFailoverBudget b;
+    CHECK(b.switches() == 0);
+    CHECK(!b.exhausted());
+    // A load error or audio mismatch does not use the budget.
+    for (int i = 0; i < 10; ++i) CHECK(b.takeSwitch(FailCause::Failed));
+    CHECK(b.takeSwitch(FailCause::AudioMismatch));
+    CHECK(b.switches() == 0);
+    CHECK(!b.exhausted());
+    // Stalls and long buffering use the budget.
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.switches() == 1);
+    CHECK(b.takeSwitch(FailCause::BufferedTooLong));
+    CHECK(b.switches() == 2);
+    CHECK(!b.exhausted());
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.takeSwitch(FailCause::BufferedTooLong));
+    CHECK(b.switches() == 4);
+    CHECK(b.exhausted());
+    // Over budget: a stall or buffering must stop the run instead of switching again.
+    CHECK(!b.takeSwitch(FailCause::Stalled));
+    CHECK(!b.takeSwitch(FailCause::BufferedTooLong));
+    CHECK(b.switches() == 4);
+    // A load error is still allowed after the stall budget is used up.
+    CHECK(b.takeSwitch(FailCause::Failed));
+    CHECK(b.takeSwitch(FailCause::AudioMismatch));
+    CHECK(b.switches() == 4);
+    // A manual pick or a new episode resets the budget.
+    b.reset();
+    CHECK(b.switches() == 0);
+    CHECK(!b.exhausted());
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.switches() == 1);
+}
+
 int main() {
     testTimeout();
     testProgress();
@@ -234,6 +271,7 @@ int main() {
     testInactive();
     testBuffering();
     testFailoverStart();
+    testFailoverBudget();
     std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
