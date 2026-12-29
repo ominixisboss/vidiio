@@ -1006,6 +1006,8 @@ struct App::Impl {
     bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
     std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
     StallGuard animeStall;                    // Vidiio Anime: 8 s stall detection (core/stallguard.h)
+    double stallResumePos = -1.0;             // Vidiio Anime: live stall position for the next source
+    std::string stallResumeKey;               // play key the live stall position belongs to
     // Auto-switch to the next working direct source when a stream fails in the player.
     std::string playingSourceUrl;                // stream the player is playing (or trying)
     std::vector<std::string> playFailoverTried;  // URLs already tried since the last manual pick
@@ -1165,6 +1167,7 @@ struct App::Impl {
     void startAnimeAutoStream(int idx);
     void parkAnimeAuto(const std::string& notice);
     void resetAnimeStall();
+    void clearStallResume();
 
     // Actions
     void openItem(const MediaItem& item);
@@ -4062,8 +4065,16 @@ void App::Impl::beginPlay(const StreamSource& src) {
     subDownload.reset();
     subtitlePending = -2;
 
-    // Resume where the viewer stopped (Android: 30 s minimum, not near the end).
-    const double resume = progress.resumePosition(playKey);
+    // Resume where the viewer stopped (Android: 30 s minimum, not near the end). After a
+    // stall, the live stall position wins over the last saved point.
+    double resume = progress.resumePosition(playKey);
+#ifdef VIDIIO_ANIME_EDITION
+    if (stallResumePos >= 0.0 && stallResumeKey == playKey) {
+        resume = stallResumePos;
+        applog::info("play", "stall failover: start " + src.serverName + " at " + fmtTime(resume));
+    }
+#endif
+    clearStallResume();
     if (resume > 0.0) {
         hudNotice = "Resumed at " + fmtTime(resume);
         hudNoticeTimer = 4.0f;
@@ -4212,6 +4223,12 @@ void App::Impl::resetPlayFailover() {
 // Vidiio Anime stall detection: start fresh after a seek or a new stream.
 void App::Impl::resetAnimeStall() {
     animeStall.reset();
+}
+
+// Vidiio Anime: drop the live stall position kept for the next failover start.
+void App::Impl::clearStallResume() {
+    stallResumePos = -1.0;
+    stallResumeKey.clear();
 }
 
 // The current stream failed in the player (network, bad container, unsupported codec, no
@@ -4423,6 +4440,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     stopTorrent();
     playerReturn = Screen::Sources;
     playingSourceUrl = src.url;
+    clearStallResume();
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
         if (playerReady) player.setVolume(volume);
@@ -4488,6 +4506,7 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     stopTorrent();
     playingSourceUrl.clear();
     resetPlayFailover();
+    clearStallResume();
     playerReturn = Screen::Downloads;
     if (!playerReady) {
         playerReady = player.init(kScreenW, kScreenH);
@@ -6459,6 +6478,13 @@ void App::Impl::update(float dt) {
             if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
                                   player.hasVideoFrame(), paused, player.isEof(), pos, dt)) {
                 playerError = "The stream stalled (no playback progress).";
+                // Save progress with the live position before the failover switches the
+                // source, and keep that position for the next source to start from.
+                saveProgressNow(true);
+                if (!playingSourceUrl.empty()) {
+                    stallResumeKey = playKey;
+                    stallResumePos = stallFailoverStart(pos, progress.resumePosition(playKey));
+                }
                 applog::warn("play", "stream stalled: no playback progress for " +
                                          std::to_string(static_cast<int>(StallGuard::kTimeoutSec)) +
                                          " s at " + fmtTime(pos) + " (" + playerTitle +

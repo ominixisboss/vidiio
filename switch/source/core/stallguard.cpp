@@ -27,3 +27,9 @@ bool StallGuard::update(bool loaded, bool hasVideo, bool paused, bool eof, doubl
     timer_ += dt;
     return timer_ >= kTimeoutSec;
 }
+
+double stallFailoverStart(double stallPos, double savedResume) {
+    const double saved = (std::isfinite(savedResume) && savedResume > 0.0) ? savedResume : 0.0;
+    if (!std::isfinite(stallPos) || stallPos <= 0.0) return saved;
+    return stallPos;
+}

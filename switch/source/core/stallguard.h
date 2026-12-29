@@ -32,3 +32,9 @@ private:
     double timer_ = 0.0;     // seconds without playback progress
     double lastPos_ = -1.0;  // position seen on the last progress frame, < 0 = none yet
 };
+
+// Start position for the next source after a stall: the live stall position when it is
+// usable (finite, > 0), otherwise savedResume. Unlike a saved resume point, a live
+// position under 30 s is kept, and one near the end is kept too: the viewer was already
+// watching from there.
+double stallFailoverStart(double stallPos, double savedResume);

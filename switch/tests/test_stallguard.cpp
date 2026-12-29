@@ -1,6 +1,7 @@
 // Host unit tests for stream stall detection (switch/source/core/stallguard.*).
 // Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
 #include <cstdio>
+#include <limits>
 
 #include "core/stallguard.h"
 
@@ -146,6 +147,28 @@ static void testInactive() {
     CHECK(g.update(true, true, false, false, 10.0, 0.1));
 }
 
+static void testFailoverStart() {
+    std::printf("[test] failover start position\n");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // The live stall position wins over an older saved point.
+    CHECK(stallFailoverStart(90.0, 60.0) == 90.0);
+    CHECK(stallFailoverStart(120.0, 100.5) == 120.0);
+    // A live position under the 30 s save rule is still used (saved point is 0).
+    CHECK(stallFailoverStart(15.0, 0.0) == 15.0);
+    // A live position earlier than the saved point (viewer seeked back) wins.
+    CHECK(stallFailoverStart(40.0, 300.0) == 40.0);
+    // A live position near the end is kept, so the next source finishes the episode.
+    CHECK(stallFailoverStart(1399.5, 0.0) == 1399.5);
+    // A missing or bad live position falls back to the saved point.
+    CHECK(stallFailoverStart(0.0, 100.0) == 100.0);
+    CHECK(stallFailoverStart(-5.0, 100.0) == 100.0);
+    CHECK(stallFailoverStart(nan, 100.0) == 100.0);
+    // A bad saved point falls back to 0.
+    CHECK(stallFailoverStart(0.0, 0.0) == 0.0);
+    CHECK(stallFailoverStart(0.0, -1.0) == 0.0);
+    CHECK(stallFailoverStart(nan, nan) == 0.0);
+}
+
 int main() {
     testTimeout();
     testProgress();
@@ -153,6 +176,7 @@ int main() {
     testSeek();
     testEof();
     testInactive();
+    testFailoverStart();
     std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
