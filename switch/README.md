@@ -111,9 +111,10 @@ What it does:
   direct link, 45 seconds for a torrent stream), the player logs it and retries the same
   position with software decoding. If there still is no picture after 60 more seconds, it
   shows a clear error instead of a black screen. When a stream fails to load or fails while
-  playing (network error, bad file, unsupported codec, dead torrent), the app switches to
-  the next working direct source, up to 3 times, before it stops on the error card; the
-  Sources selection follows the stream being tried.
+  playing (network error, bad file, unsupported codec, dead torrent), `vidiio.nro` switches
+  to the next working direct source, up to 3 times, before it stops on the error card; the
+  Sources selection follows the stream being tried. Vidiio Anime has no 3-switch cap: it
+  keeps using the checked sources and checking the next page (see **Best stream** above).
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to

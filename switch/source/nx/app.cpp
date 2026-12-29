@@ -4208,7 +4208,6 @@ void App::Impl::resetPlayFailover() {
 // is left (then the card is shown).
 bool App::Impl::tryNextSourceAfterError() {
     constexpr int kMaxFailoverTries = 3;
-    if (playFailoverCount >= kMaxFailoverTries) return false;
     if (playingSourceUrl.empty()) return false;
     std::shared_ptr<SourcesState> st = sourcesState;
     StreamSource src;
@@ -4239,6 +4238,9 @@ bool App::Impl::tryNextSourceAfterError() {
     } else
 #endif
     {
+        // Vidiio (main build): at most 3 automatic switches. Vidiio Anime has no cap:
+        // animeAutoTried and the checked pages decide when to stop.
+        if (playFailoverCount >= kMaxFailoverTries) return false;
         if (playFailoverTried.empty() || playFailoverTried.back() != playingSourceUrl) {
             playFailoverTried.push_back(playingSourceUrl);
         }
@@ -4255,13 +4257,15 @@ bool App::Impl::tryNextSourceAfterError() {
     sourcesSel = idx;
     if (kAnimeEdition) sourcesPage = idx / kAnimeSourcesPageSize;
     else sourcesScroll = std::max(0, idx - kRowsSources / 2);
-    applog::warn("play", "failover " + std::to_string(playFailoverCount) + "/" +
-                             std::to_string(kMaxFailoverTries) + ": " + playerTitle +
+    // Main build shows "n/3"; Vidiio Anime has no fixed cap, so it shows just the count.
+    const std::string failoverTries =
+        kAnimeEdition ? std::to_string(playFailoverCount)
+                      : std::to_string(playFailoverCount) + "/" + std::to_string(kMaxFailoverTries);
+    applog::warn("play", "failover " + failoverTries + ": " + playerTitle +
                              " failed; trying " + src.serverName + " | " +
                              sourceStatusLabel(src.health.status));
     beginPlay(src);
-    hudNotice = "Stream failed. Trying another source (" + std::to_string(playFailoverCount) +
-                "/" + std::to_string(kMaxFailoverTries) + ")";
+    hudNotice = "Stream failed. Trying another source (" + failoverTries + ")";
     hudNoticeTimer = 3.5f;
     return true;
 }
