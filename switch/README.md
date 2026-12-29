@@ -87,8 +87,8 @@ What it does:
   Every addon is asked at the same time and its links join the Sources list as soon as it
   answers, so slow addons (PenguPlay, FreeClaw, Moviezz) no longer hold up the list.
 - **Check every source** before you pick it: each direct link is probed for a media
-  response (up to 10 probes in parallel, 5 s per probe; Vidiio Anime checks only the 10
-  links of the page on screen), and results are sorted like the Android app: working direct links first, then
+  response (up to 10 probes in parallel, 5 s per probe; Vidiio Anime checks one page of
+  10 links at a time), and results are sorted like the Android app: working direct links first, then
   torrents, then unverified, then dead. The first bytes decide what a link is, not its
   URL suffix or Content-Type: MP4/MOV, MKV/WebM, AVI, FLV, MPEG-TS, MPEG-PS, Ogg, ASF/WMV
   and MP3 are recognised by their magic bytes, HLS playlists by their `#EXTM3U` header
@@ -256,8 +256,12 @@ anime titles play (the app still only browses anime):
   pressing **A** on an anime episode (or a film's Find sources) finds and plays the best
   working direct stream for the chosen audio. If that stream fails to load, or its audio
   tracks do not match the choice (for example an English-only file when Subbed is chosen),
-  the app tries the next best stream and returns to the Sources list with a notice when
-  none is left. Both choices are saved in `sdmc:/switch/vidiio/anime_settings.txt`.
+  the app tries the next best stream. When the checked pages have no working link left, it
+  checks the next unchecked page and keeps trying; it returns to the Sources list with a
+  notice only when every page is checked and none is left. Up Next / Next Arc uses the same
+  checked choice (the next episode never starts on an unverified link), and so does the
+  player's automatic switch when a stream fails. Both choices are saved in
+  `sdmc:/switch/vidiio/anime_settings.txt`.
   **Left/Right** or **A** changes the selected row. The settings screen of `vidiio.nro` is
   unchanged.
 - **Sources pages**: in Vidiio Anime the Sources list is paged, 10 links per page, and
@@ -272,8 +276,10 @@ anime titles play (the app still only browses anime):
   empty answer) get one more probe 300 ms later in the background and can still turn
   Working after that. Addons that answer late add their links to later pages without
   moving the pages already checked. **Best stream** starts playing as soon as page 1 is
-  checked; when page 1 has no working link for the chosen audio, the next page is checked
-  and auto-play keeps waiting. **Left/Right**, **LB/RB**, a left/right swipe, or the arrows
+  checked; when the checked pages have no working link for the chosen audio, the next
+  unchecked page is checked and auto-play keeps waiting. Up Next / Next Arc and the
+  player's automatic source switch use the same checked choice and page check.
+  **Left/Right**, **LB/RB**, a left/right swipe, or the arrows
   on the **Page 1 / 3** pill change the page; **Up/Down** moves through the links and
   follows the selection to its page. Unverified, wrong-audio and dead links sort to the
   bottom of their page.
@@ -690,8 +696,9 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
 - Source checks run on the console: a probe uses a 2047-byte ranged request with a 5 s
   timeout, up to 10 probes at a time. A host that does not answer in 5 s stays Unverified,
   then gets one more probe 300 ms later (Vidiio Anime) or 600 ms later (Vidiio). Vidiio
-  Anime checks only the 10 links of the page on screen; `vidiio.nro` still checks every link
-  of the list, 10 at a time. Slow addons keep their own deadlines (25 s, PenguPlay 60 s)
+  Anime checks one page of 10 links at a time (the page on screen, plus the next pages when
+  **Best stream**, Up Next / Next Arc or a source failover needs them); `vidiio.nro` still
+  checks every link of the list, 10 at a time. Slow addons keep their own deadlines (25 s, PenguPlay 60 s)
   and add their links when they answer; Moviezz and FreeClaw can take 10-20 s, so their
   links can arrive after page 1 starts checking and go to later pages.
 - Touch input uses the Switch handheld touch screen and SDL finger events; it does not use a
