@@ -84,8 +84,11 @@ What it does:
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links), plus the bundled FreeClaw and Moviezz
   addons and the two One Pace addons (Source One (Official) and Source Two (Fan Made)).
+  Every addon is asked at the same time and its links join the Sources list as soon as it
+  answers, so slow addons (PenguPlay, FreeClaw, Moviezz) no longer hold up the list.
 - **Check every source** before you pick it: each direct link is probed for a media
-  response, and results are sorted like the Android app: working direct links first, then
+  response (up to 10 probes in parallel, 5 s per probe; Vidiio Anime checks only the 10
+  links of the page on screen), and results are sorted like the Android app: working direct links first, then
   torrents, then unverified, then dead. The first bytes decide what a link is, not its
   URL suffix or Content-Type: MP4/MOV, MKV/WebM, AVI, FLV, MPEG-TS, MPEG-PS, Ogg, ASF/WMV
   and MP3 are recognised by their magic bytes, HLS playlists by their `#EXTM3U` header
@@ -257,13 +260,23 @@ anime titles play (the app still only browses anime):
   none is left. Both choices are saved in `sdmc:/switch/vidiio/anime_settings.txt`.
   **Left/Right** or **A** changes the selected row. The settings screen of `vidiio.nro` is
   unchanged.
-- **Sources pages**: in Vidiio Anime the Sources list is paged, 10 links per page. Links
-  are sorted with the working ones first and releases tagged for the chosen audio first
-  (SUB, DUB, DUAL and other language tags show as a small chip on the right of each row),
-  so page 1 holds the top 10 working links (all working when 10 or more links work).
-  **Left/Right**, **LB/RB**, a left/right swipe, or the arrows on the **Page 1 / 3** pill
-  change the page; **Up/Down** moves through the links and follows the selection to its
-  page. Unverified, wrong-audio and dead links stay on later pages.
+- **Sources pages**: in Vidiio Anime the Sources list is paged, 10 links per page, and
+  only the page on screen is checked. Links appear as each addon answers. Page 1 starts
+  checking after a 1.2 s settle (so the fastest addons fill it first) or when every addon
+  has answered; every other page is checked when you open it (or when **Best stream**
+  needs it). The 10 links of a page are probed at the same time (one probe each, 5 s
+  timeout) and each row changes from "Checking" to Working, Unverified or Dead as soon as
+  its probe answers. When the first pass ends the page is sorted best first: working links
+  first, releases tagged for the chosen audio first (SUB, DUB, DUAL and other language
+  tags show as a small chip on the right of each row). Inconclusive links (slow, busy,
+  empty answer) get one more probe 300 ms later in the background and can still turn
+  Working after that. Addons that answer late add their links to later pages without
+  moving the pages already checked. **Best stream** starts playing as soon as page 1 is
+  checked; when page 1 has no working link for the chosen audio, the next page is checked
+  and auto-play keeps waiting. **Left/Right**, **LB/RB**, a left/right swipe, or the arrows
+  on the **Page 1 / 3** pill change the page; **Up/Down** moves through the links and
+  follows the selection to its page. Unverified, wrong-audio and dead links sort to the
+  bottom of their page.
 - **Themes**: all 10 Vidiio themes plus 6 Switch-only themes: Straw Hat (the default),
   Grand Line, Gear Five, Sunny, Funimation and HiDive. The choice is saved to
   `sdmc:/switch/vidiio/anime_theme.txt` and loaded at the next start.
@@ -306,7 +319,8 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
    ready: "<title>" (AniList <id>) | anilist=ok episodes=N links=M | stream match: series
    tt...` (or `movie tt...`, or `none`), then `sources: request: series tt...:1:1
    "<title> 1x01 - ..." | enabled addons (N): ...`, `addons: streams from PlavioHD: N in X
-   ms` and `sources: done: total=...`. When Cinemeta search found no match and TMDB did,
+   ms`, `sources: fetched N sources for tt...`, `sources: page 1 checked: N sources, M
+   working` and `verify: source: ...` (one per link of the page). When Cinemeta search found no match and TMDB did,
    the log shows `tmdb: match "<title>" -> tt... (TMDB <id>, score N)` and `anime: stream
    match via TMDB: series tt...`. Press **X** (or tap **Change match**) for the TMDB results
    card: the log shows `anime: match picker opened for AniList <id>` and `anime: match
@@ -329,7 +343,8 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
    `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
    (Official), One Pace Source Two (Fan Made)`, then `addons: streams from One Pace Source
-   One (Official): N in X ms` and `play: start: ... | addon=... | quality=...`.
+   One (Official): N in X ms`, `sources: page 1 checked: N sources, M working` and
+   `play: start: ... | addon=... | quality=...`.
 7. **Add-ons**: Library > Add-ons lists AniList Anime, Nami Catalogs and up to 16 manifests: HDHub,
    PlavioHD, PenguPlay, Torrentio, Knightcrawler, Cyberflix, Comet, MediaFusion, One Pace
    Source One, One Pace Source Two, NoTorrent, OpenSubtitles v3, OpenSubtitles v3 Pro,
@@ -567,7 +582,8 @@ the Vidiio Anime NRO). It records:
   and the screen that was open).
 - Vidiio Anime: One Pace arc progress (finished episode saved, arc finished, next arc chosen)
 - torrents: tracker results, metadata, selected file, peers, first bytes, errors
-- source checks: each direct link with its status, note, latency and host
+- source checks: each direct link with its status, note, latency and host, and in Vidiio
+  Anime `sources: page N checked: N sources, M working` when a page finishes its first pass
 - subtitles: tracks found and the selected track
 - player: mpv options, audio output (ao_hos or null), hwdec state, video and audio codec,
   first frame and render time, buffer size changes, software decode retries, dropped
@@ -604,7 +620,8 @@ switch\tests\run_host_tests.cmd
 
 The tests cover manifest parsing, the stream-to-source mapping (including HDHub links),
 Cinemeta catalogues/episodes/genre catalogues, the source verification rules, sorting and
-retry behaviour, the log, frame-time statistics, subtitle addon parsing and fan-out, the watch-progress
+retry behaviour, the 10-link page check (live results and the retry pass) and the streaming
+addon fan-out, the log, frame-time statistics, subtitle addon parsing and fan-out, the watch-progress
 thresholds, the favorites store (add, remove, cap, JSON round trip), next-episode / Up Next /
 Skip Intro logic, the poster cache helpers (including the prefetch ranges), the SD card
 migration name rules (the NROs stay in sdmc:/switch/, old Vidiio and Vidiio Anime files move), the
@@ -670,8 +687,13 @@ mapping, HTTP Range helpers, MSE/PE protocol encryption).
   Roboto font to `sdmc:/switch/vidiio/fonts/font.ttf` and gives that folder to mpv
   (`sub-fonts-dir`). Extra `.ttf`/`.otf` files in that folder are used too, but plain
   subtitle tracks use Roboto.
-- Source checks run on the console: a probe uses a 2047-byte ranged request, so slow hosts
-  can take a few seconds to settle.
+- Source checks run on the console: a probe uses a 2047-byte ranged request with a 5 s
+  timeout, up to 10 probes at a time. A host that does not answer in 5 s stays Unverified,
+  then gets one more probe 300 ms later (Vidiio Anime) or 600 ms later (Vidiio). Vidiio
+  Anime checks only the 10 links of the page on screen; `vidiio.nro` still checks every link
+  of the list, 10 at a time. Slow addons keep their own deadlines (25 s, PenguPlay 60 s)
+  and add their links when they answer; Moviezz and FreeClaw can take 10-20 s, so their
+  links can arrive after page 1 starts checking and go to later pages.
 - Touch input uses the Switch handheld touch screen and SDL finger events; it does not use a
   mouse or a controller pointer. My List keeps at most 200 titles.
 - The Switch app has no web browser. The official watch links (AniList streaming services)

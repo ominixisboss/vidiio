@@ -71,6 +71,11 @@ constexpr int kRowsSettings = 6;
 constexpr int kRowsTorrentFiles = 6;
 constexpr int kGridCols = 6;  // poster grid columns on the 1280x720 screen
 
+// Vidiio Anime sources: page 1 starts checking after this short settle (so the fastest
+// addons fill the first 10 links), and inconclusive links get one more probe after this.
+constexpr int kAnimePage1SettleMs = 1200;
+constexpr int kAnimeRetryDelayMs = 300;
+
 // Vidiio Anime: the embedded One Piece emblem on the boot screen and the Home header.
 constexpr int kBootLogoSize = 200;
 constexpr int kHomeLogoSize = 48;
@@ -524,8 +529,19 @@ struct SourcesState {
     std::mutex m;
     Stage stage = Fetching;
     std::string error;
-    int progressDone = 0;
+    int progressDone = 0;  // Verifying (Vidiio): links checked / total
     int progressTotal = 0;
+    int addonsDone = 0;    // Fetching: stream addons that answered / addons asked
+    int addonsTotal = 0;
+    bool fetchDone = false;  // every addon answered (or the fetch ended)
+    // Vidiio Anime: links are checked 10 at a time, one page on its own.
+    int checkPage = -1;         // page whose links are being checked now (-1 = none)
+    int checkDone = 0;          // links of checkPage that have an answer
+    int checkTotal = 0;
+    bool checkRunning = false;  // a page-check task is active
+    int lockedCount = 0;        // leading links whose order is fixed (checked / queued pages)
+    std::vector<unsigned char> pageState;  // per page: 0 = not checked, 1 = queued or checking, 2 = checked
+    std::chrono::steady_clock::time_point pageOneAt;  // page 1 starts checking at this time
     std::vector<StreamSource> sources;
 };
 
@@ -1110,6 +1126,8 @@ struct App::Impl {
                       int season = 0, int episode = 0,
                       const std::string& episodeName = std::string(),
                       const std::string& streamId = std::string());
+    void requestSourcePage(int page);
+    void launchSourceCheck(const std::shared_ptr<SourcesState>& st);
 
     // Actions
     void openItem(const MediaItem& item);
@@ -2443,6 +2461,9 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
     }
 
     std::shared_ptr<SourcesState> state = std::make_shared<SourcesState>();
+    state->pageState.assign(1, 0);
+    state->pageOneAt =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kAnimePage1SettleMs);
     sourcesState = state;
     sourcesSel = 0;
     sourcesScroll = 0;
@@ -2504,40 +2525,84 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         }
         if (requestId.empty()) requestId = id;
         if (requestId != id) applog::info("sources", "stream id for " + id + ": " + requestId);
-        // Stage 1: ask every enabled addon for streams.
-        std::vector<StreamSource> streams = fetchStreams(
-            http, enabled, type, requestId, [state](int done, int total) {
-                std::lock_guard<std::mutex> lk(state->m);
-                state->stage = SourcesState::Fetching;
-                state->progressDone = done;
-                state->progressTotal = total;
-            });
-        applog::info("sources", "fetched " + std::to_string(streams.size()) + " sources for " + requestId);
-        if (streams.empty()) applog::warn("sources", "no sources returned by enabled addons");
+        // Stage 1: ask every enabled addon for streams. Every addon runs at once and its links
+        // join the list the moment it answers, so the Sources screen fills in while the slow
+        // addons are still working. Vidiio Anime: links of a page that is already queued,
+        // checking or checked keep their place; new links are merged into the pages after it.
+        const auto onAddon = [state, animeSort, audioPref](
+                                 const std::vector<StreamSource>& addonStreams, int done, int total) {
+            std::vector<StreamSource> batch = addonStreams;
+            for (StreamSource& s : batch) s.health = SourceHealth::checking();
+            if (animeSort) sortSourcesForAudio(batch, audioPref);
+            else sortSources(batch);
+            std::lock_guard<std::mutex> lk(state->m);
+            state->addonsDone = done;
+            state->addonsTotal = total;
+            if (batch.empty()) return;
+            const int oldTotal = static_cast<int>(state->sources.size());
+            if (!animeSort || state->lockedCount <= 0) {
+                state->sources.insert(state->sources.end(), batch.begin(), batch.end());
+                if (animeSort) sortSourcesForAudio(state->sources, audioPref);
+                else sortSources(state->sources);
+            } else {
+                const size_t lockAt =
+                    std::min(state->sources.size(), static_cast<size_t>(state->lockedCount));
+                std::vector<StreamSource> tail(
+                    state->sources.begin() + static_cast<std::ptrdiff_t>(lockAt), state->sources.end());
+                tail.insert(tail.end(), batch.begin(), batch.end());
+                sortSourcesForAudio(tail, audioPref);
+                state->sources.resize(lockAt);
+                state->sources.insert(state->sources.end(), tail.begin(), tail.end());
+            }
+            const int newTotal = static_cast<int>(state->sources.size());
+            const int pages = sourcePageCount(newTotal);
+            if (static_cast<int>(state->pageState.size()) < pages) {
+                state->pageState.resize(static_cast<size_t>(pages), 0);
+            }
+            if (animeSort && newTotal > oldTotal && !state->pageState.empty()) {
+                // A checked last page that was not full now has new links: check it again when
+                // it is shown (or when auto-play needs it).
+                for (int p = static_cast<int>(state->pageState.size()) - 1; p >= 0; --p) {
+                    if (state->pageState[static_cast<size_t>(p)] != 2) continue;
+                    const int oldEnd = std::min(oldTotal, (p + 1) * kAnimeSourcesPageSize);
+                    const int newEnd = std::min(newTotal, (p + 1) * kAnimeSourcesPageSize);
+                    if (newEnd > oldEnd) state->pageState[static_cast<size_t>(p)] = 0;
+                }
+            }
+        };
+        std::vector<StreamSource> fetched =
+            fetchStreams(http, enabled, type, requestId, nullptr, onAddon);
+        applog::info("sources", "fetched " + std::to_string(fetched.size()) + " sources for " + requestId);
+        if (fetched.empty()) applog::warn("sources", "no sources returned by enabled addons");
 
-        for (StreamSource& s : streams) s.health = SourceHealth::checking();
-        if (animeSort) sortSourcesForAudio(streams, audioPref);
-        else sortSources(streams);
+        if (animeSort) {
+            // Vidiio Anime: each page of 10 links is checked on its own (requestSourcePage).
+            std::lock_guard<std::mutex> lk(state->m);
+            state->fetchDone = true;
+            state->stage = SourcesState::Done;
+            if (state->pageState.empty()) state->pageState.assign(1, 0);
+            return;
+        }
 
+        std::vector<StreamSource> streams;
         {
             std::lock_guard<std::mutex> lk(state->m);
-            state->sources = streams;
+            streams = state->sources;
             state->stage = SourcesState::Verifying;
             state->progressDone = 0;
             state->progressTotal = static_cast<int>(streams.size());
         }
 
-        // Stage 2: verify on a private copy, then publish the sorted result in one step.
-        // (The UI reads state->sources under the same mutex, so the worker must not hand
-        // it a vector that other workers are still mutating.)
+        // Stage 2 (Vidiio): verify on a private copy, then publish the sorted result in one
+        // step. (The UI reads state->sources under the same mutex, so the worker must not
+        // hand it a vector that other workers are still mutating.)
         std::vector<StreamSource> verified = streams;
         const auto onProgress = [state](int done, int total) {
             std::lock_guard<std::mutex> lk(state->m);
             state->progressDone = done;
             state->progressTotal = total;
         };
-        if (animeSort) verifySourcesForAudio(http, verified, audioPref, onProgress);
-        else verifySources(http, verified, onProgress);
+        verifySources(http, verified, onProgress);
 
         int working = 0, unverified = 0, dead = 0, torrents = 0;
         for (const StreamSource& s : verified) {
@@ -2563,6 +2628,208 @@ void App::Impl::startSources(const std::string& type, const std::string& id, con
         std::lock_guard<std::mutex> lk(state->m);
         state->sources = std::move(verified);
         state->stage = SourcesState::Done;
+    });
+}
+
+// Vidiio Anime: queue one page of 10 links for checking. One check task runs at a time;
+// pages queued while it is busy are checked next. UI thread only.
+void App::Impl::requestSourcePage(int page) {
+    std::shared_ptr<SourcesState> st = sourcesState;
+    if (!st) return;
+    bool startTask = false;
+    {
+        std::lock_guard<std::mutex> lk(st->m);
+        const int total = static_cast<int>(st->sources.size());
+        const int pages = sourcePageCount(total);
+        if (total <= 0 || page < 0 || page >= pages) return;
+        if (st->pageState.size() < static_cast<size_t>(pages)) {
+            st->pageState.resize(static_cast<size_t>(pages), 0);
+        }
+        if (st->pageState[static_cast<size_t>(page)] != 0) return;
+        st->pageState[static_cast<size_t>(page)] = 1;
+        // The links of this page keep their place in the list from now on.
+        st->lockedCount =
+            std::max(st->lockedCount, std::min(total, (page + 1) * kAnimeSourcesPageSize));
+        if (!st->checkRunning) {
+            st->checkRunning = true;
+            startTask = true;
+        }
+    }
+    if (startTask) launchSourceCheck(st);
+}
+
+// Vidiio Anime: check queued pages, 10 links at a time. A page is probed in parallel (one
+// probe per link) and every answer is published at once, so the rows fill in live. The page
+// is sorted and marked checked after the first pass; inconclusive links get one more probe
+// after that, without holding up auto-play or the next page.
+void App::Impl::launchSourceCheck(const std::shared_ptr<SourcesState>& st) {
+    const AnimeAudio audioPref = animePrefs.audio;
+    launch([this, st, audioPref]() {
+        // Pages queued while the retry pass runs are picked up by the next round.
+        for (;;) {
+        struct RetryJob {
+            int first = 0;
+            std::vector<std::string> urls;
+        };
+        std::vector<RetryJob> retries;
+        for (;;) {
+            int pageNo = -1;
+            int first = 0;
+            int count = 0;
+            {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int total = static_cast<int>(st->sources.size());
+                const int pages = sourcePageCount(total);
+                for (int p = 0; p < pages && p < static_cast<int>(st->pageState.size()); ++p) {
+                    if (st->pageState[static_cast<size_t>(p)] == 1) {
+                        pageNo = p;
+                        break;
+                    }
+                }
+                if (pageNo < 0) break;
+                first = sourcePageFirst(pageNo, total);
+                count = std::max(0, std::min(total, first + kAnimeSourcesPageSize) - first);
+                // Lock the links this check is about to read: an addon that answers now
+                // only adds links after them.
+                st->lockedCount = std::max(st->lockedCount, first + count);
+                st->checkPage = pageNo;
+                st->checkDone = 0;
+                st->checkTotal = count;
+            }
+            std::vector<StreamSource> page;
+            {
+                std::lock_guard<std::mutex> lk(st->m);
+                if (count > 0 && first + count <= static_cast<int>(st->sources.size())) {
+                    page.assign(st->sources.begin() + first, st->sources.begin() + first + count);
+                }
+            }
+            if (page.empty()) {
+                std::lock_guard<std::mutex> lk(st->m);
+                if (pageNo < static_cast<int>(st->pageState.size()) &&
+                    st->pageState[static_cast<size_t>(pageNo)] == 1) {
+                    st->pageState[static_cast<size_t>(pageNo)] = 2;
+                }
+                continue;
+            }
+            const auto onResult = [st, pageNo, first](int localIdx, const StreamSource& checked) {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int gi = first + localIdx;
+                if (gi < 0 || gi >= static_cast<int>(st->sources.size())) return;
+                StreamSource& dst = st->sources[static_cast<size_t>(gi)];
+                dst.health = checked.health;
+                dst.isM3u8 = checked.isM3u8;
+                dst.isTorrent = checked.isTorrent;
+                dst.seeders = checked.seeders;
+                if (st->checkPage == pageNo) ++st->checkDone;
+            };
+            // First pass: probe every link of the page once (up to 10 workers in parallel).
+            std::vector<int> retryIdx = checkSourcePage(http, page, onResult);
+            std::vector<std::string> retryUrls;
+            for (int idx : retryIdx) {
+                if (idx >= 0 && idx < static_cast<int>(page.size())) {
+                    retryUrls.push_back(page[static_cast<size_t>(idx)].url);
+                }
+            }
+            sortSourcesForAudio(page, audioPref);
+            int working = 0;
+            for (const StreamSource& s : page) {
+                if (s.health.status == SourceStatus::WORKING) ++working;
+            }
+            {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int total = static_cast<int>(st->sources.size());
+                if (first + static_cast<int>(page.size()) <= total) {
+                    std::copy(page.begin(), page.end(), st->sources.begin() + first);
+                }
+                if (pageNo >= 0 && pageNo < static_cast<int>(st->pageState.size())) {
+                    const int sliceEnd = std::min(total, (pageNo + 1) * kAnimeSourcesPageSize);
+                    // A last page that grew while it was checked has new links in it: check
+                    // the page again when it is shown.
+                    const bool grown = sliceEnd > first + static_cast<int>(page.size());
+                    if (grown) {
+                        st->pageState[static_cast<size_t>(pageNo)] = 0;
+                    } else if (st->pageState[static_cast<size_t>(pageNo)] == 1) {
+                        st->pageState[static_cast<size_t>(pageNo)] = 2;
+                    }
+                }
+            }
+            applog::info("sources", "page " + std::to_string(pageNo + 1) + " checked: " +
+                                        std::to_string(page.size()) + " sources, " +
+                                        std::to_string(working) + " working");
+            if (!retryUrls.empty()) {
+                RetryJob job;
+                job.first = first;
+                job.urls = std::move(retryUrls);
+                retries.push_back(std::move(job));
+            }
+        }
+
+        // Second pass: one more probe for links of these pages whose answer was inconclusive.
+        for (const RetryJob& job : retries) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kAnimeRetryDelayMs));
+            std::vector<StreamSource> page;
+            const int first = job.first;
+            {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int total = static_cast<int>(st->sources.size());
+                const int last = std::min(total, first + kAnimeSourcesPageSize);
+                if (first < 0 || first >= last) continue;
+                page.assign(st->sources.begin() + first, st->sources.begin() + last);
+            }
+            std::vector<int> indexes;
+            for (int i = 0; i < static_cast<int>(page.size()); ++i) {
+                const StreamSource& s = page[static_cast<size_t>(i)];
+                if (!shouldRetry(s.health)) continue;
+                if (std::find(job.urls.begin(), job.urls.end(), s.url) != job.urls.end()) {
+                    indexes.push_back(i);
+                }
+            }
+            if (indexes.empty()) continue;
+            // Answers are written back by URL under the state lock, so a late addon result
+            // that sorts the tail at the same moment cannot put an answer on another link.
+            const auto onRetry = [st, first](int, const StreamSource& checked) {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int total = static_cast<int>(st->sources.size());
+                const int last = std::min(total, first + kAnimeSourcesPageSize);
+                for (int i = std::max(0, first); i < last; ++i) {
+                    StreamSource& dst = st->sources[static_cast<size_t>(i)];
+                    if (dst.url != checked.url) continue;
+                    dst.health = checked.health;
+                    dst.isM3u8 = checked.isM3u8;
+                    dst.isTorrent = checked.isTorrent;
+                    dst.seeders = checked.seeders;
+                    break;
+                }
+            };
+            retrySourcePage(http, page, indexes, onRetry);
+            {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int total = static_cast<int>(st->sources.size());
+                const int last = std::min(total, first + kAnimeSourcesPageSize);
+                if (first >= 0 && first < last) {
+                    std::vector<StreamSource> current(st->sources.begin() + first,
+                                                      st->sources.begin() + last);
+                    sortSourcesForAudio(current, audioPref);
+                    std::copy(current.begin(), current.end(), st->sources.begin() + first);
+                }
+            }
+        }
+        bool moreQueued = false;
+        {
+            std::lock_guard<std::mutex> lk(st->m);
+            for (int p = 0; p < static_cast<int>(st->pageState.size()); ++p) {
+                if (st->pageState[static_cast<size_t>(p)] == 1) {
+                    moreQueued = true;
+                    break;
+                }
+            }
+            if (!moreQueued) {
+                st->checkRunning = false;
+                st->checkPage = -1;
+            }
+        }
+        if (!moreQueued) return;
+        }
     });
 }
 
@@ -5721,29 +5988,128 @@ void App::Impl::update(float dt) {
                 count = static_cast<int>(st->sources.size());
                 stageDone = (st->stage == SourcesState::Done);
             }
-            // Vidiio Anime: auto-play the best working stream for the Subbed / Dubbed choice
-            // once the source checks finish (and try the next one if a stream fails or has
-            // the wrong audio).
-            if (kAnimeEdition && animeAutoPending && st && stageDone) {
-                animeAutoPending = false;
-                autoPlayNextSource = false;
-                int totalNow = 0;
+            if (count > 0) {
+                if (kAnimeEdition) {
+                    // 10 links per page: Up/Down moves and follows the page; Left/Right and
+                    // LB/RB flip the page and select its first link.
+                    if (stepY != 0) moveSourceSelection(sourcesSel, sourcesPage, count, stepY);
+                    if (stepX != 0) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + stepX);
+                    if (lb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage - 1);
+                    if (rb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + 1);
+                    sourcesSel = std::max(0, std::min(count - 1, sourcesSel));
+                    sourcesPage = std::max(0, std::min(sourcePageCount(count) - 1, sourcesPage));
+                } else {
+                    moveSel(sourcesSel, sourcesScroll, count, stepY, kRowsSources);
+                }
+            } else {
+                sourcesSel = 0;
+                sourcesScroll = 0;
+                sourcesPage = 0;
+            }
+            // Vidiio Anime: check page 1 on its own once the fast addons had a moment to fill
+            // it (or when every addon answered), and any other page as soon as it is shown.
+            if (kAnimeEdition && st) {
+                int wantPage = -1;
                 {
                     std::lock_guard<std::mutex> lk(st->m);
-                    totalNow = static_cast<int>(st->sources.size());
+                    const int total = static_cast<int>(st->sources.size());
+                    if (total > 0) {
+                        const int pages = sourcePageCount(total);
+                        if (st->pageState.size() < static_cast<size_t>(pages)) {
+                            st->pageState.resize(static_cast<size_t>(pages), 0);
+                        }
+                        const int page = std::max(0, std::min(pages - 1, sourcesPage));
+                        if (st->pageState[static_cast<size_t>(page)] == 0) {
+                            const bool ready =
+                                page != 0 || st->fetchDone ||
+                                std::chrono::steady_clock::now() >= st->pageOneAt;
+                            if (ready) wantPage = page;
+                        }
+                    }
                 }
-                animeAutoTried.clear();
-                resetPlayFailover();
-                animeAutoTrying = totalNow > 0;
-                if (totalNow > 0 && !tryNextAutoStream()) {
+                if (wantPage >= 0) requestSourcePage(wantPage);
+            }
+            // Vidiio Anime: auto-play the best working stream for the Subbed / Dubbed choice
+            // as soon as page 1 is checked (and try the next one if a stream fails or has the
+            // wrong audio). When page 1 has no working link for the choice, the next page is
+            // checked and auto-play keeps waiting; late addons still add pages while they arrive.
+            if (kAnimeEdition && animeAutoPending && st) {
+                bool start = false;
+                bool giveUp = false;
+                bool noSources = false;
+                int nextPage = -1;
+                {
+                    std::lock_guard<std::mutex> lk(st->m);
+                    const int totalNow = static_cast<int>(st->sources.size());
+                    const int pages = sourcePageCount(totalNow);
+                    noSources = totalNow == 0 && st->fetchDone && !st->checkRunning;
+                    const bool pageOneChecked =
+                        totalNow > 0 && !st->pageState.empty() && st->pageState[0] == 2;
+                    if (pageOneChecked) {
+                        if (pickBestStreamIndex(st->sources, animePrefs.audio, {}) >= 0) {
+                            start = true;
+                        } else {
+                            bool waiting = !st->fetchDone || st->checkRunning;
+                            // Check the pages one after the other: only ask for the first page
+                            // that is not checked yet (and wait while it is being checked).
+                            int firstPending = -1;
+                            for (int p = 1; p < pages; ++p) {
+                                const unsigned char ps =
+                                    p < static_cast<int>(st->pageState.size())
+                                        ? st->pageState[static_cast<size_t>(p)]
+                                        : 0;
+                                if (ps == 2) continue;
+                                firstPending = p;
+                                if (ps == 0) nextPage = p;
+                                else waiting = true;  // queued or checking: wait for it
+                                break;
+                            }
+                            if (firstPending < 0 && !waiting) giveUp = true;
+                        }
+                    }
+                }
+                if (start) {
+                    animeAutoPending = false;
+                    autoPlayNextSource = false;
+                    int totalNow = 0;
+                    {
+                        std::lock_guard<std::mutex> lk(st->m);
+                        totalNow = static_cast<int>(st->sources.size());
+                    }
+                    animeAutoTried.clear();
+                    resetPlayFailover();
+                    animeAutoTrying = totalNow > 0;
+                    if (totalNow > 0 && !tryNextAutoStream()) {
+                        animeAutoTrying = false;
+                        hudNotice = std::string("No working ") + animeAudioLabel(animePrefs.audio) +
+                                    " stream found. Pick one from the list.";
+                        hudNoticeTimer = 4.0f;
+                    }
+                    break;
+                }
+                if (noSources) {
+                    animeAutoPending = false;
                     animeAutoTrying = false;
+                    autoPlayNextSource = false;
+                }
+                if (nextPage >= 0) requestSourcePage(nextPage);
+                if (giveUp) {
+                    animeAutoPending = false;
+                    animeAutoTrying = false;
+                    autoPlayNextSource = false;
                     hudNotice = std::string("No working ") + animeAudioLabel(animePrefs.audio) +
                                 " stream found. Pick one from the list.";
                     hudNoticeTimer = 4.0f;
                 }
-                break;
             }
-            if (autoPlayNextSource && st && stageDone) {
+            // Vidiio Anime: auto-next waits for page 1 to be checked (or for no sources).
+            bool nextReady = stageDone;
+            if (kAnimeEdition && st && nextReady) {
+                std::lock_guard<std::mutex> lk(st->m);
+                const int totalNow = static_cast<int>(st->sources.size());
+                nextReady = totalNow == 0 || (!st->pageState.empty() && st->pageState[0] == 2);
+            }
+            if (autoPlayNextSource && st && nextReady) {
                 autoPlayNextSource = false;
                 StreamSource src;
                 bool found = false;
@@ -5774,24 +6140,6 @@ void App::Impl::update(float dt) {
                     else beginPlay(src);
                 }
                 break;
-            }
-            if (count > 0) {
-                if (kAnimeEdition) {
-                    // 10 links per page: Up/Down moves and follows the page; Left/Right and
-                    // LB/RB flip the page and select its first link.
-                    if (stepY != 0) moveSourceSelection(sourcesSel, sourcesPage, count, stepY);
-                    if (stepX != 0) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + stepX);
-                    if (lb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage - 1);
-                    if (rb) goToSourcePage(sourcesSel, sourcesPage, count, sourcesPage + 1);
-                    sourcesSel = std::max(0, std::min(count - 1, sourcesSel));
-                    sourcesPage = std::max(0, std::min(sourcePageCount(count) - 1, sourcesPage));
-                } else {
-                    moveSel(sourcesSel, sourcesScroll, count, stepY, kRowsSources);
-                }
-            } else {
-                sourcesSel = 0;
-                sourcesScroll = 0;
-                sourcesPage = 0;
             }
             if (a && st && count > 0) {
                 StreamSource src;
@@ -8526,11 +8874,30 @@ void App::Impl::renderSources() {
     std::string info;
     if (st->stage == SourcesState::Fetching) {
         info = "Searching addons...";
-        if (st->progressTotal > 0) {
-            info += " " + std::to_string(st->progressDone) + "/" + std::to_string(st->progressTotal);
+        if (st->addonsTotal > 0) {
+            info += " " + std::to_string(st->addonsDone) + "/" + std::to_string(st->addonsTotal);
         }
     } else if (st->stage == SourcesState::Verifying) {
         info = "Checking sources... " + std::to_string(st->progressDone) + "/" + std::to_string(st->progressTotal);
+    } else if (kAnimeEdition) {
+        // Vidiio Anime: only the page on screen is checked (10 links).
+        const int pages = sourcePageCount(total);
+        const int page = std::max(0, std::min(pages - 1, sourcesPage));
+        const unsigned char pageState =
+            page < static_cast<int>(st->pageState.size()) ? st->pageState[static_cast<size_t>(page)] : 0;
+        if (total > 0 && pageState != 2) {
+            info = "Checking page " + std::to_string(page + 1) + "...";
+            if (st->checkRunning && st->checkPage == page && st->checkTotal > 0) {
+                info += " " + std::to_string(st->checkDone) + "/" + std::to_string(st->checkTotal);
+            }
+        } else {
+            int working = 0;
+            for (const StreamSource& s : st->sources) {
+                if (s.health.status == SourceStatus::WORKING) ++working;
+            }
+            info = std::to_string(total) + (total == 1 ? " source" : " sources") + " · " +
+                   std::to_string(working) + " working · " + animeAudioLabel(animePrefs.audio);
+        }
     } else {
         int working = 0;
         for (const StreamSource& s : st->sources) {
@@ -8538,7 +8905,6 @@ void App::Impl::renderSources() {
         }
         info = std::to_string(total) + (total == 1 ? " source" : " sources") + " · " + std::to_string(working) +
                " working";
-        if (kAnimeEdition) info += std::string(" · ") + animeAudioLabel(animePrefs.audio);
     }
     const std::string tag = sourceType == "series" ? "Series" : "Movie";
     ui.text(fit(tag + "  ·  " + info, 800, 17, false), 28, 114, colors::textDim, 17);
@@ -8566,8 +8932,8 @@ void App::Impl::renderSources() {
     }
 
     if (kAnimeEdition) {
-        // Vidiio Anime: paged list, 10 links per page. Links are sorted with the working
-        // ones first and the chosen audio first, so page 1 holds the top working links.
+        // Vidiio Anime: paged list, 10 links per page. Each page is checked on its own and
+        // sorted when its check finishes: working links first, then the chosen audio first.
         const int pages = sourcePageCount(total);
         sourcesPage = std::max(0, std::min(pages - 1, sourcesPage));
         const int sel = std::max(0, std::min(total - 1, sourcesSel));

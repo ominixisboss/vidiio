@@ -43,8 +43,8 @@ void sortSources(std::vector<StreamSource>& sources);
 // choice.
 void sortSourcesForAudio(std::vector<StreamSource>& sources, AnimeAudio audio);
 
-// Probe every direct source concurrently (at most 6 at a time), one retry for inconclusive
-// results after 600 ms, judge torrents by seeders, then sortSources().
+// Probe every direct source concurrently (at most 10 at a time, 5 s probe timeout), one
+// retry for inconclusive results after 600 ms, judge torrents by seeders, then sortSources().
 void verifySources(HttpClient& http,
                    std::vector<StreamSource>& sources,
                    const std::function<void(int done, int total)>& progress = nullptr);
@@ -54,3 +54,22 @@ void verifySourcesForAudio(HttpClient& http,
                            std::vector<StreamSource>& sources,
                            AnimeAudio audio,
                            const std::function<void(int done, int total)>& progress = nullptr);
+
+// Vidiio Anime page check: check one page of sources (a copy of up to 10 links) once.
+// Direct links are probed concurrently (one worker per link), torrents are judged by
+// seeders, other links stay unverified. onResult(index, source) runs on worker threads as
+// soon as each link is judged, once per index (index is the position in `page`). The page
+// keeps its order. Returns the indexes of direct links whose answer was inconclusive and
+// worth one more probe (shouldRetry()).
+std::vector<int> checkSourcePage(
+    HttpClient& http,
+    std::vector<StreamSource>& page,
+    const std::function<void(int index, const StreamSource& source)>& onResult = nullptr);
+
+// Probe the listed direct links of a checked page once more (concurrently) and update
+// `page`; onResult runs as each answer arrives.
+void retrySourcePage(
+    HttpClient& http,
+    std::vector<StreamSource>& page,
+    const std::vector<int>& indexes,
+    const std::function<void(int index, const StreamSource& source)>& onResult = nullptr);

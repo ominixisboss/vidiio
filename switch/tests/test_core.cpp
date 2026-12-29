@@ -1,9 +1,11 @@
 // Host unit tests for the portable core of the Vidiio Switch port.
 // Built with MSVC via run_host_tests.cmd. No SDL, no libnx, no libcurl.
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -846,6 +848,164 @@ static void testFetchStreams() {
     CHECK_EQ_INT(http.totalRequestsMatching("https://cat.example/"), 0);
     CHECK(progressSeen);
     if (progressSeen) CHECK_EQ_INT(lastTotal, 2);
+
+    // Streaming fan-out: onAddon runs once per stream addon as soon as it answers,
+    // with that addon's links and the addon count, while progress is not used.
+    MockHttpClient streamHttp;
+    streamHttp.onGet("https://hdhub.example/eyJcfg/stream/movie/tt0816692.json",
+                     jsonResponse(R"({"streams":[
+                         {"name":"HDHub","title":"Interstellar 2014 720p","url":"https://cdn.hdhub.example/i720.mkv"},
+                         {"name":"HDHub","title":"Interstellar 2014 1080p","url":"https://cdn.hdhub.example/i1080.mkv"}
+                     ]})"));
+    streamHttp.onGet("https://broken.example/stream/movie/tt0816692.json", broken);
+    std::mutex cbMu;
+    std::vector<int> cbDone;
+    std::vector<int> cbTotal;
+    int cbStreams = 0;
+    auto streamed = fetchStreams(streamHttp, {good, bad, catalogOnly}, "movie", "tt0816692", nullptr,
+                                 [&](const std::vector<StreamSource>& s, int done, int total) {
+                                     std::lock_guard<std::mutex> lk(cbMu);
+                                     cbDone.push_back(done);
+                                     cbTotal.push_back(total);
+                                     cbStreams += static_cast<int>(s.size());
+                                 });
+    CHECK_EQ_INT(streamed.size(), 2);
+    CHECK_EQ_INT(cbDone.size(), 2);
+    CHECK_EQ_INT(cbStreams, 2);
+    bool sawLast = false;
+    bool totalOk = true;
+    for (size_t i = 0; i < cbDone.size(); ++i) {
+        if (cbDone[i] == 2) sawLast = true;
+        if (cbTotal[i] != 2) totalOk = false;
+    }
+    CHECK(sawLast);
+    CHECK(totalOk);
+    CHECK_EQ_INT(streamHttp.totalRequestsMatching("https://cat.example/"), 0);
+}
+
+static void testCheckSourcePage() {
+    std::printf("[test] checkSourcePage (10-link page, live results, retry pass)\n");
+    auto make = [](const std::string& name, const std::string& url, const std::string& quality) {
+        StreamSource s;
+        s.serverName = name;
+        s.url = url;
+        s.sourceName = "Test";
+        s.quality = quality;
+        return s;
+    };
+    MockHttpClient http;
+    http.onProbe("https://good.example/a.mkv", probeOk());
+    HttpResponse notFound;
+    notFound.code = 404;
+    http.onProbe("https://missing.example/b.mkv", notFound);
+    HttpResponse forbidden;
+    forbidden.code = 403;
+    http.onProbe("https://locked.example/c.mkv", forbidden);
+    HttpResponse timeout;
+    timeout.code = 0;
+    timeout.timedOut = true;
+    timeout.error = "Operation timed out";
+    http.queueProbe("https://slow.example/d.mkv", timeout);
+    http.queueProbe("https://slow.example/d.mkv", probeOk());
+    HttpResponse pageBody;
+    pageBody.code = 200;
+    pageBody.contentType = "text/html";
+    pageBody.body = "<html>player</html>";
+    http.onProbe("https://web.example/watch", pageBody);
+
+    std::vector<StreamSource> page;
+    page.push_back(make("Good 1080p", "https://good.example/a.mkv", "1080P"));
+    page.push_back(make("Missing 1080p", "https://missing.example/b.mkv", "1080P"));
+    page.push_back(make("Forbidden 1080p", "https://locked.example/c.mkv", "1080P"));
+    page.push_back(make("Slow 720p", "https://slow.example/d.mkv", "720P"));
+    page.push_back(make("Web page", "https://web.example/watch", ""));
+    StreamSource tor;
+    tor.serverName = "Torrent 1080p";
+    tor.url = "magnet:?xt=urn:btih:abcdef0123456789";
+    tor.isTorrent = true;
+    tor.seeders = 7;
+    page.push_back(tor);
+    page.push_back(make("No scheme", "ftp://files.example/e.mkv", ""));
+
+    std::mutex cbMu;
+    int calls = 0;
+    std::vector<int> seen(page.size(), 0);
+    std::vector<int> statusAtCallback(page.size(), -1);
+    std::vector<int> retry = checkSourcePage(http, page, [&](int index, const StreamSource& s) {
+        std::lock_guard<std::mutex> lk(cbMu);
+        if (index >= 0 && index < static_cast<int>(seen.size())) {
+            ++seen[static_cast<size_t>(index)];
+            statusAtCallback[static_cast<size_t>(index)] = static_cast<int>(s.health.status);
+        }
+        ++calls;
+    });
+
+    CHECK_EQ_INT(calls, static_cast<int>(page.size()));
+    for (int i = 0; i < static_cast<int>(page.size()); ++i) {
+        CHECK_EQ_INT(seen[static_cast<size_t>(i)], 1);
+    }
+    CHECK_EQ_INT((int)page[0].health.status, (int)SourceStatus::WORKING);
+    CHECK(page[0].health.latencyMs >= 0);
+    CHECK_EQ_INT((int)page[1].health.status, (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(page[1].health.note, "HTTP 404");
+    CHECK_EQ_INT((int)page[2].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(page[2].health.note, "HTTP 403");
+    CHECK_EQ_INT((int)page[3].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_STR(page[3].health.note, "Slow");
+    CHECK_EQ_INT((int)page[4].health.status, (int)SourceStatus::DEAD);
+    CHECK_EQ_STR(page[4].health.note, "Not a video");
+    CHECK(page[5].isTorrent);
+    CHECK_EQ_INT((int)page[5].health.status, (int)SourceStatus::WORKING);
+    CHECK(page[5].health.note.find("7") != std::string::npos);
+    CHECK_EQ_INT((int)page[6].health.status, (int)SourceStatus::UNKNOWN);
+    // The live callbacks saw each row's answer as soon as it was judged.
+    CHECK_EQ_INT(statusAtCallback[0], (int)SourceStatus::WORKING);
+    CHECK_EQ_INT(statusAtCallback[1], (int)SourceStatus::DEAD);
+    CHECK_EQ_INT(statusAtCallback[5], (int)SourceStatus::WORKING);
+
+    // Only the inconclusive direct link is worth one more probe (403 is a stable answer).
+    CHECK_EQ_INT(retry.size(), 1);
+    if (retry.size() == 1) CHECK_EQ_INT(retry[0], 3);
+    CHECK_EQ_INT(http.probeCount("https://slow.example/d.mkv"), 1);
+    CHECK_EQ_INT(http.probeCount("https://good.example/a.mkv"), 1);
+    CHECK_EQ_INT(http.probeCount("https://missing.example/b.mkv"), 1);
+    CHECK_EQ_INT(http.probeCount("https://locked.example/c.mkv"), 1);
+    CHECK_EQ_INT(http.totalRequestsMatching("magnet:"), 0);
+    CHECK_EQ_INT(http.totalRequestsMatching("ftp://"), 0);
+
+    // retrySourcePage: the slow link answers now and its callback reports WORKING.
+    int retryCalls = 0;
+    int retryIndex = -1;
+    int retryStatus = -1;
+    retrySourcePage(http, page, retry, [&](int index, const StreamSource& s) {
+        ++retryCalls;
+        retryIndex = index;
+        retryStatus = static_cast<int>(s.health.status);
+    });
+    CHECK_EQ_INT(retryCalls, 1);
+    CHECK_EQ_INT(retryIndex, 3);
+    CHECK_EQ_INT(retryStatus, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)page[3].health.status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT(http.probeCount("https://slow.example/d.mkv"), 2);
+    CHECK_EQ_INT(http.probeCount("https://missing.example/b.mkv"), 1);
+
+    // After the page is sorted: working direct links first, then the torrent, then the rest.
+    sortSourcesForAudio(page, AnimeAudio::Subbed);
+    CHECK_EQ_INT((int)page[0].health.status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)page[1].health.status, (int)SourceStatus::WORKING);
+    CHECK_EQ_INT((int)page[2].health.status, (int)SourceStatus::WORKING);
+    CHECK(page[2].isTorrent);
+    CHECK_EQ_INT((int)page[3].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_INT((int)page[4].health.status, (int)SourceStatus::UNKNOWN);
+    CHECK_EQ_INT((int)page[5].health.status, (int)SourceStatus::DEAD);
+    CHECK_EQ_INT((int)page[6].health.status, (int)SourceStatus::DEAD);
+
+    // Empty page: no probes, no callbacks; out-of-range indexes are ignored.
+    std::vector<StreamSource> empty;
+    int emptyCalls = 0;
+    CHECK(checkSourcePage(http, empty, [&](int, const StreamSource&) { ++emptyCalls; }).empty());
+    CHECK_EQ_INT(emptyCalls, 0);
+    retrySourcePage(http, empty, {0, 1});
 }
 
 static void testLog() {
@@ -1546,6 +1706,7 @@ int main() {
     testVerifySources();
     testVerifyRangeRetryAndHls();
     testFetchStreams();
+    testCheckSourcePage();
     testLog();
     testFrameStats();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

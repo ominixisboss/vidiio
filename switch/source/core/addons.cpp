@@ -480,7 +480,8 @@ std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
         }
     };
 
-    const int workers = std::min(total, 6);
+    // One thread per manifest: boot waits for the slowest manifest, not for batches of 6.
+    const int workers = total;
     std::vector<std::thread> threads;
     threads.reserve(static_cast<size_t>(workers));
     for (int i = 0; i < workers; ++i) threads.emplace_back(worker);
@@ -511,7 +512,8 @@ std::vector<StreamSource> fetchStreams(HttpClient& http,
                                        const std::vector<AddonManifest>& addons,
                                        const std::string& type,
                                        const std::string& id,
-                                       const std::function<void(int, int)>& progress) {
+                                       const std::function<void(int, int)>& progress,
+                                       const StreamAddonCallback& onAddon) {
     std::vector<size_t> jobs;
     jobs.reserve(addons.size());
     for (size_t i = 0; i < addons.size(); ++i) {
@@ -544,10 +546,11 @@ std::vector<StreamSource> fetchStreams(HttpClient& http,
                                             std::chrono::steady_clock::now() - started)
                                             .count();
             const std::string took = " in " + std::to_string(elapsedMs) + " ms";
+            std::vector<StreamSource> parsed;
             if (r.code >= 200 && r.code < 300 && !r.body.empty()) {
-                results[static_cast<size_t>(k)] = parseStreamsResponse(r.body, addon.name);
+                parsed = parseStreamsResponse(r.body, addon.name);
                 applog::info("addons", "streams from " + addon.name + ": " +
-                                 std::to_string(results[static_cast<size_t>(k)].size()) + took);
+                                 std::to_string(parsed.size()) + took);
             } else {
                 const std::string why = (r.code >= 200 && r.code < 300) ? std::string("empty body")
                                                                        : describeHttp(r);
@@ -555,11 +558,15 @@ std::vector<StreamSource> fetchStreams(HttpClient& http,
                                  " " + url);
             }
             const int finished = done.fetch_add(1) + 1;
+            // Hand this addon's links over at once: the other addons are still working.
+            if (onAddon) onAddon(parsed, finished, total);
+            results[static_cast<size_t>(k)] = std::move(parsed);
             if (progress) progress(finished, total);
         }
     };
 
-    const int workers = std::min(total, 6);
+    // One thread per addon: every stream addon is asked at the same time.
+    const int workers = total;
     std::vector<std::thread> threads;
     threads.reserve(static_cast<size_t>(workers));
     for (int i = 0; i < workers; ++i) threads.emplace_back(worker);

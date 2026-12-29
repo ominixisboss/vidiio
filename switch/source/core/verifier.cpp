@@ -8,15 +8,16 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace {
 
-constexpr long kProbeTimeoutMs = 12000;
+constexpr long kProbeTimeoutMs = 5000;
 constexpr size_t kProbeBytes = 2047;
-constexpr int kMaxConcurrentProbes = 6;
+constexpr int kMaxConcurrentProbes = 10;
 constexpr long kRetryDelayMs = 600;
 
 // Drop a leading UTF-8 BOM and leading spaces/newlines/tabs (port of trimStart).
@@ -332,6 +333,15 @@ void sortSourcesForAudio(std::vector<StreamSource>& sources, AnimeAudio audio) {
 
 namespace {
 
+void logProbeResult(const StreamSource& s, const SourceHealth& result, bool retried) {
+    applog::info("verify", "source: " + s.serverName + " | " + s.sourceName + " | " +
+                               s.quality + " | " + sourceStatusLabel(result.status) +
+                               " | " + result.note + (result.isHls ? " | HLS" : "") +
+                               (result.isDash ? " | DASH" : "") +
+                               (retried ? " | retried" : "") +
+                               " | host=" + applog::urlHost(s.url));
+}
+
 void verifySourcesImpl(HttpClient& http,
                        std::vector<StreamSource>& sources,
                        const std::function<void(int, int)>& progress,
@@ -391,12 +401,7 @@ void verifySourcesImpl(HttpClient& http,
             // The bytes said HLS even when the URL did not: open it as HLS in the player.
             if (result.isHls) s.isM3u8 = true;
             s.health = result;
-            applog::info("verify", "source: " + s.serverName + " | " + s.sourceName + " | " +
-                                       s.quality + " | " + sourceStatusLabel(result.status) +
-                                       " | " + result.note + (result.isHls ? " | HLS" : "") +
-                                       (result.isDash ? " | DASH" : "") +
-                                       (retried ? " | retried" : "") +
-                                       " | host=" + applog::urlHost(s.url));
+            logProbeResult(s, result, retried);
 
             int d = done.fetch_add(1) + 1;
             if (progress) progress(d, total);
@@ -434,4 +439,109 @@ void verifySourcesForAudio(HttpClient& http,
                            AnimeAudio audio,
                            const std::function<void(int, int)>& progress) {
     verifySourcesImpl(http, sources, progress, true, audio);
+}
+
+std::vector<int> checkSourcePage(HttpClient& http,
+                                 std::vector<StreamSource>& page,
+                                 const std::function<void(int, const StreamSource&)>& onResult) {
+    const int total = static_cast<int>(page.size());
+    std::vector<int> retry;
+    if (total <= 0) return retry;
+
+    std::vector<int> pending;
+    pending.reserve(static_cast<size_t>(total));
+    for (int i = 0; i < total; ++i) {
+        StreamSource& s = page[static_cast<size_t>(i)];
+        if (s.isTorrent || isTorrentUrl(s.url)) {
+            s.isTorrent = true;
+            s.health = judgeTorrent(s.seeders);
+            logProbeResult(s, s.health, false);
+            if (onResult) onResult(i, s);
+        } else if (isHttpUrl(s.url)) {
+            s.health = SourceHealth::checking();
+            pending.push_back(i);
+        } else {
+            s.health = SourceHealth::unknown("");
+            logProbeResult(s, s.health, false);
+            if (onResult) onResult(i, s);
+        }
+    }
+
+    std::atomic<size_t> next{0};
+    std::mutex retryMu;
+    auto work = [&]() {
+        for (;;) {
+            const size_t k = next.fetch_add(1);
+            if (k >= pending.size()) break;
+            const int idx = pending[k];
+            StreamSource& s = page[static_cast<size_t>(idx)];
+            SourceHealth result = probeOnce(http, s);
+            // The bytes said HLS even when the URL did not: open it as HLS in the player.
+            if (result.isHls) s.isM3u8 = true;
+            s.health = result;
+            logProbeResult(s, result, false);
+            if (shouldRetry(result)) {
+                std::lock_guard<std::mutex> lk(retryMu);
+                retry.push_back(idx);
+            }
+            if (onResult) onResult(idx, s);
+        }
+    };
+
+    unsigned workerCount = static_cast<unsigned>(pending.size());
+    if (workerCount > static_cast<unsigned>(kMaxConcurrentProbes)) {
+        workerCount = static_cast<unsigned>(kMaxConcurrentProbes);
+    }
+    if (workerCount <= 1) {
+        work();
+    } else {
+        std::vector<std::thread> threads;
+        threads.reserve(workerCount);
+        for (unsigned w = 0; w < workerCount; ++w) threads.emplace_back(work);
+        for (std::thread& t : threads) t.join();
+    }
+    std::sort(retry.begin(), retry.end());
+    return retry;
+}
+
+void retrySourcePage(HttpClient& http,
+                     std::vector<StreamSource>& page,
+                     const std::vector<int>& indexes,
+                     const std::function<void(int, const StreamSource&)>& onResult) {
+    std::vector<int> jobs;
+    for (int idx : indexes) {
+        if (idx < 0 || idx >= static_cast<int>(page.size())) continue;
+        const StreamSource& s = page[static_cast<size_t>(idx)];
+        if (s.isTorrent || isTorrentUrl(s.url) || !isHttpUrl(s.url)) continue;
+        jobs.push_back(idx);
+    }
+    if (jobs.empty()) return;
+
+    std::atomic<size_t> next{0};
+    auto work = [&]() {
+        for (;;) {
+            const size_t k = next.fetch_add(1);
+            if (k >= jobs.size()) break;
+            const int idx = jobs[k];
+            StreamSource& s = page[static_cast<size_t>(idx)];
+            SourceHealth result = probeOnce(http, s);
+            if (result.isHls) s.isM3u8 = true;
+            s.health = result;
+            logProbeResult(s, result, true);
+            if (onResult) onResult(idx, s);
+        }
+    };
+
+    unsigned workerCount = static_cast<unsigned>(jobs.size());
+    if (workerCount > static_cast<unsigned>(kMaxConcurrentProbes)) {
+        workerCount = static_cast<unsigned>(kMaxConcurrentProbes);
+    }
+    if (workerCount <= 1) {
+        work();
+    } else {
+        std::vector<std::thread> threads;
+        threads.reserve(workerCount);
+        for (unsigned w = 0; w < workerCount; ++w) threads.emplace_back(work);
+        for (std::thread& t : threads) t.join();
+    }
 }
