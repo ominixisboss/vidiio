@@ -49,11 +49,27 @@ double stallFailoverStart(double stallPos, double savedResume) {
 
 void StallFailoverBudget::reset() {
     switches_ = 0;
+    progressSec_ = 0.0;
+    lastPos_ = -1.0;
 }
 
 bool StallFailoverBudget::takeSwitch(FailCause cause) {
+    progressSec_ = 0.0;
+    lastPos_ = -1.0;
     if (cause == FailCause::Failed || cause == FailCause::AudioMismatch) return true;
     if (switches_ >= kMaxStallFailovers) return false;
     ++switches_;
     return true;
+}
+
+void StallFailoverBudget::noteProgress(double pos, double dt) {
+    if (!std::isfinite(pos) || !std::isfinite(dt) || dt <= 0.0) return;
+    if (lastPos_ >= 0.0 && pos > lastPos_ + StallGuard::kMinProgressSec) {
+        progressSec_ += dt;
+    }
+    lastPos_ = pos;
+    if (progressSec_ >= kResetPlaySec) {
+        switches_ = 0;
+        progressSec_ = 0.0;
+    }
 }

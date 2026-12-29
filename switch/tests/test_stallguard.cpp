@@ -262,6 +262,82 @@ static void testFailoverBudget() {
     CHECK(b.switches() == 1);
 }
 
+static void testBudgetProgressReset() {
+    std::printf("[test] failover budget progress reset\n");
+    CHECK(StallFailoverBudget::kResetPlaySec == 60.0);
+    StallFailoverBudget b;
+    // Two stall switches in one session.
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.takeSwitch(FailCause::BufferedTooLong));
+    CHECK(b.switches() == 2);
+    // A stream that plays with progress for 60 s clears the budget.
+    double pos = 0.0;
+    b.noteProgress(pos, 1.0);  // first sample only records the position
+    CHECK(b.progressSec() == 0.0);
+    for (int i = 0; i < 59; ++i) {
+        pos += 0.5;
+        b.noteProgress(pos, 1.0);
+    }
+    CHECK(b.progressSec() == 59.0);
+    CHECK(b.switches() == 2);
+    pos += 0.5;
+    b.noteProgress(pos, 1.0);
+    CHECK(b.progressSec() == 0.0);
+    CHECK(b.switches() == 0);
+    CHECK(!b.exhausted());
+    // The next stall after the reset counts from 1 again.
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.switches() == 1);
+
+    // A frozen, paused or buffering stream (no forward progress) adds no time, however
+    // long it stays at the same position; a seek back adds none either.
+    b.reset();
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    CHECK(b.takeSwitch(FailCause::Stalled));
+    b.noteProgress(50.0, 1.0);
+    for (int i = 0; i < 120; ++i) b.noteProgress(50.0, 1.0);
+    CHECK(b.progressSec() == 0.0);
+    b.noteProgress(20.0, 1.0);  // seek back
+    CHECK(b.progressSec() == 0.0);
+    b.noteProgress(20.5, 1.0);
+    CHECK(b.progressSec() == 1.0);
+    CHECK(b.switches() == 2);
+    // Bad input is ignored.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    b.noteProgress(nan, 1.0);
+    b.noteProgress(21.0, 0.0);
+    b.noteProgress(21.0, -1.0);
+    CHECK(b.progressSec() == 1.0);
+
+    // Streams that play only a little before they stall do not reset the budget: the
+    // switches still add up and stop at the limit.
+    b.reset();
+    for (int n = 0; n < kMaxStallFailovers; ++n) {
+        double p = 100.0;
+        b.noteProgress(p, 1.0);  // first sample of the new stream
+        for (int i = 0; i < 10; ++i) {
+            p += 0.5;
+            b.noteProgress(p, 1.0);
+        }
+        CHECK(b.switches() == n);
+        CHECK(b.progressSec() == 10.0);
+        CHECK(b.takeSwitch(FailCause::Stalled));
+        CHECK(b.progressSec() == 0.0);
+    }
+    CHECK(b.switches() == kMaxStallFailovers);
+    CHECK(b.exhausted());
+    // A short stretch of progress does not clear the used-up budget.
+    double p = 100.0;
+    b.noteProgress(p, 1.0);
+    for (int i = 0; i < 20; ++i) {
+        p += 0.5;
+        b.noteProgress(p, 1.0);
+    }
+    CHECK(b.progressSec() == 20.0);
+    CHECK(b.exhausted());
+    CHECK(!b.takeSwitch(FailCause::Stalled));
+}
+
 int main() {
     testTimeout();
     testProgress();
@@ -272,6 +348,7 @@ int main() {
     testBuffering();
     testFailoverStart();
     testFailoverBudget();
+    testBudgetProgressReset();
     std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

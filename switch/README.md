@@ -122,7 +122,9 @@ What it does:
   tries sources that fail to load. A stalled or long-buffering stream counts against a
   failover budget of 4 switches per playback session: when it is used up, the app stops
   on the Sources list with a notice ("Streams kept stalling or buffering. Pick another
-  source.") instead of checking more pages. The HUD notice on a switch says why
+  source.") instead of checking more pages. One stream that plays with progress for 60 s
+  clears the budget, so stalls far apart in a long episode do not add up; a stream that
+  stalls soon after loading does not clear it. The HUD notice on a switch says why
   ("Stream stalled.", "Stream buffered too long.", "Stream failed." or "Audio does not
   match.").
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
@@ -660,7 +662,8 @@ core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer
 trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption), and the Vidiio Anime stream stall
 guard (pause, seek, EOF, position progress, the 8 s timeout, cache buffering with its
-45 s timeout, the failover start position, and the stall/buffering failover budget).
+45 s timeout, the failover start position, and the stall/buffering failover budget with
+its 60 s progress reset).
 
 ## Limitations
 

@@ -62,17 +62,33 @@ constexpr int kMaxStallFailovers = 4;
 // playback session. A new episode or a manual source pick resets it.
 class StallFailoverBudget {
 public:
+    // Seconds of playback progress by one stream that clear the switch count, so stalls
+    // far apart in a long episode do not add up.
+    static constexpr double kResetPlaySec = 60.0;
+
     void reset();
 
     // Count one automatic switch caused by cause and say if it is allowed. Failed and
     // AudioMismatch are always allowed and do not use the budget. Stalled and
     // BufferedTooLong are allowed while fewer than kMaxStallFailovers such switches were
-    // made; after that they return false (stop with a notice, switch no more).
+    // made; after that they return false (stop with a notice, switch no more). Any call
+    // starts the progress count again for the stream that follows.
     bool takeSwitch(FailCause cause);
+
+    // Feed playback progress once per player-loop step (pos and dt in seconds). Time adds
+    // up only while the position moves forward (above StallGuard::kMinProgressSec), so a
+    // paused, frozen or buffering stream adds nothing. After kResetPlaySec of progress by
+    // one stream, the switch count goes back to zero. A switch or reset() starts the
+    // progress count again, so streams that stall soon after loading still reach the
+    // budget.
+    void noteProgress(double pos, double dt);
 
     int switches() const { return switches_; }
     bool exhausted() const { return switches_ >= kMaxStallFailovers; }
+    double progressSec() const { return progressSec_; }
 
 private:
-    int switches_ = 0;  // stall/buffering switches made in this session
+    int switches_ = 0;         // stall/buffering switches in this session
+    double progressSec_ = 0.0; // progress time of the current stream
+    double lastPos_ = -1.0;    // last position sample, < 0 = none yet
 };

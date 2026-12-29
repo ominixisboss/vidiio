@@ -6557,6 +6557,9 @@ void App::Impl::update(float dt) {
             const double dur = player.duration();
             const bool paused = player.isPaused();
 #ifdef VIDIIO_ANIME_EDITION
+            // Vidiio Anime: a stream that plays with progress for a while clears the stall
+            // failover budget, so stalls far apart in a long episode do not add up.
+            stallBudget.noteProgress(pos, dt);
             // Vidiio Anime: a stream that loaded and drew frames but makes no playback progress
             // for a few seconds counts as failed. While mpv waits for the network cache (slow
             // Wi-Fi) the 8 s stall timer does not run: buffering gets the longer buffering
