@@ -1,4 +1,5 @@
-// Stall detection for a playing stream (Vidiio Anime auto-play and failover).
+// Stall detection for a playing stream (both Switch editions: main failover and Vidiio
+// Anime auto-play and failover).
 //
 // A stream that has loaded, drawn video frames and plays but makes no playback progress
 // for kTimeoutSec counts as failed. Plain data: no SDL, no libnx, no libcurl.

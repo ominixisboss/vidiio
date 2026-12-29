@@ -1005,7 +1005,7 @@ struct App::Impl {
     bool animeAutoTrying = false;            // Vidiio Anime: auto-play is loading / testing a stream
     bool animeAutoAudioChecked = false;      // Vidiio Anime: audio tracks of the auto-play stream were checked
     std::vector<std::string> animeAutoTried;  // Vidiio Anime: URLs auto-play already tried
-    StallGuard animeStall;                    // Vidiio Anime: 8 s stall detection (core/stallguard.h)
+    StallGuard animeStall;                    // 8 s stall / 45 s buffering guard (core/stallguard.h)
     double stallResumePos = -1.0;             // Vidiio Anime: live stall position for the next source
     std::string stallResumeKey;               // play key the live stall position belongs to
     StallFailoverBudget stallBudget;          // Vidiio Anime: stall/buffering switch budget per session
@@ -4269,7 +4269,7 @@ void App::Impl::resetPlayFailover() {
     playFailoverCount = 0;
 }
 
-// Vidiio Anime stall detection: start fresh after a seek or a new stream.
+// Stall detection (both editions): start fresh after a seek or a new stream.
 void App::Impl::resetAnimeStall() {
     animeStall.reset();
 }
@@ -4325,9 +4325,10 @@ bool App::Impl::tryNextSourceAfterError() {
     } else
 #endif
     {
-        // Vidiio (main build): at most 3 automatic switches. Vidiio Anime has no 3-switch
-        // cap: animeAutoTried and the checked pages decide, with a separate budget for
-        // stalls and long buffering (stallBudget).
+        // Vidiio (main build): at most 3 automatic switches in all, stalls and long
+        // buffering included (the player loop feeds them into this error flow). Vidiio
+        // Anime has no 3-switch cap: animeAutoTried and the checked pages decide, with a
+        // separate budget for stalls and long buffering (stallBudget).
         if (playFailoverCount >= kMaxFailoverTries) return false;
         if (playFailoverTried.empty() || playFailoverTried.back() != playingSourceUrl) {
             playFailoverTried.push_back(playingSourceUrl);
@@ -6560,35 +6561,49 @@ void App::Impl::update(float dt) {
             // Vidiio Anime: a stream that plays with progress for a while clears the stall
             // failover budget, so stalls far apart in a long episode do not add up.
             stallBudget.noteProgress(pos, dt);
-            // Vidiio Anime: a stream that loaded and drew frames but makes no playback progress
-            // for a few seconds counts as failed. While mpv waits for the network cache (slow
-            // Wi-Fi) the 8 s stall timer does not run: buffering gets the longer buffering
-            // timeout instead. The error flow below then runs the same auto-play / failover
-            // next-source and next-page checks.
+#endif
+            // A stream that loaded, drew frames and makes no playback progress for a few
+            // seconds counts as failed. While mpv waits for the network cache (slow Wi-Fi)
+            // the 8 s stall timer does not run: buffering gets the longer buffering timeout
+            // instead. The error flow below then runs the failover checks: the main build
+            // switches to the next working direct source (its 3-switch cap counts stalls and
+            // long buffering too); Vidiio Anime runs auto-play / failover with the stall
+            // budget and next-page checks.
             const bool buffering = player.isBuffering();
             if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
                                   player.hasVideoFrame(), paused, player.isEof(), pos, dt,
                                   buffering)) {
+                // Save progress at the live position before the error flow switches source.
+                saveProgressNow(true);
+                const double limit =
+                    buffering ? StallGuard::kBufferingTimeoutSec : StallGuard::kTimeoutSec;
+#ifdef VIDIIO_ANIME_EDITION
                 playerError = buffering ? "The stream buffered too long (no playback progress)."
                                         : "The stream stalled (no playback progress).";
                 animeFailCause = buffering ? FailCause::BufferedTooLong : FailCause::Stalled;
-                // Save progress with the live position before the failover switches the
-                // source, and keep that position for the next source to start from.
-                saveProgressNow(true);
+                // Keep the live stall position for the next source to start from.
                 if (!playingSourceUrl.empty()) {
                     stallResumeKey = playKey;
                     stallResumePos = stallFailoverStart(pos, progress.resumePosition(playKey));
                 }
-                const double limit =
-                    buffering ? StallGuard::kBufferingTimeoutSec : StallGuard::kTimeoutSec;
                 applog::warn("play",
                              std::string(buffering
                                              ? "stream buffering: no playback progress for "
                                              : "stream stalled: no playback progress for ") +
                                  std::to_string(static_cast<int>(limit)) + " s at " + fmtTime(pos) +
                                  " (" + playerTitle + "): treating as failed");
+#else
+                playerError = buffering ? "The stream stopped getting data."
+                                        : "The stream made no progress.";
+                applog::warn("play",
+                             std::string(buffering ? "stall guard: buffering timeout after "
+                                                   : "stall guard: no progress for ") +
+                                 std::to_string(static_cast<int>(limit)) + " s at " + fmtTime(pos) +
+                                 " (" + playerTitle + "): treating as failed");
+#endif
                 break;
             }
+#ifdef VIDIIO_ANIME_EDITION
             // The kept stall position stays while the replacement stream loads. Once a source
             // is loaded and shows a frame, a position change means it plays: drop it. A source
             // that fails to load never gets here, so the next source still starts at the stall

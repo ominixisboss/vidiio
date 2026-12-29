@@ -110,21 +110,24 @@ What it does:
   instead of a black screen. If a stream loads but shows no picture (15 seconds for a
   direct link, 45 seconds for a torrent stream), the player logs it and retries the same
   position with software decoding. If there still is no picture after 60 more seconds, it
-  shows a clear error instead of a black screen. When a stream fails to load or fails while
-  playing (network error, bad file, unsupported codec, dead torrent), `vidiio.nro` switches
-  to the next working direct source, up to 3 times, before it stops on the error card; the
-  Sources selection follows the stream being tried. Vidiio Anime has no 3-switch cap: it
-  keeps using the checked sources and checking the next page (see **Best stream** above),
-  and it treats a stream that stalls with no playback progress for 8 s as failed. While
-  mpv waits for its network cache (slow Wi-Fi), the stream counts as buffering, not
-  stalled: it gets 45 s of buffering before failover. On a stall the live position is
-  saved first, and the next source starts from it; the position is kept while failover
-  tries sources that fail to load. A stalled or long-buffering stream counts against a
-  failover budget of 4 switches per playback session: when it is used up, the app stops
-  on the Sources list with a notice ("Streams kept stalling or buffering. Pick another
-  source.") instead of checking more pages. One stream that plays with progress for 60 s
-  clears the budget, so stalls far apart in a long episode do not add up; a stream that
-  stalls soon after loading does not clear it. The HUD notice on a switch says why
+  shows a clear error instead of a black screen. In both editions the player treats a
+  stream that has loaded, drawn frames and then makes no playback progress for 8 s as
+  failed. While mpv waits for its network cache (slow Wi-Fi), the stream counts as
+  buffering, not stalled: it gets 45 s of buffering before failover. When a stream fails
+  to load or fails while playing (network error, bad file, unsupported codec, dead
+  torrent, stall or long buffering), `vidiio.nro` switches to the next working direct
+  source, up to 3 times, before it stops on the error card; the Sources selection follows
+  the stream being tried, and a stall or long-buffering failover uses the same 3-switch
+  cap (its switch notice still says "Stream failed."). Vidiio Anime has no 3-switch cap:
+  it keeps using the checked sources and checking the next page (see **Best stream**
+  above). On a stall the live position is saved first, and in Vidiio Anime the next
+  source starts from it; the position is kept while failover tries sources that fail to
+  load. In Vidiio Anime a stalled or long-buffering stream counts against a failover
+  budget of 4 switches per playback session: when it is used up, the app stops on the
+  Sources list with a notice ("Streams kept stalling or buffering. Pick another source.")
+  instead of checking more pages. One stream that plays with progress for 60 s clears the
+  budget, so stalls far apart in a long episode do not add up; a stream that stalls soon
+  after loading does not clear it. The HUD notice on a Vidiio Anime switch says why
   ("Stream stalled.", "Stream buffered too long.", "Stream failed." or "Audio does not
   match.").
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
@@ -310,7 +313,8 @@ anime titles play (the app still only browses anime):
 - **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime and Nami Catalogs add-ons are added on top, for 18 add-ons in all), Nami catalogue loads log `nami: catalogue "<name>": N items` (or `nami: catalogue "<name>" failed: no items`), opening a Nami title logs `nami: open detail: "<title>" (kitsu:ID)` and `nami: resolved kitsu:ID -> AniList N | imdb=tt...`, and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found); a Nami title with an IMDb link logs `anime: stream match from Nami: series tt...`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
-  Anime audio choice, best-stream auto-play, paged Sources list and stall failover above.
+  Anime audio choice, best-stream auto-play, paged Sources list and the stall failover
+  extras above (live stall start position, 4-switch budget, switch reasons).
 
 ### Check list on the Switch
 
