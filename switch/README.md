@@ -115,8 +115,11 @@ What it does:
   to the next working direct source, up to 3 times, before it stops on the error card; the
   Sources selection follows the stream being tried. Vidiio Anime has no 3-switch cap: it
   keeps using the checked sources and checking the next page (see **Best stream** above),
-  and it treats a stream that stalls with no playback progress for 8 s as failed. On a
-  stall the live position is saved first, and the next source starts from it.
+  and it treats a stream that stalls with no playback progress for 8 s as failed. While
+  mpv waits for its network cache (slow Wi-Fi), the stream counts as buffering, not
+  stalled: it gets 45 s of buffering before failover. On a stall the live position is
+  saved first, and the next source starts from it; the position is kept while failover
+  tries sources that fail to load.
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
@@ -259,8 +262,9 @@ anime titles play (the app still only browses anime):
   pressing **A** on an anime episode (or a film's Find sources) finds and plays the best
   working direct stream for the chosen audio. If that stream fails to load, or its audio
   tracks do not match the choice (for example an English-only file when Subbed is chosen),
-  or it stalls with no playback progress for 8 s, the app tries the next best stream from
-  the live stall position (saved first). When
+  or it stalls with no playback progress for 8 s (a stream that waits for its network
+  cache gets 45 s of buffering first), the app tries the next best stream from the live
+  stall position (saved first, and kept if the next source fails to load). When
   the checked pages have no working link left, it checks the next unchecked page and keeps
   trying; it returns to the Sources list with a
   notice only when every page is checked and none is left. Up Next / Next Arc uses the same
@@ -649,8 +653,8 @@ and fallback), the download helpers and index, the One Pace arc progress store a
 core (bencode, SHA-1, magnets, .torrent parsing, BEP 9 metadata, peer wire, peer bitfields,
 trackers, piece
 mapping, HTTP Range helpers, MSE/PE protocol encryption), and the Vidiio Anime stream stall
-guard (pause, seek, EOF, position progress, the 8 s timeout and the failover start
-position).
+guard (pause, seek, EOF, position progress, the 8 s timeout, cache buffering with its
+45 s timeout, and the failover start position).
 
 ## Limitations
 

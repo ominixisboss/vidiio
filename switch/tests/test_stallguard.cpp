@@ -147,6 +147,62 @@ static void testInactive() {
     CHECK(g.update(true, true, false, false, 10.0, 0.1));
 }
 
+static void testBuffering() {
+    std::printf("[test] cache buffering\n");
+    // Slow Wi-Fi: mpv waits for the cache. The 8 s stall timer does not run.
+    StallGuard g;
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    CHECK(!g.update(true, true, false, false, 10.0, 20.0, true));
+    CHECK(g.timer() == 0.0);
+    CHECK(g.bufferingTimer() == 20.0);
+    // After the buffer fills, the stream gets the full 8 s to show progress.
+    for (int i = 0; i < 15; ++i) CHECK(!g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 7.5);
+    CHECK(g.bufferingTimer() == 0.0);
+    CHECK(g.update(true, true, false, false, 10.0, 0.5));
+    CHECK(g.timer() == 8.0);
+
+    // Buffering that never ends fails after kBufferingTimeoutSec, not 8 s.
+    g.reset();
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    for (int i = 0; i < 44; ++i) CHECK(!g.update(true, true, false, false, 10.0, 1.0, true));
+    CHECK(g.bufferingTimer() == 44.0);
+    CHECK(g.timer() == 0.0);
+    CHECK(g.bufferingTimer() == 44.0);
+    CHECK(g.update(true, true, false, false, 10.0, 1.0, true));
+    CHECK(g.bufferingTimer() == 45.0);
+    // The failure stays reported until reset or progress.
+    CHECK(g.update(true, true, false, false, 10.0, 0.5, true));
+
+    // Progress clears the buffering timer too.
+    g.reset();
+    CHECK(!g.update(true, true, false, false, 10.0, 1.0));
+    for (int i = 0; i < 30; ++i) CHECK(!g.update(true, true, false, false, 10.0, 1.0, true));
+    CHECK(g.bufferingTimer() == 30.0);
+    CHECK(!g.update(true, true, false, false, 10.5, 0.5));
+    CHECK(g.bufferingTimer() == 0.0);
+    CHECK(g.timer() == 0.0);
+
+    // A viewer pause during buffering clears both timers and never fails.
+    CHECK(!g.update(true, true, false, false, 10.5, 1.0));
+    CHECK(!g.update(true, true, false, false, 10.5, 20.0, true));
+    CHECK(g.bufferingTimer() == 20.0);
+    CHECK(!g.update(true, true, true, false, 10.5, 100.0, true));
+    CHECK(g.timer() == 0.0);
+    CHECK(g.bufferingTimer() == 0.0);
+    // After resume, buffering starts again from zero.
+    CHECK(!g.update(true, true, false, false, 10.5, 5.0, true));
+    CHECK(g.bufferingTimer() == 5.0);
+    CHECK(g.timer() == 0.0);
+
+    // The first frame while buffering only records the position.
+    g.reset();
+    CHECK(!g.update(true, true, false, false, 10.0, 15.0, true));
+    CHECK(g.bufferingTimer() == 0.0);
+    CHECK(!g.update(true, true, false, false, 10.0, 15.0, true));
+    CHECK(g.bufferingTimer() == 15.0);
+}
+
 static void testFailoverStart() {
     std::printf("[test] failover start position\n");
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -176,6 +232,7 @@ int main() {
     testSeek();
     testEof();
     testInactive();
+    testBuffering();
     testFailoverStart();
     std::printf("test_stallguard: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

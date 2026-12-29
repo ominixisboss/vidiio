@@ -71,6 +71,9 @@ public:
     void setAnimeLanguageMode(bool subbed);
 
     bool isPaused() const;
+    // True when mpv paused playback to wait for network data (cache underrun, for example
+    // on slow Wi-Fi). The stream is buffering, not frozen.
+    bool isBuffering() const;
     double position() const;  // seconds
     double duration() const;  // seconds, 0 while unknown
     bool isEof() const;       // playback reached the end

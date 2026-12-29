@@ -878,6 +878,14 @@ bool Player::isPaused() const {
     return getFlag(impl->mpv, "pause");
 }
 
+bool Player::isBuffering() const {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return false;
+    // mpv pauses playback itself when the network cache runs out (cache-pause is on by
+    // default). The viewer pause flag stays off, so this is cache wait only.
+    return getFlag(impl->mpv, "paused-for-cache");
+}
+
 void Player::setAnimeLanguageMode(bool subbed) {
 #ifdef VIDIIO_ANIME_EDITION
     PlayerImpl* impl = findImpl(this);

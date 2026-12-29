@@ -4069,12 +4069,15 @@ void App::Impl::beginPlay(const StreamSource& src) {
     // stall, the live stall position wins over the last saved point.
     double resume = progress.resumePosition(playKey);
 #ifdef VIDIIO_ANIME_EDITION
+    // A stall position is kept while failover loads sources: if a source fails to load,
+    // the next one still starts there. Drop it only when another episode starts.
     if (stallResumePos >= 0.0 && stallResumeKey == playKey) {
         resume = stallResumePos;
         applog::info("play", "stall failover: start " + src.serverName + " at " + fmtTime(resume));
+    } else {
+        clearStallResume();
     }
 #endif
-    clearStallResume();
     if (resume > 0.0) {
         hudNotice = "Resumed at " + fmtTime(resume);
         hudNoticeTimer = 4.0f;
@@ -6473,11 +6476,16 @@ void App::Impl::update(float dt) {
             const bool paused = player.isPaused();
 #ifdef VIDIIO_ANIME_EDITION
             // Vidiio Anime: a stream that loaded and drew frames but makes no playback progress
-            // for a few seconds counts as failed. The error flow below then runs the same
-            // auto-play / failover next-source and next-page checks.
+            // for a few seconds counts as failed. While mpv waits for the network cache (slow
+            // Wi-Fi) the 8 s stall timer does not run: buffering gets the longer buffering
+            // timeout instead. The error flow below then runs the same auto-play / failover
+            // next-source and next-page checks.
+            const bool buffering = player.isBuffering();
             if (animeStall.update(!playingSourceUrl.empty() && player.isFileLoaded(),
-                                  player.hasVideoFrame(), paused, player.isEof(), pos, dt)) {
-                playerError = "The stream stalled (no playback progress).";
+                                  player.hasVideoFrame(), paused, player.isEof(), pos, dt,
+                                  buffering)) {
+                playerError = buffering ? "The stream buffered too long (no playback progress)."
+                                        : "The stream stalled (no playback progress).";
                 // Save progress with the live position before the failover switches the
                 // source, and keep that position for the next source to start from.
                 saveProgressNow(true);
@@ -6485,11 +6493,24 @@ void App::Impl::update(float dt) {
                     stallResumeKey = playKey;
                     stallResumePos = stallFailoverStart(pos, progress.resumePosition(playKey));
                 }
-                applog::warn("play", "stream stalled: no playback progress for " +
-                                         std::to_string(static_cast<int>(StallGuard::kTimeoutSec)) +
-                                         " s at " + fmtTime(pos) + " (" + playerTitle +
-                                         "): treating as failed");
+                const double limit =
+                    buffering ? StallGuard::kBufferingTimeoutSec : StallGuard::kTimeoutSec;
+                applog::warn("play",
+                             std::string(buffering
+                                             ? "stream buffering: no playback progress for "
+                                             : "stream stalled: no playback progress for ") +
+                                 std::to_string(static_cast<int>(limit)) + " s at " + fmtTime(pos) +
+                                 " (" + playerTitle + "): treating as failed");
                 break;
+            }
+            // The kept stall position stays while the replacement stream loads. Once a source
+            // is loaded and shows a frame, a position change means it plays: drop it. A source
+            // that fails to load never gets here, so the next source still starts at the stall
+            // position.
+            if (!stallResumeKey.empty() && stallResumeKey == playKey && player.isFileLoaded() &&
+                player.hasVideoFrame() &&
+                std::fabs(pos - stallResumePos) > StallGuard::kMinProgressSec) {
+                clearStallResume();
             }
 #endif
             int ns = 0, ne = 0;

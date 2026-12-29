@@ -9,28 +9,37 @@ class StallGuard {
 public:
     // Seconds without playback progress before the stream counts as stalled.
     static constexpr double kTimeoutSec = 8.0;
+    // Seconds of continuous cache buffering (mpv paused for cache) without progress before
+    // the stream counts as failed. Slow Wi-Fi gets this long, not the 8 s stall timeout.
+    static constexpr double kBufferingTimeoutSec = 45.0;
     // Position change (seconds) above this counts as playback progress.
     static constexpr double kMinProgressSec = 0.01;
 
     // Drop the current progress sample: start fresh after a seek or a new stream.
     void reset();
 
-    // Feed one player-loop step. Returns true when the stream is stalled.
-    //  loaded   : the stream file is loaded
-    //  hasVideo : the player has drawn a video frame
-    //  paused   : playback is paused
-    //  eof      : playback reached the end of the file
-    //  pos      : playback position in seconds
-    //  dt       : seconds since the last call
-    // Paused, EOF, unloaded and picture-less streams never count as stalled and clear the
-    // timer. Playback progress (a position change above kMinProgressSec) clears it too.
-    bool update(bool loaded, bool hasVideo, bool paused, bool eof, double pos, double dt);
+    // Feed one player-loop step. Returns true when the stream stalled or buffered too long.
+    //  loaded    : the stream file is loaded
+    //  hasVideo  : the player has drawn a video frame
+    //  paused    : playback is paused by the viewer
+    //  eof       : playback reached the end of the file
+    //  pos       : playback position in seconds
+    //  dt        : seconds since the last call
+    //  buffering : mpv paused playback to wait for network data (cache underrun)
+    // Paused, EOF, unloaded and picture-less streams never count as failed and clear both
+    // timers. Playback progress (a position change above kMinProgressSec) clears them too.
+    // While buffering, the stall timer does not run: buffering time adds to the longer
+    // buffering timer instead, and the stream fails only when that limit is reached.
+    bool update(bool loaded, bool hasVideo, bool paused, bool eof, double pos, double dt,
+                bool buffering = false);
 
     double timer() const { return timer_; }
+    double bufferingTimer() const { return bufferingTimer_; }
 
 private:
-    double timer_ = 0.0;     // seconds without playback progress
-    double lastPos_ = -1.0;  // position seen on the last progress frame, < 0 = none yet
+    double timer_ = 0.0;           // seconds without playback progress (not buffering)
+    double bufferingTimer_ = 0.0;  // seconds waiting for the network cache
+    double lastPos_ = -1.0;        // position seen on the last progress frame, < 0 = none yet
 };
 
 // Start position for the next source after a stall: the live stall position when it is
