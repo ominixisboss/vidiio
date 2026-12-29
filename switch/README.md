@@ -114,7 +114,8 @@ What it does:
   playing (network error, bad file, unsupported codec, dead torrent), `vidiio.nro` switches
   to the next working direct source, up to 3 times, before it stops on the error card; the
   Sources selection follows the stream being tried. Vidiio Anime has no 3-switch cap: it
-  keeps using the checked sources and checking the next page (see **Best stream** above).
+  keeps using the checked sources and checking the next page (see **Best stream** above),
+  and it treats a stream that stalls with no playback progress for 8 s as failed.
 - **Themes**: 10 colour themes in Library > Settings (Red, Blue, Green, Purple, Orange, Teal,
   Pink, Indigo, Gold, Mono), matching the Android app's colour themes. Left/Right changes
   the theme and the whole layout changes at once. The choice is saved to
@@ -257,8 +258,9 @@ anime titles play (the app still only browses anime):
   pressing **A** on an anime episode (or a film's Find sources) finds and plays the best
   working direct stream for the chosen audio. If that stream fails to load, or its audio
   tracks do not match the choice (for example an English-only file when Subbed is chosen),
-  the app tries the next best stream. When the checked pages have no working link left, it
-  checks the next unchecked page and keeps trying; it returns to the Sources list with a
+  or it stalls with no playback progress for 8 s, the app tries the next best stream. When
+  the checked pages have no working link left, it checks the next unchecked page and keeps
+  trying; it returns to the Sources list with a
   notice only when every page is checked and none is left. Up Next / Next Arc uses the same
   checked choice (the next episode never starts on an unverified link), and so does the
   player's automatic switch when a stream fails. Both choices are saved in
@@ -294,7 +296,7 @@ anime titles play (the app still only browses anime):
 - **Log**: `sdmc:/switch/vidiio/vidiio-anime.log` (the previous run is `vidiio-anime.prev.log`). Arc progress events are logged with the `onepace` tag (`arcs` for the store file); manual episode and arc marks on the One Pace Details page log `arc progress: <series>:<season>:<episode> marked watched` / `marked unwatched` and `arc progress: arc <name> marked watched` / `marked unwatched`; the watch guide logs with the `guide` tag: `open One Piece watch guide` when it opens, `arc progress: One Pace meta <id>: ...` for each title whose arc list loads (and `arc progress: could not load the One Pace meta (<id>)` when one fails), `open arc: ... in <id>` when an arc is opened (the title that has your progress for it), and `arc season selected: ...` when its season list is ready. Startup logs `app: addons loaded: N of 16` (the stream add-ons, the two One Pace and three subtitle add-ons; the built-in AniList Anime and Nami Catalogs add-ons are added on top, for 18 add-ons in all), Nami catalogue loads log `nami: catalogue "<name>": N items` (or `nami: catalogue "<name>" failed: no items`), opening a Nami title logs `nami: open detail: "<title>" (kitsu:ID)` and `nami: resolved kitsu:ID -> AniList N | imdb=tt...`, and AniList detail loads log `anime: detail ready: ... | stream match: series tt...` (or `movie tt...`, or `none` when no match is found); a Nami title with an IMDb link logs `anime: stream match from Nami: series tt...`.
 - Playback, streams, torrents, subtitles, downloads, Up Next, Skip Intro, the screen lock,
   touch and the controller layout are the same code as `vidiio.nro`, apart from the Vidiio
-  Anime audio choice, best-stream auto-play and paged Sources list above.
+  Anime audio choice, best-stream auto-play, paged Sources list and stall failover above.
 
 ### Check list on the Switch
 

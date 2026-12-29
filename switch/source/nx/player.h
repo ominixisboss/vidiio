@@ -75,7 +75,8 @@ public:
     double duration() const;  // seconds, 0 while unknown
     bool isEof() const;       // playback reached the end
     bool isIdle() const;      // nothing loaded
-    bool isFileLoaded() const;  // mpv has opened the current file (track list is known)
+    bool isFileLoaded() const;   // mpv has opened the current file (track list is known)
+    bool hasVideoFrame() const;  // mpv has drawn a video frame for the current stream
     // True when a stream is loaded and audio goes to mpv's "null" output (no sound device).
     bool audioUnavailable() const;
     std::string lastError() const;

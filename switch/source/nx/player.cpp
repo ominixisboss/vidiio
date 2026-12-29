@@ -958,6 +958,11 @@ bool Player::isFileLoaded() const {
     return impl && impl->fileLoaded;
 }
 
+bool Player::hasVideoFrame() const {
+    PlayerImpl* impl = findImpl(this);
+    return impl && impl->haveFrame;
+}
+
 bool Player::audioUnavailable() const {
     PlayerImpl* impl = findImpl(this);
     if (!impl || !impl->mpv) return false;
