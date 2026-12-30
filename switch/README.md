@@ -22,7 +22,8 @@ What it does:
 - **Home**: like the Android home page: a Featured hero carousel, Continue Watching (from
   the watch-progress store on the SD card, saved after 30 seconds, completed at 92 %),
   Popular Movies, Popular TV Shows, Trending Anime and My List shelves. **Y** or the touch
-  X button removes the selected Continue Watching item.
+  X button removes the selected Continue Watching item. Playback resumes from the saved
+  point for direct links and torrent streams.
 - **Movies and TV Shows**: Cinemeta catalogues with category tabs (Popular, New Releases,
   2025 and genres). Left / Right switches category.
 - **Anime**: the first tab is the **One Pace** section (see below); the other tabs are
@@ -244,9 +245,10 @@ What it does:
   posters with All / Movies / TV Shows filters; **Y** or **Minus** removes the selected title.
   Favorites are saved in `sdmc:/switch/vidiio/favorites.json`.
 - **Screen lock in the player**: press **Minus** during playback to lock the screen. The HUD
-  is hidden and every button is ignored. Hold **A** or touch and hold the screen for 1.5
-  seconds to unlock; a progress bar fills while you hold. The lock message fades out after
-  3 seconds and comes back while you hold to unlock.
+  is hidden and every button, trigger, stick and tap is ignored, including **Plus** (quit)
+  and LB / RB, so playback cannot be interrupted. Hold **A** or touch and hold the screen
+  for 1.5 seconds to unlock; a progress bar fills while you hold. The lock message fades
+  out after 3 seconds and comes back while you hold to unlock.
 - **Touch screen**: tap cards, buttons and nav tabs, drag to move or seek, and use the
   on-screen keyboard by touch. Touch works in handheld mode on the console screen.
 

@@ -46,6 +46,7 @@ struct PlayerImpl {
     int externalSubId = -1;  // mpv track id of the external subtitle we added
     int animeLanguageMode = -1;  // Vidiio Anime: -1 default, 0 dubbed, 1 subbed, 2 both
     double pendingSeekOnLoad = -1.0;  // resume seek if mpv rejected the "start" option
+    double resumeCheckTarget = -1.0;  // resume wanted; verify the first frame starts there
     // Stall watchdog: a stream can load with a video track and still show no frame (for
     // example a codec the NVTEGRA decoder cannot output). Retry once with hwdec=no.
     std::string loadUrl;
@@ -517,9 +518,11 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
     // Give a local torrent stream twice the read timeout of a normal web stream.
     mpv_set_property_string(impl->mpv, "network-timeout", isLocalTorrentUrl(url) ? "60" : "30");
 
-    // Resume: mpv's file-local "start" option applies to the next loaded file. If mpv
-    // rejects it, seek right after the file is loaded instead (pendingSeekOnLoad).
+    // Resume: mpv's "start" option applies to the next loaded file. If mpv rejects it, or
+    // starts at the beginning anyway (first frame check in renderFrame), seek to the saved
+    // point instead.
     impl->pendingSeekOnLoad = -1.0;
+    impl->resumeCheckTarget = -1.0;
     // A new URL starts with hardware decoding again; a retry of the same URL keeps its mode.
     if (!impl->hasLoad || impl->loadUrl != url) {
         impl->stallRetries = 0;
@@ -544,6 +547,7 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
                                        " s: start option rejected (" + mpv_error_string(startRc) +
                                        "), will seek after load");
         } else {
+            impl->resumeCheckTarget = startSeconds;
             applog::info("player", "resume at " + std::string(startBuf) + " s");
         }
     }
@@ -577,6 +581,7 @@ void Player::stop() {
     impl->lastError.clear();
     impl->externalSubId = -1;
     impl->pendingSeekOnLoad = -1.0;
+    impl->resumeCheckTarget = -1.0;
     impl->hasLoad = false;
     impl->loadUrl.clear();
     impl->stallRetries = 0;
@@ -671,6 +676,25 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
         }
     }
 
+    // Resume check: mpv's "start" option should begin the file at the saved point. When the
+    // first frame appears near the beginning instead (the option was ignored, for example
+    // when loadfile replaced a stream that was still loaded), seek to the saved point once.
+    if (impl->resumeCheckTarget > 0.0 && impl->haveFrame) {
+        const double target = impl->resumeCheckTarget;
+        const double at = getDouble(impl->mpv, "time-pos");
+        impl->resumeCheckTarget = -1.0;
+        if (at + 5.0 < target) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.2f", target);
+            const char* cmd[] = {"seek", buf, "absolute", nullptr};
+            mpv_command(impl->mpv, cmd);
+            applog::warn("player", "resume at " + std::string(buf) + " s: mpv started at " +
+                                       std::to_string(at) + " s, seeking now");
+        } else {
+            applog::info("player", "resume applied at " + std::to_string(at) + " s");
+        }
+    }
+
     // A file with no video track (audio-only stream, radio, music file) never draws a frame,
     // and the stall watchdog below only handles files that do have a video track, so it would
     // sit on a black screen forever. Give tracks a few seconds to appear (HLS playlists), then
@@ -703,7 +727,10 @@ bool Player::renderFrame(const uint8_t** outPixels, int* outStride, int* outWidt
                               "no video frame after %.0f s (hwdec %s): retrying with software decode",
                               waited, hw.empty() ? "none" : hw.c_str());
                 applog::warn("player", msg);
-                const double pos = getDouble(impl->mpv, "time-pos");
+                double pos = getDouble(impl->mpv, "time-pos");
+                // No frame yet: keep the resume point of this load for the software retry.
+                if (pos <= 0.0 && impl->resumeCheckTarget > 0.0) pos = impl->resumeCheckTarget;
+                if (pos <= 0.0 && impl->pendingSeekOnLoad > 0.0) pos = impl->pendingSeekOnLoad;
                 const std::string url = impl->loadUrl;
                 const std::vector<Header> headers = impl->loadHeaders;
                 mpv_set_property_string(impl->mpv, "hwdec", "no");

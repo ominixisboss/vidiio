@@ -1091,6 +1091,7 @@ struct App::Impl {
     // Torrent streaming: TorrentStream -> local HTTP Range server -> mpv
     bool torrentActive = false;
     bool torrentLoaded = false;
+    double torrentResumeSec = 0.0;     // resume point for the first torrent stream load
 
     // Torrent file picker for multi-file torrents (shown before playback starts).
     bool torrentPickOpen = false;
@@ -4737,6 +4738,7 @@ void App::Impl::stopTorrent() {
     TorrentStream::instance().stop();
     torrentActive = false;
     torrentLoaded = false;
+    torrentResumeSec = 0.0;
     applog::info("torrent", "stream stopped");
 }
 
@@ -4791,6 +4793,7 @@ void App::Impl::confirmTorrentFile(int pickIndex) {
         clearStallState();
         player.stop();
         torrentLoaded = false;
+        torrentResumeSec = 0.0;
         torrentPickResolved = true;
         torrentSwitchTo = picked.index;
         torrentSwitchTick = 0.0f;
@@ -4898,6 +4901,20 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     hudNoticeTimer = 0.0f;
     playKey = sourceId;
     playTitle = sourceTitle;
+    // Resume where the viewer stopped (same rule as direct streams). A manual file switch in
+    // playback clears torrentResumeSec; the next file then starts at 0.
+    double resume = progress.resumePosition(playKey);
+    if (stallResumePos >= 0.0 && stallResumeKey == playKey) {
+        resume = stallResumePos;
+        applog::info("play", "stall failover: start torrent " + src.serverName + " at " +
+                                 fmtTime(resume));
+    } else {
+        clearStallResume();
+    }
+    torrentResumeSec = resume;
+    if (resume > 0.0) {
+        applog::info("play", "torrent resume at " + fmtTime(resume) + " for " + playKey);
+    }
     progressTick = 0.0f;
     progressSaveTick = 0.0f;
     audioWarnLogged = false;
@@ -5701,17 +5718,19 @@ void App::Impl::update(float dt) {
     bool b = pressed(SDL_CONTROLLER_BUTTON_A);   // physical B: back / stop
     bool x = pressed(SDL_CONTROLLER_BUTTON_Y);   // physical X: search / subtitles / download
     bool y = pressed(SDL_CONTROLLER_BUTTON_X);   // physical Y: secondary action
-    const bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
-    const bool minus = pressed(SDL_CONTROLLER_BUTTON_BACK);  // physical Minus button
+    bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
+    bool minus = pressed(SDL_CONTROLLER_BUTTON_BACK);  // physical Minus button
     // ZL/ZR are trigger axes on Switch: read both trigger axes and make one edge per press.
     const bool zlDown = pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
     const bool zrDown = pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
-    const bool zl = zlDown && !prevTriggerLeftDown;
-    const bool zr = zrDown && !prevTriggerDown;
+    bool zl = zlDown && !prevTriggerLeftDown;
+    bool zr = zrDown && !prevTriggerDown;
     prevTriggerDown = zrDown;
     prevTriggerLeftDown = zlDown;
-    bool lb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-    bool rb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+    // LB / RB are read in every screen: menus use them for sections and pages, the player
+    // for Skip Intro / Next. The player lock below clears them while locked.
+    bool lb = pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    bool rb = pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
 
     if (inputLockTimer > 0.0f) {
         // The on-screen keyboard was just closed: ignore buttons until they are released.
@@ -5731,7 +5750,8 @@ void App::Impl::update(float dt) {
         applog::info("input", std::string("screen=") + screenName(screen) + " button=" + buttons);
     }
 
-    if (plus) {
+    // Plus quits the app, except while the player is locked: there only the unlock gesture works.
+    if (plus && !(screen == Screen::Player && playerLocked)) {
         SDL_Event q;
         std::memset(&q, 0, sizeof(q));
         q.type = SDL_QUIT;
@@ -5844,7 +5864,9 @@ void App::Impl::update(float dt) {
         return;
     }
 
-    // Player screen lock: ignore every control except holding A or touching the screen.
+    // Player screen lock: ignore every button, trigger, stick and tap except holding A or
+    // touching the screen. The unlock frame also clears the inputs, so the held unlock press
+    // does not reach the player (no pause, stop, seek or quit).
     if (screen == Screen::Player && playerLocked) {
         lockMsgTimer = std::max(0.0f, lockMsgTimer - dt);
         const bool padAHeld = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) == SDL_PRESSED;
@@ -5865,7 +5887,7 @@ void App::Impl::update(float dt) {
         } else {
             unlockHold = 0.0f;
         }
-        a = b = x = y = lb = rb = false;
+        a = b = x = y = plus = minus = lb = rb = zl = zr = false;
         stepX = 0;
         stepY = 0;
     }
@@ -6982,13 +7004,19 @@ void App::Impl::update(float dt) {
                         const std::string url = TorrentStream::instance().streamUrl();
                         if (!url.empty()) {
                             torrentLoaded = true;
+                            // Resume the saved point on the first load only; a file picked in
+                            // the picker (torrentSwitchName) starts at the beginning.
+                            const double resume = torrentSwitchName.empty() ? torrentResumeSec : 0.0;
+                            torrentResumeSec = 0.0;
                             applyPlayerLanguageMode();
-                            if (!player.load(url, {}, 0.0)) {
+                            if (!player.load(url, {}, resume)) {
                                 playerError = "Could not start torrent playback.";
                                 stopTorrent();
                             } else {
                                 applog::info("torrent", "playing " + url + " | " + ts.name + " | " +
-                                                           std::to_string(ts.totalBytes / (1024 * 1024)) + " MB");
+                                                           std::to_string(ts.totalBytes / (1024 * 1024)) + " MB" +
+                                                           (resume > 0.0 ? " | resume at " + fmtTime(resume)
+                                                                         : std::string()));
                                 if (!torrentSwitchName.empty()) {
                                     // File switched while playing: mpv now plays the new file from
                                     // the start. Read its embedded tracks again and re-add the
@@ -7001,6 +7029,8 @@ void App::Impl::update(float dt) {
                                     subtitleApplyAttempts = 0;
                                     eofTimer = 0.0f;
                                     if (subtitleIndex >= 0) applySubtitle(subtitleIndex);
+                                } else if (resume > 0.0) {
+                                    hudNotice = "Resumed at " + fmtTime(resume);
                                 } else {
                                     hudNotice = "Torrent stream ready: " + ts.name;
                                 }
@@ -7285,13 +7315,13 @@ void App::Impl::update(float dt) {
                     hudNotice = "Volume " + std::to_string(volume);
                     hudNoticeTimer = 1.5f;
                 }
-                if (pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && skipIntro.visible()) {
+                if (lb && skipIntro.visible()) {
                     player.seekAbsolute(skipIntro.skip(pos, dur));
                     resetAnimeStall();
                     hudNotice = "Skipped intro";
                     hudNoticeTimer = 2.0f;
                 }
-                if (pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) && hasNext) {
+                if (rb && hasNext) {
                     goToNextEpisode();
                     break;
                 }
