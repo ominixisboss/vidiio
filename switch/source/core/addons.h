@@ -43,6 +43,11 @@ bool saveAddonListFile(const std::string& path, const std::string& body);
 // Parse one manifest.json body. Returns false when id/name are missing or JSON is invalid.
 bool parseManifest(const std::string& json, const std::string& manifestUrl, AddonManifest& out);
 
+// Drop "OUTDATED" banners and "Get the new addon here: ..." lines from an add-on
+// description. When nothing else is left, a clean One Pace description is used; empty
+// input stays empty. Any other text is kept as it is.
+std::string cleanAddonDescription(const std::string& raw);
+
 // Fetch manifests for urls concurrently (one thread per URL); addons that fail are left out.
 std::vector<AddonManifest> loadAddonManifests(HttpClient& http,
                                               const std::vector<std::string>& urls,

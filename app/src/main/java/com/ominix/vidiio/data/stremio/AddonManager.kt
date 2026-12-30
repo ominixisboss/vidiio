@@ -2,6 +2,7 @@ package com.ominix.vidiio.data.stremio
 
 import android.util.Log
 import com.ominix.vidiio.data.api.StremioService
+import com.ominix.vidiio.data.model.stremio.Catalog
 import com.ominix.vidiio.data.model.stremio.Manifest
 import com.ominix.vidiio.data.model.stremio.StremioMeta
 import com.ominix.vidiio.data.model.stremio.StremioMetaDetail
@@ -46,11 +47,24 @@ class AddonManager(
     /** User-added addons plus addons bundled permanently with the app. */
     private suspend fun allAddonUrls(): List<String> {
         val user = settingsRepository.stremioAddonsFlow.first()
-        return (BUILTIN_ADDON_URLS + user).distinct()
+        // One Pace: always keep both canonical One Pace manifest URLs. A saved or user-added
+        // list can hold a stale One Pace URL or miss one, which leaves One Pace with no sources.
+        return ensureOnePaceManifestUrls(BUILTIN_ADDON_URLS + user).distinct()
             .sortedByDescending { it.contains("torrentio") }
     }
 
-    suspend fun getInstalledAddons(): List<InstalledAddon> = loadAddons(allAddonUrls(), MANIFEST_TIMEOUT_MS)
+    suspend fun getInstalledAddons(): List<InstalledAddon> {
+        val urls = allAddonUrls()
+        val loaded = loadAddons(urls, MANIFEST_TIMEOUT_MS)
+        if (loaded.size == urls.size) return loaded
+        // One Pace: a One Pace manifest that fails to load keeps its addon in the list with a
+        // fallback manifest, so its catalogues, meta and streams are still requested at its
+        // canonical URL. A fresh manifest replaces the fallback at the next refresh or start.
+        val byUrl = loaded.associateBy { it.url }
+        return urls.mapNotNull { url ->
+            byUrl[url] ?: if (isOnePaceAddonUrl(url)) InstalledAddon(url, onePaceFallbackManifest(url)) else null
+        }
+    }
 
     /** Installed addons that offer streams (bundled and user-added), for the source selector. */
     suspend fun getStreamAddons(): List<InstalledAddon> =
@@ -102,7 +116,54 @@ class AddonManager(
             url.contains("onepace.e6ip.com", ignoreCase = true) -> "One Pace Source Two (Fan Made)"
             else -> return manifest
         }
-        return manifest.copy(name = label)
+        // The older Source One manifest says OUTDATED in its name and description; show
+        // the clean One Pace description instead.
+        val raw = manifest.description.orEmpty()
+        val lower = raw.lowercase()
+        val description = if (lower.contains("outdated") || lower.contains("get the new addon") ||
+            lower.contains("onepace.e6ip.com")
+        ) "One Piece without the filler, cut to follow the manga." else manifest.description
+        return manifest.copy(name = label, description = description)
+    }
+
+    /**
+     * Fetches a manifest from the network even when the cache has one, and replaces the cache
+     * entry. When the request fails the cached manifest is kept (or null when none is cached).
+     */
+    private suspend fun refreshManifest(url: String, timeoutMs: Long): Manifest? {
+        val fresh = try {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stremioService.getManifest(url) }
+                ?.let { labeledManifest(url, it) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("AddonManager", "Error refreshing manifest from $url", e)
+            null
+        }
+        return synchronized(manifestLock) {
+            if (fresh != null) manifestCache[url] = fresh
+            fresh ?: manifestCache[url]
+        }
+    }
+
+    /**
+     * The two bundled One Pace add-ons with manifests refreshed from their canonical URLs.
+     * Falls back to the cached manifest, then to a fallback manifest, so a failed refresh
+     * still lets the One Pace requests through.
+     */
+    private suspend fun onePaceAddons(): List<InstalledAddon> = coroutineScope {
+        ONE_PACE_MANIFEST_URLS.map { url ->
+            async {
+                InstalledAddon(url, refreshManifest(url, ONE_PACE_MANIFEST_TIMEOUT_MS) ?: onePaceFallbackManifest(url))
+            }
+        }.awaitAll()
+    }
+
+    /** [installed] with both One Pace add-ons refreshed from their canonical manifest URLs. */
+    private suspend fun withFreshOnePace(installed: List<InstalledAddon>): List<InstalledAddon> {
+        val refreshed = onePaceAddons()
+        val freshByUrl = refreshed.associateBy { it.url }
+        return installed.map { addon -> freshByUrl[addon.url] ?: addon } +
+            refreshed.filter { fresh -> installed.none { it.url == fresh.url } }
     }
 
     /** Row title of a catalogue: the labelled addon name for One Pace, else the catalogue name. */
@@ -110,9 +171,14 @@ class AddonManager(
         if (addon.url.contains("onepace", ignoreCase = true)) addon.manifest.name
         else catalog.name?.takeIf { it.isNotBlank() } ?: addon.manifest.name
 
-    suspend fun getStreamSources(type: String, id: String): List<StreamSource> = coroutineScope {
+    suspend fun getStreamSources(type: String, id: String, refreshOnePace: Boolean = false): List<StreamSource> = coroutineScope {
         val disabledSources = settingsRepository.sourcesFlow.first()
-        val streamAddons = getInstalledAddons().filter { addon ->
+        // One Pace episodes refresh both One Pace manifests from their canonical URLs on every
+        // request (cached or fallback manifest when a refresh fails), so a stale or missing
+        // manifest never leaves One Pace with no sources. A disabled addon stays off.
+        val installed = getInstalledAddons()
+        val addons = if (refreshOnePace) withFreshOnePace(installed) else installed
+        val streamAddons = addons.filter { addon ->
             addon.manifest.hasResource("stream") && !disabledSources.contains("disabled_${addon.url}")
         }
         streamAddons.map { addon ->
@@ -196,7 +262,11 @@ class AddonManager(
 
     /** Full metadata (with episode list) for one item from whichever addon serves it. */
     suspend fun getMeta(type: String, id: String): StremioMetaDetail? = coroutineScope {
-        val metaAddons = getInstalledAddons().filter { it.manifest.hasResource("meta") }
+        // One Pace details: refresh both One Pace manifests so the meta request uses the current
+        // One Pace add-ons (cached or fallback manifest when a refresh fails).
+        val installed = getInstalledAddons()
+        val addons = if (isOnePaceMetaId(id)) withFreshOnePace(installed) else installed
+        val metaAddons = addons.filter { it.manifest.hasResource("meta") }
         metaAddons.map { addon ->
             async {
                 try {
@@ -380,7 +450,8 @@ class AddonManager(
 
     /** Catalogs from the bundled anime addons only (shown inside the Anime area of Home). */
     suspend fun getAnimeCatalogs(): List<Pair<String, List<StremioMeta>>> = coroutineScope {
-        getInstalledAddons()
+        // One Pace shelves: refresh both One Pace manifests from their canonical URLs first.
+        withFreshOnePace(getInstalledAddons())
             .filter { (it.url.contains("onepace", ignoreCase = true) || it.manifest.name.contains("one pace", ignoreCase = true) || it.manifest.types.orEmpty().any { t -> t.lowercase() == "anime" }) && !it.manifest.catalogs.isNullOrEmpty() }
             .flatMap { addon ->
                 addon.manifest.catalogs!!.filter { c -> c.type.lowercase() == "anime" || addon.url.contains("onepace", ignoreCase = true) || addon.manifest.name.contains("one pace", ignoreCase = true) }.map { catalog ->
@@ -557,6 +628,8 @@ class AddonManager(
         private const val STREAM_TIMEOUT_MS = 15_000L
         /** Longest wait for one addon's stream list; slower addons are skipped for this scrape. */
         private const val ADDON_STREAM_TIMEOUT_MS = 15_000L
+        /** Longest wait for a One Pace manifest refresh; the cached or a fallback manifest covers a failure. */
+        private const val ONE_PACE_MANIFEST_TIMEOUT_MS = 8_000L
 
         /** Permanently bundled addons the user can't remove. */
         val BUILTIN_ADDON_URLS = listOf(
@@ -568,8 +641,8 @@ class AddonManager(
             "https://comet.elfhosted.com/manifest.json",
             "https://mediafusion.elfhosted.com/manifest.json",
             // One Pace: source one is the official addon, source two is the fan-made P2P addon.
-            "https://fedew04.github.io/OnePaceStremio/manifest.json",
-            "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
+            ONE_PACE_MANIFEST_URLS[0],
+            ONE_PACE_MANIFEST_URLS[1],
             "https://addon.notorrent2.workers.dev/manifest.json",
             "https://opensubtitles-v3.strem.io/manifest.json",
             "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOnRydWV9/manifest.json",
@@ -581,5 +654,81 @@ class AddonManager(
         )
     }
 }
+
+/** Canonical manifest URLs of the two bundled One Pace add-ons: Source One first, Source Two second. */
+internal val ONE_PACE_MANIFEST_URLS = listOf(
+    "https://fedew04.github.io/OnePaceStremio/manifest.json",
+    "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json",
+)
+
+/** True for a manifest URL of either bundled One Pace add-on (current or stale). */
+internal fun isOnePaceAddonUrl(url: String): Boolean =
+    url.contains("onepacestremio", ignoreCase = true) || url.contains("onepace.e6ip.com", ignoreCase = true)
+
+/**
+ * Keeps both canonical One Pace manifest URLs in an add-on list: a stale One Pace URL is
+ * replaced by the canonical URL, extra copies are dropped and missing ones are added at the
+ * end. Other URLs keep their order.
+ */
+internal fun ensureOnePaceManifestUrls(urls: List<String>): List<String> {
+    val result = urls.toMutableList()
+    ONE_PACE_MANIFEST_URLS.forEachIndexed { index, canonical ->
+        val needle = if (index == 0) "onepacestremio" else "onepace.e6ip.com"
+        var replaced = false
+        var i = 0
+        while (i < result.size) {
+            if (!result[i].contains(needle, ignoreCase = true)) {
+                i++
+                continue
+            }
+            if (!replaced) {
+                if (result[i] != canonical) result[i] = canonical
+                replaced = true
+                i++
+            } else {
+                result.removeAt(i)
+            }
+        }
+        if (!replaced) result.add(canonical)
+    }
+    return result
+}
+
+/** True for a One Pace meta id (the bundled One Pace add-ons key every title on "pp_", e.g. "pp_onepace"). */
+internal fun isOnePaceMetaId(id: String): Boolean = id.startsWith("pp_", ignoreCase = true)
+
+/** Minimal manifest for a bundled One Pace add-on, used when its manifest cannot be loaded or refreshed. */
+internal fun onePaceFallbackManifest(url: String): Manifest =
+    if (url.contains("onepace.e6ip.com", ignoreCase = true)) {
+        Manifest(
+            id = "org.onepace.rdbridge",
+            name = "One Pace Source Two (Fan Made)",
+            description = "One Piece without the filler, cut to follow the manga.",
+            version = "2.5.0",
+            types = listOf("series", "movie", "anime"),
+            resources = listOf(
+                "catalog", "stream", "subtitles",
+                mapOf(
+                    "name" to "meta",
+                    "types" to listOf("series", "movie", "anime"),
+                    "idPrefixes" to listOf("pp", "onepace", "MUHN", "ONIG"),
+                ),
+            ),
+            catalogs = listOf(Catalog(type = "anime", id = "seriesCatalog", name = "One Pace Addon")),
+        )
+    } else {
+        Manifest(
+            id = "com.onepace.fedew",
+            name = "One Pace Source One (Official)",
+            description = "One Piece without the filler, cut to follow the manga.",
+            version = "3.0.0",
+            types = listOf("series"),
+            resources = listOf(
+                "catalog", "stream",
+                mapOf("name" to "meta", "types" to listOf("series"), "idPrefixes" to listOf("pp")),
+            ),
+            catalogs = listOf(Catalog(type = "series", id = "seriesCatalog", name = "One Pace")),
+        )
+    }
 
 private const val TAG = "AddonManager"

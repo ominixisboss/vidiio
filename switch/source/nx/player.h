@@ -65,6 +65,10 @@ public:
     };
     // Audio tracks of the loaded stream, in mpv order. Empty before a file is loaded.
     std::vector<AudioTrackInfo> audioTracks() const;
+    // Select an audio track by its mpv track id. id < 0 returns to automatic selection
+    // (mpv picks from alang, so the app's audio mode decides). A manual pick applies to
+    // the current stream only: the next load() resets it to automatic.
+    bool selectAudio(int id);
 
     // Vidiio Anime: Subbed = Japanese audio first with English subtitles picked as usual;
     // Dubbed = English audio first with no subtitle picked on load; Both = Japanese audio

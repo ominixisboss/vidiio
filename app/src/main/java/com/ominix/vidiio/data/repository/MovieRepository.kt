@@ -15,6 +15,7 @@ import com.ominix.vidiio.data.model.tmdb.TMDBSeason
 import com.ominix.vidiio.data.model.tmdb.TMDBEpisode
 import com.ominix.vidiio.data.scraper.Scraper
 import com.ominix.vidiio.data.stremio.AddonManager
+import com.ominix.vidiio.data.stremio.isOnePaceMetaId
 import com.ominix.vidiio.data.stremio.toStreamSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -43,6 +44,32 @@ internal fun cleanAddonTitle(raw: String): String {
         }
     }
     return title.ifBlank { raw }
+}
+
+/** Clean One Pace description used when an add-on sends only an outdated notice. */
+private const val ONE_PACE_DESCRIPTION = "One Piece without the filler, cut to follow the manga."
+
+/**
+ * Drops "OUTDATED" notices and "Get the new addon here: ..." lines from a One Pace
+ * description (the older Source One add-on sends only that), and uses a clean One Pace
+ * blurb when nothing else is left. Blank input stays null.
+ */
+internal fun cleanOnePaceDescription(raw: String?): String? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val lower = text.lowercase()
+    val notice = lower.contains("outdated") || lower.contains("get the new addon") ||
+        lower.contains("onepace.e6ip.com")
+    if (!notice) return text
+    val kept = text.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .filter { line ->
+            val l = line.lowercase()
+            !l.contains("outdated") && !l.contains("get the new addon") && !l.contains("onepace.e6ip.com")
+        }
+        .joinToString("\n")
+    return kept.ifBlank { ONE_PACE_DESCRIPTION }
 }
 
 class MovieRepository(
@@ -429,7 +456,9 @@ class MovieRepository(
                     title = cleanAddonTitle(meta.name),
                     posterUrl = meta.poster ?: movie.posterUrl,
                     backdropUrl = meta.background ?: movie.backdropUrl,
-                    synopsis = meta.description ?: movie.synopsis,
+                    synopsis = if (isOnePaceMetaId(movie.id))
+                        cleanOnePaceDescription(meta.description) ?: movie.synopsis
+                    else meta.description ?: movie.synopsis,
                     seasons = seasons
                 )
             } catch (e: Exception) {
@@ -540,6 +569,10 @@ class MovieRepository(
                         movie.type == MovieType.TV_SHOW && episode != null -> episode.id
                         else -> movie.id
                     }
+                    // One Pace titles have "pp_..." meta ids: their stream request refreshes both
+                    // bundled One Pace manifests first, so a stale or missing manifest does not
+                    // leave One Pace with no sources.
+                    val onePace = movie.source == "stremio" && isOnePaceMetaId(movie.id)
                     // IMDb-keyed id for the big torrent addons (Torrentio, KnightCrawler, etc).
                     val imdbStremioId: String? = imdbId?.takeIf { it.startsWith("tt") }?.let { tt ->
                         if (movie.type == MovieType.TV_SHOW && episode != null)
@@ -555,7 +588,7 @@ class MovieRepository(
 
                     listOfNotNull(nativeId, imdbStremioId, tmdbStremioId).distinct().forEach { sid ->
                         withTimeoutOrNull(SCRAPER_TIMEOUT_MS) {
-                            addonManager.getStreamSources(stremioType, sid).forEach { source ->
+                            addonManager.getStreamSources(stremioType, sid, refreshOnePace = onePace && sid == nativeId).forEach { source ->
                                 // Addon streams are "stremio" sources: AddonManager switches them off per
                                 // addon (disabled_<url>), and the player expects this id for its
                                 // sign-in-clip fallback. The two bundled addons with their own
@@ -602,7 +635,7 @@ class MovieRepository(
             title = name,
             posterUrl = poster ?: "",
             backdropUrl = background,
-            synopsis = description,
+            synopsis = if (isOnePaceMetaId(id)) cleanOnePaceDescription(description) else description,
             year = releaseInfo?.take(4)?.toIntOrNull(),
             rating = imdbRating?.toDoubleOrNull(),
             type = forceType ?: if (type == "movie") MovieType.MOVIE else MovieType.TV_SHOW,

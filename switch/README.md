@@ -62,10 +62,11 @@ What it does:
   the episodes of the opened season. The episode count on the tab is the total for all
   seasons. Airing titles with no episode count yet list the episodes that have aired.
 - **One Pace**: its own section as the first Anime tab. It loads the catalogues of the two
-  bundled One Pace addons, Source One (Outdated) and Source Two (P2P): One Pace (both
-  sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Source One's
-  manifest marks it outdated and points to onepace.e6ip.com (Source Two, the current One
-  Pace P2P add-on). Each title opens
+  bundled One Pace addons, Source One and Source Two (P2P): One Pace (both
+  sources), Muhn Pace, Onigashima Paced, and Shaved Egghead & Kuma Cut. Source One is the
+  older fedew04 add-on, whose manifest points to onepace.e6ip.com (Source Two, the current
+  One Pace P2P add-on). Any "OUTDATED" text in its name or description is cleaned away,
+  so titles show "One Pace" and the clean One Pace description. Each title opens
   the normal Details page with the addon's own meta: every One Piece arc is a season
   (Romance Dawn, Orange Town, ... with the Specials first), the synopsis and poster come
   from the addon, and the episode rows show the arc-local episode number (E01, E02, ...).
@@ -92,7 +93,7 @@ What it does:
   (AniList) at the same time. Filter chips: All, Movies, TV Shows, Anime (Left / Right).
 - **Find streams** from the same Stremio addons the Android app bundles, including the
   HDHub direct-stream addon (PixelDrain/R2 links), plus the bundled FreeClaw and Moviezz
-  addons and the two One Pace addons (Source One (Outdated) and Source Two (P2P)).
+  addons and the two One Pace addons (Source One and Source Two (P2P)).
   Every addon is asked at the same time and its links join the Sources list as soon as it
   answers, so slow addons (PenguPlay, FreeClaw, Moviezz) no longer hold up the list.
 - **Check every source** before you pick it: each direct link is probed for a media
@@ -183,7 +184,7 @@ What it does:
   background while you browse, survive restarts, and resume from the partial file. HLS
   (`.m3u8`) streams and torrents cannot be downloaded.
 - **Torrents**: magnet links from Torrentio (and other addons, including the two bundled
-  One Pace addons: Source One (Outdated) and Source Two (P2P)) stream inside the NRO.
+  One Pace addons: Source One and Source Two (P2P)) stream inside the NRO.
   The magnet keeps the addon's own trackers as well as the public ones.
   The torrent engine connects to UDP (BEP 15) and HTTP(S) trackers (MSE/PE protocol
   encryption with plaintext fallback, BEP 9 metadata) and runs them on separate parallel
@@ -220,6 +221,17 @@ What it does:
   Press **X** in the player to open the subtitle list and choose Off, an embedded track of
   the stream, or any track found by the addons. When no track can be listed, the notice
   says whether the addons are still searching, did not answer, or really found nothing.
+- **Audio in the player**: press **ZL** (or tap **Audio** in the top bar) to open the audio
+  track picker for the current stream. The first row is **Auto** (the app's Audio setting
+  chooses: English first in Vidiio; Subbed, Dubbed or Both in Vidiio Anime). The other rows
+  list the stream's audio tracks with their language and track title (for example
+  `Japanese` or `English · 5.1`); the track that is playing has a `*` mark. **Up / Down**
+  moves through the list, **A** selects a track, **B** or **X** closes the picker, and **ZL**
+  switches from the subtitle picker to the audio picker (and closes the audio picker again).
+  A pick applies to the current
+  stream only: the next stream starts from Auto again. The log shows `play: audio menu: N
+  tracks: ...` when the picker opens and `play: audio pick: <track> (mpv track <id>,
+  lang=<code>)` when a track is chosen.
 - **Up Next** and **Skip Intro** for series, as in the Android player: the next episode
   plays automatically at the end of an episode, with a 10 second "Up Next" card, and a
   "Skip Intro" button (+85 s) appears near the start of an episode.
@@ -408,10 +420,10 @@ Run `vidiio-anime.nro` and read `sdmc:/switch/vidiio/vidiio-anime.log`. Each lin
    https://...` appears when a link on the Official links tab opens. A title with no match
    shows "No stream match..." and keeps the official links.
 6. **One Pace playback**: open a One Pace title, pick an arc and play an episode. Log:
-   `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One
-   (Outdated), One Pace Source Two (P2P)`, then `onepace: manifests: 2 of 2 refreshed
+   `sources: request: series pp_... "..." | enabled addons (2): One Pace Source One,
+   One Pace Source Two (P2P)`, then `onepace: manifests: 2 of 2 refreshed
    for RO_1 (2 asked)`, `addons: streams from One Pace Source
-   One (Outdated): N in X ms`, `sources: page 1 checked: N sources, M working` and
+   One: N in X ms`, `sources: page 1 checked: N sources, M working` and
    `play: start: ... | addon=... | quality=...`. With Best stream on, auto-play picks the
    One Pace torrent: `play: auto best: trying torrent ... | audio=Subbed` (or
    `| audio=Both` when Best dubbed is on, because One Pace has no English dub) and

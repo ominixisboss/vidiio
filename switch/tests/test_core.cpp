@@ -182,8 +182,9 @@ static void testBuiltinUrls() {
 
     // The two One Pace addons carry separate labels, whatever their manifest says.
     AddonManifest m;
-    CHECK(parseManifest(R"({"id": "com.onepace.fedew", "name": "!!! OUTDATED !!! One Pace Addon"})", onepaceOneUrl, m));
-    CHECK_EQ_STR(m.name, "One Pace Source One (Outdated)");
+    CHECK(parseManifest(R"({"id": "com.onepace.fedew", "name": "!!! OUTDATED !!! One Pace Addon", "description": "!!!!!! OUTDATED !!!!!! Get the new addon here: https://onepace.e6ip.com/"})", onepaceOneUrl, m));
+    CHECK_EQ_STR(m.name, "One Pace Source One");
+    CHECK_EQ_STR(m.description, "One Piece without the filler, cut to follow the manga.");
     CHECK(parseManifest(R"({"id": "org.onepace.rdbridge", "name": "One Pace Addon | P2P"})",
                         "https://onepace.e6ip.com/eyJkZWJyaWRTZXJ2aWNlcyI6W3sic2VydmljZSI6InAycCJ9XX0=/manifest.json", m));
     CHECK_EQ_STR(m.name, "One Pace Source Two (P2P)");
@@ -392,6 +393,12 @@ static void testOnePace() {
     CHECK_EQ_STR(cleanAddonTitle("outdated - one pace"), "one pace");
     CHECK_EQ_STR(cleanAddonTitle("  One Pace  "), "One Pace");
     CHECK_EQ_STR(cleanAddonTitle("OUTDATED -"), "OUTDATED -");
+    CHECK_EQ_STR(cleanAddonDescription(""), "");
+    CHECK_EQ_STR(cleanAddonDescription("Fan edit"), "Fan edit");
+    CHECK_EQ_STR(cleanAddonDescription("!! OUTDATED !! Get the new addon here: https://onepace.e6ip.com/"),
+                 "One Piece without the filler, cut to follow the manga.");
+    CHECK_EQ_STR(cleanAddonDescription("Fan edit\n!!!!!! OUTDATED !!!!!! Get the new addon here: https://onepace.e6ip.com/"),
+                 "Fan edit");
     CHECK(isOnePaceId("pp_onepace"));
     CHECK(isOnePaceId("pp_onepacee"));
     CHECK(!isOnePaceId("tt1234567"));
@@ -402,7 +409,7 @@ static void testOnePace() {
     const std::vector<OnePaceSource> sources = onePaceSources();
     CHECK_EQ_INT(sources.size(), 2);
     if (sources.size() == 2) {
-        CHECK_EQ_STR(sources[0].label, "One Pace Source One (Outdated)");
+        CHECK_EQ_STR(sources[0].label, "One Pace Source One");
         CHECK_EQ_STR(sources[1].label, "One Pace Source Two (P2P)");
         CHECK_EQ_STR(sources[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
         CHECK_EQ_STR(sources[1].baseUrl,
@@ -422,9 +429,9 @@ static void testOnePace() {
     if (!one.empty()) {
         CHECK_EQ_STR(one[0].item.id, "pp_onepace");
         CHECK_EQ_STR(one[0].item.type, "series");
-        CHECK_EQ_STR(one[0].item.name, "One Pace - Source One (Outdated)");
+        CHECK_EQ_STR(one[0].item.name, "One Pace - Source One");
         CHECK_EQ_STR(one[0].item.poster, "https://img/one.jpg");
-        CHECK_EQ_STR(one[0].addonName, "One Pace Source One (Outdated)");
+        CHECK_EQ_STR(one[0].addonName, "One Pace Source One");
         CHECK_EQ_STR(one[0].baseUrl, "https://fedew04.github.io/OnePaceStremio/");
     }
     const std::string catTwo = R"({"metas":[
@@ -463,6 +470,7 @@ static void testOnePace() {
     CHECK(parseOnePaceMeta(metaOne, m1));
     CHECK_EQ_STR(m1.name, "One Pace");
     CHECK_EQ_STR(m1.poster, "https://img/one.jpg");
+    CHECK_EQ_STR(m1.description, "Fan edit");
     CHECK_EQ_INT(m1.episodes.size(), 3);
     if (m1.episodes.size() == 3) {
         CHECK_EQ_INT(m1.episodes[0].season, 1);
@@ -481,7 +489,7 @@ static void testOnePace() {
     CHECK(onePaceVideoId(m1, 9, 9).empty());
 
     // Source Two meta: named seasons (Specials + arcs) win over the prefix table.
-    const std::string metaTwo = R"({"meta":{"id":"pp_onepacee","name":"One Pace","seasons":[
+    const std::string metaTwo = R"({"meta":{"id":"pp_onepacee","name":"One Pace","description":"!! OUTDATED !! Get the new addon here: https://onepace.e6ip.com/","seasons":[
         {"season":0,"name":"Specials"},{"season":1,"name":"Romance Dawn"}],
         "videos":[
             {"id":"pp_special_fan_1","season":0,"episode":1,"title":"One Piece Fan Letter"},
@@ -489,6 +497,7 @@ static void testOnePace() {
         ]}})";
     OnePaceMeta m2;
     CHECK(parseOnePaceMeta(metaTwo, m2));
+    CHECK_EQ_STR(m2.description, "One Piece without the filler, cut to follow the manga.");
     CHECK_EQ_INT(m2.seasonNames.size(), 2);
     if (m2.seasonNames.size() == 2) {
         CHECK_EQ_STR(m2.seasonNames[0].second, "Specials");

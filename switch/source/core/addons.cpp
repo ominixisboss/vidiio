@@ -450,6 +450,36 @@ bool saveAddonListFile(const std::string& path, const std::string& body) {
     return written == body.size() && closed == 0;
 }
 
+std::string cleanAddonDescription(const std::string& raw) {
+    const std::string text = strutil::trim(raw);
+    if (text.empty()) return std::string();
+    const std::string lower = strutil::toLower(text);
+    const bool notice = lower.find("outdated") != std::string::npos ||
+                        lower.find("get the new addon") != std::string::npos ||
+                        lower.find("onepace.e6ip.com") != std::string::npos;
+    if (!notice) return text;
+    // Keep the lines that are not part of the outdated notice; when the notice was the
+    // whole description, show the clean One Pace blurb instead.
+    std::string out;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find('\n', start);
+        const size_t count = end == std::string::npos ? std::string::npos : end - start;
+        const std::string line = strutil::trim(text.substr(start, count));
+        const std::string lineLower = strutil::toLower(line);
+        const bool drop = lineLower.find("outdated") != std::string::npos ||
+                          lineLower.find("get the new addon") != std::string::npos ||
+                          lineLower.find("onepace.e6ip.com") != std::string::npos;
+        if (!line.empty() && !drop) {
+            if (!out.empty()) out += "\n";
+            out += line;
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return out.empty() ? std::string("One Piece without the filler, cut to follow the manga.") : out;
+}
+
 bool parseManifest(const std::string& body, const std::string& manifestUrl, AddonManifest& out) {
     const json root = json::parse(body, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return false;
@@ -463,12 +493,15 @@ bool parseManifest(const std::string& body, const std::string& manifestUrl, Addo
     m.name = name;
     // Bundled One Pace addons get clear labels so the two sources are told apart.
     const std::string lowerUrl = strutil::toLower(manifestUrl);
-    if (strutil::contains(lowerUrl, "onepacestremio")) {
-        m.name = "One Pace Source One (Outdated)";
-    } else if (strutil::contains(lowerUrl, "onepace.e6ip.com")) {
+    const bool onePaceSourceOne = strutil::contains(lowerUrl, "onepacestremio");
+    const bool onePaceSourceTwo = strutil::contains(lowerUrl, "onepace.e6ip.com");
+    if (onePaceSourceOne) {
+        m.name = "One Pace Source One";
+    } else if (onePaceSourceTwo) {
         m.name = "One Pace Source Two (P2P)";
     }
     m.description = strField(root, "description");
+    if (onePaceSourceOne || onePaceSourceTwo) m.description = cleanAddonDescription(m.description);
     m.version = strField(root, "version");
     m.manifestUrl = manifestUrl;
     const size_t slash = manifestUrl.rfind('/');

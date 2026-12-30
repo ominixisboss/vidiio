@@ -156,7 +156,7 @@ std::vector<OnePaceSource> onePaceSources() {
     if (sourceOne.empty()) sourceOne = baseOf(onePaceManifestUrls()[0]);
     if (sourceTwo.empty()) sourceTwo = baseOf(onePaceManifestUrls()[1]);
     return {
-        {"One Pace Source One (Outdated)", "Source One (Outdated)", sourceOne, "series", "seriesCatalog"},
+        {"One Pace Source One", "Source One", sourceOne, "series", "seriesCatalog"},
         {"One Pace Source Two (P2P)", "Source Two (P2P)", sourceTwo, "anime", "seriesCatalog"},
     };
 }
@@ -201,7 +201,7 @@ std::vector<OnePaceTitle> parseOnePaceCatalog(const std::string& body, const One
         t.item.poster = strField(m, "poster");
         t.item.releaseInfo = source.shortLabel;
         t.item.imdbRating = strField(m, "imdbRating");
-        t.item.description = strField(m, "description");
+        t.item.description = cleanAddonDescription(strField(m, "description"));
         t.addonName = source.label;
         t.baseUrl = source.baseUrl;
         out.push_back(std::move(t));
@@ -253,7 +253,7 @@ bool parseOnePaceMeta(const std::string& body, OnePaceMeta& out) {
     if (parsed.id.empty()) return false;
     parsed.name = cleanAddonTitle(strField(meta, "name"));
     parsed.poster = strField(meta, "poster");
-    parsed.description = strField(meta, "description");
+    parsed.description = cleanAddonDescription(strField(meta, "description"));
 
     // Arc names from the add-on ("seasons": [{"season": 1, "name": "Romance Dawn"}]).
     std::vector<std::pair<int, std::string>> names;

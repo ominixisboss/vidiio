@@ -180,6 +180,7 @@ enum TouchAction : int {
     TA_PlayerPlay,
     TA_PlayerBack,
     TA_PlayerSubtitles,
+    TA_PlayerAudio,
     TA_PlayerFiles,
     TA_PlayerLock,
     TA_PlayerBack10,
@@ -188,6 +189,8 @@ enum TouchAction : int {
     TA_PlayerNext,
     TA_SubRow,
     TA_SubClose,
+    TA_AudioRow,
+    TA_AudioClose,
     TA_UpNextPlay,
     TA_UpNextDismiss,
     TA_OpenGuide,
@@ -623,6 +626,21 @@ std::string embeddedSubtitleLabel(const EmbeddedSubtitle& s) {
     return out + " · Embedded";
 }
 
+// "Japanese", "English · 5.1", "Audio 2": one line for the player's audio picker.
+std::string audioTrackLabel(const Player::AudioTrackInfo& t, int index) {
+    std::string out;
+    if (!t.lang.empty()) {
+        const std::string lang = subtitleLanguageName(t.lang);
+        if (lang != "Unknown") out = lang;
+    }
+    if (!t.title.empty()) {
+        if (!out.empty()) out += " · ";
+        out += t.title;
+    }
+    if (out.empty()) out = "Audio " + std::to_string(index + 1);
+    return out;
+}
+
 // Number of addons that fetchSubtitles() asks for subtitles: has the resource and the type.
 int subtitleAddonCount(const std::vector<AddonManifest>& addons, const std::string& type) {
     int n = 0;
@@ -877,7 +895,8 @@ struct App::Impl {
     std::array<bool, 32> prevBtn{};
     SDL_GameController* rawPad = nullptr;  // pad whose raw joystick buttons were last logged
     std::array<bool, 16> prevRawBtn{};
-    bool prevTriggerDown = false;  // ZL/ZR trigger state for edge detection
+    bool prevTriggerDown = false;  // ZR trigger state for edge detection
+    bool prevTriggerLeftDown = false;  // ZL trigger state for edge detection
     int lastDirX = 0;
     int lastDirY = 0;
     float holdY = 0.0f;
@@ -1117,6 +1136,12 @@ struct App::Impl {
     bool subMenuOpen = false;                    // subtitle picker overlay
     int subMenuSel = 0;                          // row: 0 = Off, then embeddedSubs, then subtitleTracks
     int subMenuScroll = 0;
+    // Audio picker overlay (player): row 0 = Auto, then the stream's audio tracks.
+    std::vector<Player::AudioTrackInfo> audioMenuTracks;
+    bool audioMenuOpen = false;
+    int audioMenuSel = 0;
+    int audioMenuScroll = 0;
+    std::string audioLabel;                      // text of the last audio pick for the HUD
     std::shared_ptr<SubtitleDownload> subDownload;  // subtitle file download in flight
     int subtitlePending = -2;                       // track index being downloaded, -2 = none
     int subSlotFlip = 0;                            // alternates a/b so a loaded file is not overwritten
@@ -1229,6 +1254,11 @@ struct App::Impl {
     void markSubtitleChosen();
     void chooseSubtitleRow(int row);
     void openSubtitleMenu();
+    int audioMenuRowCount() const;
+    int audioMenuActiveRow() const;
+    std::string audioMenuRowLabel(int row) const;
+    void chooseAudioRow(int row);
+    void openAudioMenu();
     void syncSourceEpisodes();
     void saveProgressNow(bool fromPlayer);
     void recordPlaybackProgress(double pos, double dur);
@@ -1834,7 +1864,7 @@ void App::Impl::openOnePace(const OnePaceTitle& title, int startArc) {
     matchApplyState.reset();
     detailItem = title.item;
     detailItem.type = "series";
-    // Drop the " - Source One (Outdated)" suffix the catalogue card carries; the details
+    // Drop the " - Source One" / " - Source Two" suffix the catalogue card carries; the details
     // header shows the clean title and the source label sits in the meta line.
     for (const OnePaceSource& s : onePaceSources()) {
         if (s.label != title.addonName) continue;
@@ -3982,8 +4012,9 @@ void App::Impl::handleTap(float tx, float ty) {
                 }
                 return;
             case TA_PlayerToggleHud:
-                if (subMenuOpen) {
+                if (subMenuOpen || audioMenuOpen) {
                     subMenuOpen = false;
+                    audioMenuOpen = false;
                     return;
                 }
                 showHud = !showHud;
@@ -4006,10 +4037,14 @@ void App::Impl::handleTap(float tx, float ty) {
             case TA_PlayerSubtitles:
                 openSubtitleMenu();
                 return;
+            case TA_PlayerAudio:
+                openAudioMenu();
+                return;
             case TA_PlayerLock:
                 playerLocked = true;
                 showHud = false;
                 subMenuOpen = false;
+                audioMenuOpen = false;
                 unlockHold = 0.0f;
                 lockMsgTimer = 3.0f;
                 pendingSwipeX = 0;
@@ -4045,6 +4080,14 @@ void App::Impl::handleTap(float tx, float ty) {
                 return;
             case TA_SubClose:
                 subMenuOpen = false;
+                return;
+            case TA_AudioRow:
+                chooseAudioRow(t.a);
+                hudNotice = "Audio: " + audioLabel;
+                hudNoticeTimer = 3.0f;
+                return;
+            case TA_AudioClose:
+                audioMenuOpen = false;
                 return;
             case TA_UpNextPlay:
                 goToNextEpisode();
@@ -4082,7 +4125,7 @@ void App::Impl::handleTap(float tx, float ty) {
 void App::Impl::applySwipe(int sx, int sy) {
     if (oskOpen) return;
     if (screen == Screen::Player) {
-        if (playerLocked || subMenuOpen || torrentPickOpen) return;
+        if (playerLocked || subMenuOpen || audioMenuOpen || torrentPickOpen) return;
         if (sx != 0) {
             player.seekRelative(sx > 0 ? 10.0 : -10.0);
             resetAnimeStall();
@@ -4350,6 +4393,7 @@ void App::Impl::beginPlay(const StreamSource& src) {
     audioWarnLogged = false;
     subtitleApplyAttempts = 0;
     subMenuOpen = false;
+    audioMenuOpen = false;
     subDownload.reset();
     subtitlePending = -2;
 
@@ -4743,6 +4787,7 @@ void App::Impl::confirmTorrentFile(int pickIndex) {
         skipIntro.reset();
         eofTimer = 0.0f;
         subMenuOpen = false;
+        audioMenuOpen = false;
         clearStallState();
         player.stop();
         torrentLoaded = false;
@@ -4789,6 +4834,7 @@ void App::Impl::openTorrentPickerInPlayback() {
     torrentPickInPlayback = true;
     torrentPickCurrent = cur;
     subMenuOpen = false;
+    audioMenuOpen = false;
     showHud = true;
     applog::info("torrent", "file picker opened during playback (current file " + std::to_string(cur) + ")");
 }
@@ -4803,6 +4849,7 @@ void App::Impl::cancelTorrentPlayback() {
     playerLocked = false;
     unlockHold = 0.0f;
     subMenuOpen = false;
+    audioMenuOpen = false;
     upNext.stop();
     skipIntro.reset();
     clearStallState();
@@ -4857,6 +4904,7 @@ void App::Impl::beginPlayTorrent(const StreamSource& src) {
     animeAutoAudioChecked = false;
     subtitleApplyAttempts = 0;
     subMenuOpen = false;
+    audioMenuOpen = false;
     subDownload.reset();
     subtitlePending = -2;
     upNext.stop();
@@ -4931,6 +4979,9 @@ void App::Impl::beginPlayLocal(const std::string& path, const std::string& title
     audioWarnLogged = false;
     subtitleApplyAttempts = 0;
     subMenuOpen = false;
+    audioMenuOpen = false;
+    audioMenuTracks.clear();
+    audioLabel.clear();
     subtitleState.reset();
     subtitleTracks.clear();
     subtitleListSynced = false;
@@ -4962,6 +5013,7 @@ void App::Impl::startSubtitles() {
     subtitleIndex = -1;
     subtitleLabel.clear();
     subMenuOpen = false;
+    audioMenuOpen = false;
     subtitleApplyAttempts = 0;
     subDownload.reset();
     subtitlePending = -2;
@@ -5201,6 +5253,7 @@ void App::Impl::chooseSubtitleRow(int row) {
 // when every addon answered and none had a track.
 void App::Impl::openSubtitleMenu() {
     syncEmbeddedSubtitles();
+    audioMenuOpen = false;
     subMenuOpen = true;
     subMenuSel = activeSubtitleRow();
     subMenuScroll = std::max(0, subMenuSel - 7);
@@ -5232,6 +5285,71 @@ void App::Impl::openSubtitleMenu() {
         hudNotice = "No subtitles found for this stream";
         hudNoticeTimer = 3.0f;
     }
+}
+
+int App::Impl::audioMenuRowCount() const {
+    return 1 + static_cast<int>(audioMenuTracks.size());
+}
+
+int App::Impl::audioMenuActiveRow() const {
+    for (size_t i = 0; i < audioMenuTracks.size(); ++i) {
+        if (audioMenuTracks[i].selected) return 1 + static_cast<int>(i);
+    }
+    return 0;
+}
+
+std::string App::Impl::audioMenuRowLabel(int row) const {
+    if (row <= 0) return "Auto";
+    const int idx = row - 1;
+    if (idx >= 0 && idx < static_cast<int>(audioMenuTracks.size())) {
+        return audioTrackLabel(audioMenuTracks[static_cast<size_t>(idx)], idx);
+    }
+    return "Audio";
+}
+
+// Pick an audio track from the player menu: row 0 is Auto (the app's audio mode chooses
+// with alang); row 1..N selects that mpv track. The change applies to the current stream
+// only; the next stream starts from Auto again (Player::load resets aid).
+void App::Impl::chooseAudioRow(int row) {
+    audioMenuOpen = false;
+    if (row <= 0) {
+        const bool ok = player.selectAudio(-1);
+        audioLabel = ok ? std::string("Auto") : std::string("Unavailable");
+        applog::info("play", std::string("audio pick: ") + (ok ? "Auto" : "Auto failed"));
+        return;
+    }
+    const int idx = row - 1;
+    if (idx < 0 || idx >= static_cast<int>(audioMenuTracks.size())) return;
+    const Player::AudioTrackInfo t = audioMenuTracks[static_cast<size_t>(idx)];
+    audioLabel = audioTrackLabel(t, idx);
+    const bool ok = player.selectAudio(t.id);
+    if (!ok) audioLabel = "Unavailable";
+    applog::info("play", "audio pick: " + audioLabel + " (mpv track " + std::to_string(t.id) +
+                           ", lang=" + (t.lang.empty() ? std::string("und") : t.lang) + ")" +
+                           (ok ? std::string() : std::string(" failed")));
+}
+
+// Open the audio picker on the audio tracks of the loaded stream. The track that is
+// playing is marked in the list.
+void App::Impl::openAudioMenu() {
+    audioMenuTracks = player.audioTracks();
+    if (audioMenuTracks.empty()) {
+        hudNotice = player.isFileLoaded() ? "No audio tracks found" : "Audio tracks are not ready yet";
+        hudNoticeTimer = 2.5f;
+        return;
+    }
+    subMenuOpen = false;
+    audioMenuOpen = true;
+    audioMenuSel = audioMenuActiveRow();
+    audioMenuScroll = std::max(0, audioMenuSel - 7);
+    showHud = true;
+    std::string tracks;
+    for (size_t i = 0; i < audioMenuTracks.size(); ++i) {
+        if (!tracks.empty()) tracks += " | ";
+        tracks += audioTrackLabel(audioMenuTracks[i], static_cast<int>(i));
+        if (audioMenuTracks[i].selected) tracks += " (playing)";
+    }
+    applog::info("play", "audio menu: " + std::to_string(audioMenuTracks.size()) + " tracks: " + tracks);
 }
 
 void App::Impl::syncSourceEpisodes() {
@@ -5586,10 +5704,12 @@ void App::Impl::update(float dt) {
     const bool plus = pressed(SDL_CONTROLLER_BUTTON_START);
     const bool minus = pressed(SDL_CONTROLLER_BUTTON_BACK);  // physical Minus button
     // ZL/ZR are trigger axes on Switch: read both trigger axes and make one edge per press.
-    const bool triggerDown = pad && (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000 ||
-                                     SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000);
-    const bool zr = triggerDown && !prevTriggerDown;
-    prevTriggerDown = triggerDown;
+    const bool zlDown = pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
+    const bool zrDown = pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+    const bool zl = zlDown && !prevTriggerLeftDown;
+    const bool zr = zrDown && !prevTriggerDown;
+    prevTriggerDown = zrDown;
+    prevTriggerLeftDown = zlDown;
     bool lb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
     bool rb = screen != Screen::Player && pressed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
 
@@ -6789,6 +6909,7 @@ void App::Impl::update(float dt) {
                 playerLocked = true;
                 showHud = false;
                 subMenuOpen = false;
+                audioMenuOpen = false;
                 unlockHold = 0.0f;
                 lockMsgTimer = 3.0f;
                 pendingSwipeX = 0;
@@ -7087,24 +7208,37 @@ void App::Impl::update(float dt) {
                 applog::warn("play", "no audio output: audio device unavailable (applet mode)");
             }
 
-            if (subMenuOpen) {
-                // Subtitle picker: Off, the embedded tracks of the stream, then the addon tracks.
-                const int total = subtitleRowCount();
+            if (subMenuOpen || audioMenuOpen) {
+                // Picker overlay: subtitle rows, or the audio tracks of the loaded stream
+                // with Auto first.
+                const bool audioMenu = audioMenuOpen;
+                const int total = audioMenu ? audioMenuRowCount() : subtitleRowCount();
                 const int visible = std::min(total, 8);
-                if (subMenuSel >= total) subMenuSel = total - 1;
-                if (subMenuSel < 0) subMenuSel = 0;
+                int& sel = audioMenu ? audioMenuSel : subMenuSel;
+                int& scroll = audioMenu ? audioMenuScroll : subMenuScroll;
+                if (sel >= total) sel = total - 1;
+                if (sel < 0) sel = 0;
                 if (stepY != 0) {
-                    subMenuSel = std::max(0, std::min(total - 1, subMenuSel + stepY));
+                    sel = std::max(0, std::min(total - 1, sel + stepY));
                 }
-                if (subMenuSel < subMenuScroll) subMenuScroll = subMenuSel;
-                if (subMenuSel >= subMenuScroll + visible) subMenuScroll = subMenuSel - visible + 1;
-                if (subMenuScroll < 0) subMenuScroll = 0;
-                if (a) {
-                    chooseSubtitleRow(subMenuSel);
-                    hudNotice = "Subtitles: " + subtitleLabel;
+                if (sel < scroll) scroll = sel;
+                if (sel >= scroll + visible) scroll = sel - visible + 1;
+                if (scroll < 0) scroll = 0;
+                if (zl) {
+                    if (audioMenu) audioMenuOpen = false;
+                    else openAudioMenu();
+                } else if (a) {
+                    if (audioMenu) {
+                        chooseAudioRow(sel);
+                        hudNotice = "Audio: " + audioLabel;
+                    } else {
+                        chooseSubtitleRow(sel);
+                        hudNotice = "Subtitles: " + subtitleLabel;
+                    }
                     hudNoticeTimer = 3.0f;
                 } else if (b || x) {
                     subMenuOpen = false;
+                    audioMenuOpen = false;
                 }
             } else {
                 if (a) player.togglePause();
@@ -7125,6 +7259,7 @@ void App::Impl::update(float dt) {
                     break;
                 }
                 if (x) openSubtitleMenu();
+                if (zl) openAudioMenu();
                 if (zr) {
                     openTorrentPickerInPlayback();
                     break;
@@ -9043,7 +9178,7 @@ void App::Impl::renderDetail() {
     }
     std::string meta = isSeries ? "TV Show" : "Movie";
     if (detailOnePace) {
-        // "One Pace · One Pace Source One (Outdated) · 33 arcs · 496 episodes · 4 of 33 arcs finished"
+        // "One Pace · One Pace Source One · 33 arcs · 496 episodes · 4 of 33 arcs finished"
         meta = "One Pace";
         if (!detailOnePaceAddon.empty()) meta += "  ·  " + detailOnePaceAddon;
         if (st) {
@@ -9964,7 +10099,7 @@ void App::Impl::renderPlayer() {
     registerTouch(0, 0, kScreenW, kScreenH, TA_PlayerToggleHud);
     const bool paused = player.isPaused();
     const bool multiFileTorrent = torrentActive && torrentLoaded && torrentHasMultiFiles;
-    if (showHud || paused || subMenuOpen) {
+    if (showHud || paused || subMenuOpen || audioMenuOpen) {
         // Top bar.
         ui.rect(0, 0, kScreenW, 66, {0, 0, 0, 180});
         ui.circle(46, 33, 20, {255, 255, 255, 36});
@@ -9979,9 +10114,14 @@ void App::Impl::renderPlayer() {
         ui.roundRect(ccX, 14, 60, 38, 19, ccOn ? withAlpha(colors::accent, 230) : SDL_Color{255, 255, 255, 36});
         ui.textCenter("CC", ccX + 30, 23, ccOn ? colors::onAccent : colors::text, 17, true);
         registerTouch(ccX, 10, 66, 46, TA_PlayerSubtitles);
+        // Audio button: opens the audio track picker for the loaded stream.
+        const int audioX = ccX - 12 - 76;
+        ui.roundRect(audioX, 14, 76, 38, 19, SDL_Color{255, 255, 255, 36});
+        ui.textCenter("Audio", audioX + 38, 23, colors::text, 17, true);
+        registerTouch(audioX, 10, 82, 46, TA_PlayerAudio);
         if (multiFileTorrent) {
             // Files button: opens the torrent file picker without leaving the player.
-            const int fx = ccX - 12 - 86;
+            const int fx = audioX - 12 - 86;
             ui.roundRect(fx, 14, 86, 38, 19, SDL_Color{255, 255, 255, 36});
             ui.textCenter("Files", fx + 43, 23, colors::text, 17, true);
             registerTouch(fx, 10, 92, 46, TA_PlayerFiles);
@@ -10044,8 +10184,8 @@ void App::Impl::renderPlayer() {
         ui.circle(centers[5], cy + 6, 3, {30, 30, 32, 255});
         registerTouch(centers[5] - 32, cy - 32, 64, 64, TA_PlayerLock);
 
-        ui.textCenter(multiFileTorrent ? "A Pause   B Stop   X Subtitles   Y HUD   ZR Files   LB Skip Intro   RB Next   Minus Lock"
-                                       : "A Pause   B Stop   X Subtitles   Y HUD   LB Skip Intro   RB Next   Minus Lock",
+        ui.textCenter(multiFileTorrent ? "A Pause   B Stop   X Subtitles   ZL Audio   Y HUD   ZR Files   LB Skip Intro   RB Next   Minus Lock"
+                                       : "A Pause   B Stop   X Subtitles   ZL Audio   Y HUD   LB Skip Intro   RB Next   Minus Lock",
                       kScreenW / 2, 690, SDL_Color{170, 170, 170, 255}, 13);
     }
 
@@ -10127,34 +10267,37 @@ void App::Impl::renderPlayer() {
         }
     }
 
-    if (subMenuOpen) {
-        const int total = subtitleRowCount();
+    if (subMenuOpen || audioMenuOpen) {
+        const bool audioMenu = audioMenuOpen;
+        const int total = audioMenu ? audioMenuRowCount() : subtitleRowCount();
         const int visible = std::min(total, 8);
         const int pw = 560, rowH = 38, headH = 46, footH = 30;
         const int ph = headH + visible * rowH + footH;
         const int px0 = kScreenW - pw - 28, py0 = 78;
-        const int scroll = std::max(0, std::min(subMenuScroll, std::max(0, total - visible)));
+        const int sel = audioMenu ? audioMenuSel : subMenuSel;
+        const int scroll = std::max(0, std::min(audioMenu ? audioMenuScroll : subMenuScroll,
+                                                std::max(0, total - visible)));
         ui.roundRect(px0, py0, pw, ph, 14, {16, 18, 24, 245});
         ui.rect(px0, py0, pw, 4, colors::accent);
-        ui.text("Subtitles", px0 + 20, py0 + 12, colors::text, 22, true);
+        ui.text(audioMenu ? "Audio" : "Subtitles", px0 + 20, py0 + 12, colors::text, 22, true);
         ui.textRight("Close", px0 + pw - 20, py0 + 16, colors::textDim, 16);
-        registerTouch(px0 + pw - 84, py0 + 6, 70, 34, TA_SubClose);
-        const int activeRow = activeSubtitleRow();
+        registerTouch(px0 + pw - 84, py0 + 6, 70, 34, audioMenu ? TA_AudioClose : TA_SubClose);
+        const int activeRow = audioMenu ? audioMenuActiveRow() : activeSubtitleRow();
         for (int r = 0; r < visible; ++r) {
             const int i = scroll + r;
             if (i >= total) break;
             const int ry = py0 + headH + r * rowH;
-            const bool rowSelected = (i == subMenuSel);
+            const bool rowSelected = (i == sel);
             if (rowSelected) ui.roundRect(px0 + 8, ry, pw - 16, rowH - 4, 8, colors::panelHi);
-            std::string label = subtitleRowLabel(i);
+            std::string label = audioMenu ? audioMenuRowLabel(i) : subtitleRowLabel(i);
             if (i > 0 && i == activeRow) label = "* " + label;
             ui.text(fit(label, pw - 44, 18, rowSelected), px0 + 22, ry + 6,
                     rowSelected ? colors::text : colors::textDim, 18, rowSelected);
-            registerTouch(px0 + 8, ry, pw - 16, rowH - 4, TA_SubRow, i);
+            registerTouch(px0 + 8, ry, pw - 16, rowH - 4, audioMenu ? TA_AudioRow : TA_SubRow, i);
         }
         const int footY = py0 + headH + visible * rowH + 4;
-        ui.text("A Select", px0 + 20, footY, colors::textDim, 15);
-        ui.textRight(std::to_string(subMenuSel + 1) + " / " + std::to_string(total), px0 + pw - 20, footY,
+        ui.text(audioMenu ? "A Select   ZL Close" : "A Select   ZL Audio", px0 + 20, footY, colors::textDim, 15);
+        ui.textRight(std::to_string(sel + 1) + " / " + std::to_string(total), px0 + pw - 20, footY,
                      colors::textDim, 15);
     }
 }

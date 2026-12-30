@@ -550,6 +550,9 @@ bool Player::load(const std::string& url, const std::vector<Header>& headers, do
 
     applog::info("player", "load: " + url + " | headers: " +
                                (headerNames.empty() ? std::string("none") : headerNames));
+    // A manual audio pick belongs to the stream it was picked in: each new load starts
+    // from automatic selection (alang, set by the app's audio mode) again.
+    mpv_set_property_string(impl->mpv, "aid", "auto");
     applyAnimeLanguage(impl);
     const char* cmd[] = {"loadfile", url.c_str(), "replace", nullptr};
     const int rc = mpv_command(impl->mpv, cmd);
@@ -940,6 +943,21 @@ std::vector<Player::AudioTrackInfo> Player::audioTracks() const {
     }
     mpv_free_node_contents(&node);
     return out;
+}
+
+bool Player::selectAudio(int id) {
+    PlayerImpl* impl = findImpl(this);
+    if (!impl || !impl->mpv) return false;
+    const std::string aid = id < 0 ? std::string("auto") : std::to_string(id);
+    const int rc = mpv_set_property_string(impl->mpv, "aid", aid.c_str());
+    if (rc < 0) {
+        applog::warn("player", "audio track select failed: " + std::string(mpv_error_string(rc)) +
+                                   " (track " + aid + ")");
+        return false;
+    }
+    applog::info("player", id < 0 ? std::string("audio track: auto")
+                                  : "audio track selected: " + aid);
+    return true;
 }
 
 double Player::position() const {

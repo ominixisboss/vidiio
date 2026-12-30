@@ -1,6 +1,6 @@
 // One Pace (the fan edit of One Piece) through the two bundled One Pace Stremio addons:
-// Source One (Outdated, fedew04; its manifest points to onepace.e6ip.com) and Source Two
-// (P2P, e6ip, the current One Pace addon).
+// Source One (fedew04, the older addon whose manifest points to onepace.e6ip.com) and
+// Source Two (P2P, e6ip, the current One Pace addon).
 //
 // A catalogue gives the titles, the add-on meta gives the arcs (seasons) and episodes with the
 // add-on's own video id, and streams are requested with that video id ("RO_1"), while the
@@ -19,8 +19,8 @@ bool isOnePaceId(const std::string& id);
 // True for the manifest URL of either bundled One Pace addon.
 bool isOnePaceAddonUrl(const std::string& manifestUrl);
 
-// Canonical manifest URLs of the two bundled One Pace add-ons: Source One (Outdated,
-// fedew04) first, Source Two (P2P, e6ip) second.
+// Canonical manifest URLs of the two bundled One Pace add-ons: Source One (fedew04)
+// first, Source Two (P2P, e6ip) second.
 const std::vector<std::string>& onePaceManifestUrls();
 
 // Ensure both One Pace manifest URLs are in the list: a stale One Pace URL (any URL
@@ -39,8 +39,8 @@ void setOnePaceAddonUrls(const std::vector<std::string>& manifestUrls);
 
 // One bundled One Pace addon: its label, base URL and the catalogue to read.
 struct OnePaceSource {
-    std::string label;        // "One Pace Source One (Outdated)"
-    std::string shortLabel;   // "Source One (Outdated)"
+    std::string label;        // "One Pace Source One"
+    std::string shortLabel;   // "Source One"
     std::string baseUrl;      // ends with '/'
     std::string catalogType;  // "series" (source one) or "anime" (source two)
     std::string catalogId;    // "seriesCatalog"
