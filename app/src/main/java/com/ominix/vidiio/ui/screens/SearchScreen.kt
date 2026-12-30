@@ -21,8 +21,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ominix.vidiio.data.model.Movie
@@ -45,6 +48,13 @@ fun SearchScreen(
     val query by viewModel.query.collectAsState()
     var selectedFilter by remember { mutableStateOf("All") }
     var isSearchFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    // Typing searches live; clearing the text also resets the type filter.
+    val updateQuery: (String) -> Unit = { newQuery ->
+        viewModel.onQueryChange(newQuery)
+        if (newQuery.isBlank()) selectedFilter = "All"
+    }
 
     Scaffold(
         modifier = modifier,
@@ -54,10 +64,7 @@ fun SearchScreen(
                 title = {
                     TextField(
                         value = query,
-                        onValueChange = {
-                            viewModel.onQueryChange(it)
-                            if (it.isBlank()) selectedFilter = "All"
-                        },
+                        onValueChange = updateQuery,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 16.dp)
@@ -71,14 +78,20 @@ fun SearchScreen(
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         trailingIcon = {
                             if (query.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onQueryChange("") }) {
+                                IconButton(onClick = { updateQuery("") }) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { viewModel.search() }),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                // Results already update while typing: Search closes the keyboard.
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -169,7 +182,7 @@ fun SearchScreen(
                                 text = "No results found for \"$query\"",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                textAlign = TextAlign.Center
                             )
                         }
                     } else {
@@ -219,9 +232,10 @@ fun SearchScreen(
                 }
                 is SearchUiState.Error -> {
                     Text(
-                        text = "Error: ${state.message}",
+                        text = state.message,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.align(Alignment.Center)
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center).padding(32.dp)
                     )
                 }
             }

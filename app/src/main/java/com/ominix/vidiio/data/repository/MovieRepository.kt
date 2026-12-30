@@ -312,12 +312,16 @@ class MovieRepository(
     }.getOrDefault(emptyList())
 
     suspend fun search(query: String): List<Movie> = try {
-        tmdbService.searchMulti(query).results.map { it.toMovie() }
+        searchOrThrow(query)
     } catch (e: Exception) {
         if (e is CancellationException) throw e
         Log.e("MovieRepository", "Search error", e)
         emptyList()
     }
+
+    /** Search TMDB and let network errors reach the caller (Search shows them to the viewer). */
+    suspend fun searchOrThrow(query: String): List<Movie> =
+        tmdbService.searchMulti(query).results.map { it.toMovie() }
 
     suspend fun getTrendingAnime(): List<Movie> = try {
         tmdbService.discoverTV(
