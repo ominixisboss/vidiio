@@ -155,6 +155,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Keep the screen awake while Vidiio is open. Media playback state stops the system
+    // from dimming the screen and from auto-sleep; auto-sleep off backs that up. Both work
+    // in applet mode (LibraryApplet) and application mode. The log records the results.
+    const Result mediaRc = appletSetMediaPlaybackState(true);
+    const Result autoSleepRc = appletSetAutoSleepDisabled(true);
+    applog::info("main", std::string("keep awake: media playback ") +
+                             (R_SUCCEEDED(mediaRc) ? "ok" : "failed") + " (" +
+                             std::to_string(mediaRc) + "), auto sleep off " +
+                             (R_SUCCEEDED(autoSleepRc) ? "ok" : "failed") + " (" +
+                             std::to_string(autoSleepRc) + ")");
+
     // Log which SDL renderer and GL driver are in use (useful for playback diagnostics).
     {
         SDL_RendererInfo info;
@@ -178,6 +189,8 @@ int main(int argc, char** argv) {
         applog::error("main", "App init failed");
         std::printf("App init failed\n");
         app.shutdown();
+        appletSetMediaPlaybackState(false);
+        appletSetAutoSleepDisabled(false);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -219,6 +232,9 @@ int main(int argc, char** argv) {
 
     applog::info("main", "main loop ended");
     app.shutdown();
+    // Give the screen's dimming and auto-sleep back to the system on exit.
+    appletSetMediaPlaybackState(false);
+    appletSetAutoSleepDisabled(false);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

@@ -221,6 +221,10 @@ What it does:
   Press **X** in the player to open the subtitle list and choose Off, an embedded track of
   the stream, or any track found by the addons. When no track can be listed, the notice
   says whether the addons are still searching, did not answer, or really found nothing.
+- **Screen stays awake**: while Vidiio is open it sets media playback state and turns off
+  auto-sleep, so the Switch does not dim the screen or sleep. Both work in applet mode and
+  application mode. The normal settings come back when Vidiio exits. The log shows
+  `keep awake: media playback ok (0), auto sleep off ok (0)`.
 - **Audio in the player**: press **ZL** (or tap **Audio** in the top bar) to open the audio
   track picker for the current stream. The first row is **Auto** (the app's Audio setting
   chooses: English first in Vidiio; Subbed, Dubbed or Both in Vidiio Anime). The other rows
